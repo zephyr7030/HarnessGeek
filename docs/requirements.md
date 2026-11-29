@@ -132,3 +132,55 @@
 - aapt2、zipalign arm64 版本与 `apktool b` 回编。
 - 后台唤起 App 发通知、在不可见 WebView 里搜索，App 不在前台时是否可靠（需要 App 原型）。
 - DeepSeek 在用摘要替换旧轮次后（旧的带 `reasoning_content` 的消息整条移除）是否仍接受请求（需要 API Key），见 agent.md §6。
+- R8 压缩后 App 运行是否正常（反射、序列化相关的保留规则）。
+
+## 6. 产品包大小评估（2026-11-29）
+
+「实测」为本仓库当前代码的构建结果；「估计」由各项目发布包的压缩大小推算，未实际打包。
+
+### 6.1 当前代码（从 DroidBridge 继承，未优化）
+
+| 部分 | 解压后 | 模块包内 | 来源 |
+|---|---|---|---|
+| 后台（harnessgeekd 21.0MB、supervisor 2.0MB、exec-guard 0.6MB、framework 辅助 0.1MB） | 23.7MB | 7.1MB | 实测 |
+| App（未开 R8，dex 占 25.6MB） | 26.5MB | 约 26MB | 实测 |
+| 合计 | 约 50MB | 约 33MB | 与 DroidBridge 0.5.9 模块包 32.8MB 一致 |
+
+### 6.2 两项构建优化（实测）
+
+| 优化 | 效果 |
+|---|---|
+| App 开启 R8（`isMinifyEnabled`、`isShrinkResources`） | APK 26.5MB → 3.8MB；只验证了构建通过，运行是否正常待验证 |
+| Rust 发布配置加 `strip = "symbols"`、`lto = "fat"`、`codegen-units = 1` | 后台 23.5MB → 12.0MB，压缩后约 5.3MB |
+
+后续删掉 MCP 端口、ChatGPT 通道会让后台再小一些，新增的智能体循环、模型客户端会让它变大，两者大致相抵。
+
+### 6.3 工具包（估计）
+
+| 工具 | 解压后 | 包内 | 依据 |
+|---|---|---|---|
+| busybox | 约 1.6MB | 约 0.8MB | 估计 |
+| 7-Zip | 约 2.9MB | 约 1.4MB | 官方 tar.xz 1.3MB |
+| ripgrep | 约 5.5MB | 约 2.0MB | 官方 tar.gz 2.0MB |
+| fd | 约 4MB | 约 1.6MB | 官方 tar.gz 1.6MB |
+| jq | 1.8MB | 约 0.8MB | 官方二进制 1.8MB |
+| curl（NDK 编译，自带 TLS） | 约 2–5MB | 约 1–2MB | 估计；静态 musl 版为 10MB |
+| aria2 | 约 6MB | 约 2.5MB | 官方安卓版 zip 2.5MB |
+| sqlite3 | 约 1.5MB | 约 0.7MB | 估计 |
+| apktool（ART 版 jar） | 5.3MB | 5.3MB | 实测；其中内置的 `android-framework.jar` 占 4.5MB |
+| apksigner（dex） | 0.8MB | 约 0.4MB | 实测 |
+| aapt2、zipalign | 约 5MB | 约 2MB | 估计，来源未定 |
+| 合计 | 约 37–40MB | 约 18–19MB | |
+
+可选瘦身：apktool 改用手机自带的 `/system/framework/framework-res.apk` 作为框架资源，去掉内置的 4.5MB
+（待验证）；fd 可由 `rg --files` 和 busybox `find` 代替，aria2 可由 curl 和 `filesystem.download` 代替。
+
+### 6.4 合计（做完 6.2 两项优化）
+
+| | 模块包 | 安装后占用 |
+|---|---|---|
+| 后台 + App | 约 9MB | 约 16MB |
+| 加完整工具包 | 约 27–28MB | 约 53–56MB |
+| 加工具包并做完 6.3 的瘦身 | 约 20MB | 约 42MB |
+
+安装后占用不含 App 首次运行后 ART 编译产生的文件和会话数据。
