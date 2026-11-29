@@ -941,7 +941,7 @@ fn execute_package<P: AndroidPrimitivePort>(
             if package_name == own_package {
                 return Err(execution_failure(
                     ErrorCode::InvalidArgument,
-                    "force-stop cannot target the running DroidBridge package",
+                    "force-stop cannot target the running HarnessGeek package",
                     true,
                 ));
             }

@@ -77,7 +77,7 @@
     <string name="cap_notification_access_title">通知访问权限</string>
     <string name="cap_recents_lock_title">在最近任务中锁定</string>
     <string name="cap_root_backend_title">Root 后端</string>
-    <string name="cap_runtime_title">DroidBridge 运行环境</string>
+    <string name="cap_runtime_title">HarnessGeek 运行环境</string>
     <string name="cap_screen_capture_title">&#x5C4F;&#x5E55;&#x6355;&#x83B7;</string>
     <string name="cap_shizuku_title">Shizuku</string>
     <string name="cap_vendor_autostart_title">自启动（厂商设置）</string>
@@ -149,7 +149,7 @@
     <string name="home_mcp">本地 MCP</string>
     <string name="home_state_no_agent">未连接智能体</string>
     <string name="home_state_usable">可用</string>
-    <string name="home_status_title">DroidBridge 状态</string>
+    <string name="home_status_title">HarnessGeek 状态</string>
     <string name="home_updates">更新与兼容性</string>
     <string name="key_back">返回</string>
     <string name="key_enter">回车</string>
@@ -168,7 +168,7 @@
     <string name="mcp_setup_prompt">让 AI 智能体自己接入</string>
     <string name="mcp_setup_prompt_copy">复制安装提示词</string>
     <string name="mcp_setup_prompt_summary">粘贴给 Codex、Claude Code、opencode 或其他智能体即可。提示词里包含访问令牌。</string>
-    <string name="mcp_setup_prompt_template">请把你自己接入卓爱桥（DroidBridge），它是我 Android 手机上的 MCP 服务。\n\n服务名称：droidbridge\n地址：%1$s（Streamable HTTP）\n请求头：Authorization: Bearer %3$s\n\n1. 如果你不是运行在这台手机上，先确认 `adb devices` 能列出这台手机，再执行 `adb forward tcp:%2$s tcp:%2$s`。如果列不出手机，就停下来告诉我。\n2. 按你所用 MCP 客户端当前的文档或它的 `mcp add --help`，把这个服务作为远程 HTTP 服务加进你自己的配置，填上面的地址和请求头。它不使用 OAuth；如果你的客户端默认对远程服务走 OAuth，请对这个服务关掉。\n3. 调用 droidbridge 的 `context` 工具，参数 {\"action\": \"status\", \"input\": {}}，然后告诉我它报告的就绪状态。如果新加的服务要重启后才能用，请告诉我重启你，等我重启后再调用。\n\n这个令牌可以访问我的手机：只把它保存在这份 MCP 配置里，不要在回复里重复给我。</string>
+    <string name="mcp_setup_prompt_template">请把你自己接入卓爱桥（HarnessGeek），它是我 Android 手机上的 MCP 服务。\n\n服务名称：harnessgeek\n地址：%1$s（Streamable HTTP）\n请求头：Authorization: Bearer %3$s\n\n1. 如果你不是运行在这台手机上，先确认 `adb devices` 能列出这台手机，再执行 `adb forward tcp:%2$s tcp:%2$s`。如果列不出手机，就停下来告诉我。\n2. 按你所用 MCP 客户端当前的文档或它的 `mcp add --help`，把这个服务作为远程 HTTP 服务加进你自己的配置，填上面的地址和请求头。它不使用 OAuth；如果你的客户端默认对远程服务走 OAuth，请对这个服务关掉。\n3. 调用 harnessgeek 的 `context` 工具，参数 {\"action\": \"status\", \"input\": {}}，然后告诉我它报告的就绪状态。如果新加的服务要重启后才能用，请告诉我重启你，等我重启后再调用。\n\n这个令牌可以访问我的手机：只把它保存在这份 MCP 配置里，不要在回复里重复给我。</string>
     <string name="mcp_state_enabled_not_running">已启用，未运行</string>
     <string name="mcp_state_off">已关闭</string>
     <string name="mcp_state_running">运行中</string>
@@ -239,7 +239,7 @@
     <string name="state_error">错误</string>
     <string name="state_kept_by_module">由 Root 模块保持</string>
     <string name="state_kept_by_shizuku">被停止后（包括手动停止）由 Shizuku 唤醒（重启手机后需重新激活 Shizuku）</string>
-    <string name="state_keep_alive_off">已关闭：DroidBridge 被停止后，Shizuku 不再唤醒它</string>
+    <string name="state_keep_alive_off">已关闭：HarnessGeek 被停止后，Shizuku 不再唤醒它</string>
     <string name="action_turn_on">开启</string>
     <string name="action_turn_off">关闭</string>
     <string name="state_loading">加载中</string>
@@ -283,7 +283,7 @@
     <string name="stranded_confirm_body">被中断请求的结果会丢失，其他数据不受影响</string>
     <string name="stranded_confirm_title">清除被中断的请求？</string>
     <string name="stranded_failed">清除失败：%1$s</string>
-    <string name="stranded_title">DroidBridge 运行环境无法启动</string>
+    <string name="stranded_title">HarnessGeek 运行环境无法启动</string>
     <string name="target_element">含指定文字的输入框</string>
     <string name="target_focused">当前输入框</string>
     <string name="task_android_clipboard">剪贴板</string>
@@ -375,7 +375,7 @@
     <string name="tunnel_state_connecting">正在连接</string>
     <string name="tunnel_state_not_configured">未配置</string>
     <string name="tunnel_status_openai">OpenAI 隧道</string>
-    <string name="tunnel_status_runtime">DroidBridge 运行环境</string>
+    <string name="tunnel_status_runtime">HarnessGeek 运行环境</string>
     <string name="tunnel_step_call">第 4 步 · 在 ChatGPT 里调用一次</string>
     <string name="tunnel_step_connect">第 1 步 · 连接 OpenAI 隧道</string>
     <string name="tunnel_step_developer_mode">第 2 步 · 打开开发者模式</string>
@@ -390,7 +390,7 @@
     <plurals name="step_repeat">
         <item quantity="other">重复 %1$d 次</item>
     </plurals>
-    <string name="reason_backend_not_connected">root 后端没有运行。请在 root 管理器中确认 DroidBridge 模块已启用，然后重启手机。</string>
+    <string name="reason_backend_not_connected">root 后端没有运行。请在 root 管理器中确认 HarnessGeek 模块已启用，然后重启手机。</string>
     <string name="capabilities_all_set">全部就绪</string>
     <string name="nav_home">首页</string>
     <string name="settings_data_summary_runtime">凭据与运行数据</string>

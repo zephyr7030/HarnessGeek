@@ -239,7 +239,7 @@ pub(crate) fn run_clipboard_child(
             format!("/proc/self/fd/{CLIPBOARD_CHILD_JAR_FD}"),
         )
         .arg("/system/bin")
-        .arg("com.droidbridge.helper.DroidBridgeClipboardChild")
+        .arg("com.harnessgeek.helper.HarnessGeekClipboardChild")
         .arg(operation)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

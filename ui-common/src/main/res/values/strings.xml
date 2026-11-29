@@ -5,7 +5,7 @@
     <string name="about_licenses">Licenses</string>
     <string name="about_mcp_protocol_version">MCP protocol version</string>
     <string name="about_repository">Repository</string>
-    <string name="settings_support">Support DroidBridge</string>
+    <string name="settings_support">Support HarnessGeek</string>
     <string name="settings_support_summary">Buy the developer a coffee on Ko-fi</string>
     <string name="about_third_party_notices">Third-party notices</string>
     <string name="action_add_step">Add step</string>
@@ -52,7 +52,7 @@
     <string name="agent_connection_idle">Not connected</string>
     <string name="agent_connection_title">Agent connection</string>
     <string name="agent_name_chatgpt">ChatGPT</string>
-    <string name="app_name" translatable="false">DroidBridge</string>
+    <string name="app_name" translatable="false">HarnessGeek</string>
     <string name="automation_actions">Steps</string>
     <string name="automation_edit_title">Edit automation</string>
     <string name="automation_history">Run history</string>
@@ -61,7 +61,7 @@
     <string name="automation_intro_body">Tell your connected AI what to automate, like “open the app at 8 every morning and tap Check in”, and it builds it. Or tap New to build one yourself.</string>
     <string name="automation_intro_title">Let your AI build it</string>
     <string name="automation_intro_what">Steps: open apps, tap or long-press text on screen, type, press keys, wait, run commands, copy to the clipboard, download and manage files, check the network</string>
-    <string name="automation_intro_when">When: at a time, daily, weekly, repeatedly, when DroidBridge starts, when the network changes</string>
+    <string name="automation_intro_when">When: at a time, daily, weekly, repeatedly, when HarnessGeek starts, when the network changes</string>
     <string name="automation_name">Name</string>
     <string name="automation_new_title">New automation</string>
     <string name="automation_readonly">Has conditions or loops. Ask your AI to change it.</string>
@@ -80,7 +80,7 @@
     <string name="cap_notification_access_title">Notification access</string>
     <string name="cap_recents_lock_title">Lock in recent apps</string>
     <string name="cap_root_backend_title">Root backend</string>
-    <string name="cap_runtime_title">DroidBridge Runtime</string>
+    <string name="cap_runtime_title">HarnessGeek Runtime</string>
     <string name="cap_screen_capture_title">Screen capture</string>
     <string name="cap_shizuku_title">Shizuku</string>
     <string name="cap_vendor_autostart_title">Autostart (manufacturer setting)</string>
@@ -152,7 +152,7 @@
     <string name="home_mcp">Local MCP</string>
     <string name="home_state_no_agent">No agent connected</string>
     <string name="home_state_usable">Ready to use</string>
-    <string name="home_status_title">DroidBridge status</string>
+    <string name="home_status_title">HarnessGeek status</string>
     <string name="home_updates">Updates &amp; compatibility</string>
     <string name="key_back">Back</string>
     <string name="key_enter">Enter</string>
@@ -171,7 +171,7 @@
     <string name="mcp_setup_prompt">Let your AI agent connect itself</string>
     <string name="mcp_setup_prompt_copy">Copy setup prompt</string>
     <string name="mcp_setup_prompt_summary">Paste it into Codex, Claude Code, opencode or another agent. It contains the access token.</string>
-    <string name="mcp_setup_prompt_template">Connect yourself to DroidBridge, the MCP server on my Android phone.\n\nServer name: droidbridge\nURL: %1$s (Streamable HTTP)\nHeader: Authorization: Bearer %3$s\n\n1. If you are not running on the phone itself, check that `adb devices` lists the phone, then run `adb forward tcp:%2$s tcp:%2$s`. If no phone is listed, stop and tell me.\n2. Add the server to your own MCP client\'s configuration as a remote HTTP server with this URL and header, the way your client\'s current documentation or its `mcp add --help` describes. It uses no OAuth: if your client tries OAuth for remote servers, turn that off for this server.\n3. Call the droidbridge tool `context` with {\"action\": \"status\", \"input\": {}} and tell me the readiness it reports. If the new server\'s tools only appear after a restart, tell me to restart you, and make that call once I have.\n\nThe token gives access to my phone: keep it only in that MCP configuration and do not repeat it back to me.</string>
+    <string name="mcp_setup_prompt_template">Connect yourself to HarnessGeek, the MCP server on my Android phone.\n\nServer name: harnessgeek\nURL: %1$s (Streamable HTTP)\nHeader: Authorization: Bearer %3$s\n\n1. If you are not running on the phone itself, check that `adb devices` lists the phone, then run `adb forward tcp:%2$s tcp:%2$s`. If no phone is listed, stop and tell me.\n2. Add the server to your own MCP client\'s configuration as a remote HTTP server with this URL and header, the way your client\'s current documentation or its `mcp add --help` describes. It uses no OAuth: if your client tries OAuth for remote servers, turn that off for this server.\n3. Call the harnessgeek tool `context` with {\"action\": \"status\", \"input\": {}} and tell me the readiness it reports. If the new server\'s tools only appear after a restart, tell me to restart you, and make that call once I have.\n\nThe token gives access to my phone: keep it only in that MCP configuration and do not repeat it back to me.</string>
     <string name="mcp_state_enabled_not_running">Enabled, not running</string>
     <string name="mcp_state_off">Off</string>
     <string name="mcp_state_running">Running</string>
@@ -188,7 +188,7 @@
     <string name="reason_fgs_start_rejected">Android did not allow background runtime startup.</string>
     <string name="reason_mcp_listener_failed">The Local MCP listener could not start.</string>
     <string name="reason_protocol_mismatch">Component protocol versions do not match.</string>
-    <string name="reason_runtime_unavailable">DroidBridge Runtime is unavailable.</string>
+    <string name="reason_runtime_unavailable">HarnessGeek Runtime is unavailable.</string>
     <string name="reason_store_unavailable">Runtime data is unavailable.</string>
     <string name="reason_tunnel_api_key_invalid">The Runtime API Key is invalid.</string>
     <string name="reason_tunnel_credentials_unavailable">The encrypted tunnel credential is unavailable. Replace the credentials.</string>
@@ -241,8 +241,8 @@
     <string name="state_conflict">Conflict</string>
     <string name="state_error">Error</string>
     <string name="state_kept_by_module">Kept alive by the root module</string>
-    <string name="state_keep_alive_off">Off: Shizuku no longer wakes DroidBridge after it is stopped</string>
-    <string name="state_kept_by_shizuku">Shizuku wakes DroidBridge after it is stopped, even by you (reactivate Shizuku after reboot)</string>
+    <string name="state_keep_alive_off">Off: Shizuku no longer wakes HarnessGeek after it is stopped</string>
+    <string name="state_kept_by_shizuku">Shizuku wakes HarnessGeek after it is stopped, even by you (reactivate Shizuku after reboot)</string>
     <string name="state_loading">Loading</string>
     <string name="state_module_pending_reboot">Installed, takes effect after a reboot</string>
     <string name="state_not_allowed">Not allowed</string>
@@ -284,7 +284,7 @@
     <string name="stranded_confirm_body">Results of interrupted requests are lost; nothing else is affected.</string>
     <string name="stranded_confirm_title">Clear interrupted requests?</string>
     <string name="stranded_failed">Could not clear: %1$s</string>
-    <string name="stranded_title">DroidBridge Runtime cannot start</string>
+    <string name="stranded_title">HarnessGeek Runtime cannot start</string>
     <string name="target_element">Field showing text</string>
     <string name="target_focused">Focused field</string>
     <string name="task_android_clipboard">Clipboard</string>
@@ -338,7 +338,7 @@
     <string name="trigger_network_cellular">When mobile data takes over</string>
     <string name="trigger_network_wifi">When Wi-Fi connects</string>
     <string name="trigger_once">Once at %1$s</string>
-    <string name="trigger_started">When DroidBridge starts</string>
+    <string name="trigger_started">When HarnessGeek starts</string>
     <string name="trigger_weekly">Every %1$s at %2$s</string>
     <string name="tunnel_api_key">Runtime API Key</string>
     <string name="tunnel_api_key_storage">Stored encrypted on this device and never shown again. OpenAI also shows a key only once: if you lose it, create a new one on the API keys page and tap Replace credentials.</string>
@@ -377,7 +377,7 @@
     <string name="tunnel_state_not_configured">Not configured</string>
     <string name="tunnel_status_openai">OpenAI tunnel</string>
     <string name="tunnel_status_runtime">Runtime</string>
-    <string name="tunnel_step_call">Step 4 · Call DroidBridge once from ChatGPT</string>
+    <string name="tunnel_step_call">Step 4 · Call HarnessGeek once from ChatGPT</string>
     <string name="tunnel_step_connect">Step 1 · Connect the OpenAI tunnel</string>
     <string name="tunnel_step_developer_mode">Step 2 · Turn on developer mode</string>
     <string name="tunnel_step_plugin">Step 3 · Create the plugin in ChatGPT</string>
@@ -393,7 +393,7 @@
         <item quantity="one">Repeat once</item>
         <item quantity="other">Repeat %1$d times</item>
     </plurals>
-    <string name="reason_backend_not_connected">The root backend is not running. Check that the DroidBridge module is enabled in your root manager, then reboot.</string>
+    <string name="reason_backend_not_connected">The root backend is not running. Check that the HarnessGeek module is enabled in your root manager, then reboot.</string>
     <string name="capabilities_all_set">Everything is ready</string>
     <string name="nav_home">Home</string>
     <string name="settings_data_summary_runtime">Credentials and Runtime data</string>

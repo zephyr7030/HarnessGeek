@@ -2,7 +2,7 @@
 setlocal
 
 set "SYS=%SystemRoot:~0,2%"
-rem DroidBridge command environments may omit standard Windows drive/profile variables.
+rem HarnessGeek command environments may omit standard Windows drive/profile variables.
 rem Normalize them before invoking Visual Studio or Cargo so host tooling cannot create
 rem relative %%SystemDrive%%\ProgramData trees inside the repository.
 set "SystemDrive=%SYS%"
@@ -26,7 +26,7 @@ for %%R in ("%SYS%\Program Files (x86)" "%SYS%\Program Files") do (
 )
 
 if not defined VCVARS (
-  echo DroidBridge build error: MSVC vcvars64.bat not found. 1>&2
+  echo HarnessGeek build error: MSVC vcvars64.bat not found. 1>&2
   exit /b 2
 )
 

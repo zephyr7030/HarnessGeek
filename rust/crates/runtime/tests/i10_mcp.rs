@@ -106,7 +106,7 @@ impl McpHost for RecordingHost {
 
 fn tempfile() -> std::fs::File {
     let path = std::env::temp_dir().join(format!(
-        "droidbridge-i10-mcp-{}-{}",
+        "harnessgeek-i10-mcp-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
@@ -181,7 +181,7 @@ fn json_body(response: &McpResponse) -> Value {
 
 fn tool_call(name: &str, arguments: Value) -> McpRequest {
     let mut meta = meta();
-    meta["io.droidbridge/requestId"] = json!(REQUEST_ID);
+    meta["io.harnessgeek/requestId"] = json!(REQUEST_ID);
     request(
         "tools/call",
         Some(name),
@@ -238,7 +238,7 @@ async fn i10_g04_supported_method_set_is_exactly_the_five_2026_methods() {
             "capabilities": {"tools": {}, "resources": {}},
             "ttlMs": 0,
             "cacheScope": "private",
-            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "DroidBridge", "version": "0.1.0"}},
+            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "HarnessGeek", "version": "0.1.0"}},
         }})
     );
 
@@ -652,7 +652,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
         serde_json::to_string(&result["structuredContent"]).unwrap()
     );
     assert_eq!(
-        result["_meta"]["io.droidbridge/refExpiries"],
+        result["_meta"]["io.harnessgeek/refExpiries"],
         json!({
             "dbref:image:99300000-0000-4000-8000-000000000002": "2026-09-16T08:00:00.000Z",
             "dbref:stdout:99300000-0000-4000-8000-000000000001": "2026-09-16T08:00:01.000Z",
@@ -693,7 +693,7 @@ async fn i10_g07_tool_and_resource_references_map_deterministically() {
     assert_eq!(failed["result"]["isError"], true);
     assert!(
         failed["result"]["_meta"]
-            .get("io.droidbridge/refExpiries")
+            .get("io.harnessgeek/refExpiries")
             .is_none()
     );
 
@@ -1076,7 +1076,7 @@ async fn i10_g09_tool_calls_are_admitted_without_the_private_request_id_key() {
 
     // A malformed id stays the caller's error instead of being silently replaced.
     let mut malformed_meta = meta();
-    malformed_meta["io.droidbridge/requestId"] = json!("not-a-uuid");
+    malformed_meta["io.harnessgeek/requestId"] = json!("not-a-uuid");
     let malformed = json_body(
         &facade
             .handle(
@@ -1096,7 +1096,7 @@ async fn i10_g09_tool_calls_are_admitted_without_the_private_request_id_key() {
     assert_eq!(malformed["error"]["code"], -32602);
     assert_eq!(
         malformed["error"]["data"]["field"],
-        "params._meta.io.droidbridge/requestId"
+        "params._meta.io.harnessgeek/requestId"
     );
     assert_eq!(host.submitted().len(), 3);
 }
@@ -1137,7 +1137,7 @@ async fn i10_g10_initialization_based_clients_are_served_on_the_same_endpoint() 
         json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {"name": "DroidBridge", "version": "0.1.0"},
+            "serverInfo": {"name": "HarnessGeek", "version": "0.1.0"},
         })
     );
     // A revision this endpoint does not serve is answered with the newest one it does.

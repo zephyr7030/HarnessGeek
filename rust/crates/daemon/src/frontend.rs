@@ -109,7 +109,7 @@ pub(crate) fn serve(
         &mut stream,
         &DaemonHello {
             protocol_version: FRONTEND_PROTOCOL_VERSION,
-            role: "droidbridged".to_owned(),
+            role: "harnessgeekd".to_owned(),
             module_id: identity.module_id.to_owned(),
             version_name: env!("CARGO_PKG_VERSION").to_owned(),
             version_code: crate::VERSION_CODE,

@@ -910,7 +910,7 @@ pub(crate) fn io_error(error: std::io::Error) -> DomainError {
     // The OS error is the one fact that tells a denied label from a full disk. It travels with
     // the error and also goes to stderr, which the root supervisor keeps, for the failures no
     // request reports.
-    eprintln!("droidbridge persistence: I/O failed: {error}");
+    eprintln!("harnessgeek persistence: I/O failed: {error}");
     DomainError::os(ErrorCode::IoError, "persistence I/O failed", &error)
 }
 
@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn manifest_commits_retry_across_runtime_commits() {
         let base =
-            std::env::temp_dir().join(format!("droidbridge-manifest-{}", std::process::id()));
+            std::env::temp_dir().join(format!("harnessgeek-manifest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         let store = Arc::new(StateStore::new(base.clone()));

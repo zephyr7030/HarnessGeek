@@ -10,7 +10,7 @@ default = []
 debug-module = []
 
 [[bin]]
-name = "droidbridged"
+name = "harnessgeekd"
 path = "src/main.rs"
 
 [dependencies]

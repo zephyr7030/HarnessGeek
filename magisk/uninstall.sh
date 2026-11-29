@@ -1,16 +1,16 @@
 #!/system/bin/sh
 MODDIR=${0%/*}
-for pid in $(pidof droidbridge-supervisor droidbridged 2>/dev/null); do
+for pid in $(pidof harnessgeek-supervisor harnessgeekd 2>/dev/null); do
     exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
     case "$exe" in
-        "$MODDIR/bin/droidbridge-supervisor"|"$MODDIR/bin/droidbridged") kill "$pid" 2>/dev/null ;;
+        "$MODDIR/bin/harnessgeek-supervisor"|"$MODDIR/bin/harnessgeekd") kill "$pid" 2>/dev/null ;;
     esac
 done
 
 # Removing the module removes the product: its root-only state now, and its frontend App once the
 # boot that runs this script can uninstall packages. The module directory is gone by then.
 case "${MODDIR##*/}" in
-    droidbridge|droidbridge_debug) rm -rf "/data/adb/droidbridge/${MODDIR##*/}" ;;
+    harnessgeek|harnessgeek_debug) rm -rf "/data/adb/harnessgeek/${MODDIR##*/}" ;;
 esac
 PACKAGE=$(cat "$MODDIR/frontend.package" 2>/dev/null)
 if [ -n "$PACKAGE" ]; then

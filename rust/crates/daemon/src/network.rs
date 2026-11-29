@@ -1460,7 +1460,7 @@ impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
             let (stop_owner, stop_thread) = UnixStream::pair()
                 .map_err(|_| io_error("native route observer stop channel is unavailable"))?;
             let thread = std::thread::Builder::new()
-                .name("droidbridge-network-default".to_owned())
+                .name("harnessgeek-network-default".to_owned())
                 .spawn(move || run_route_observer(socket, stop_thread, ingress))
                 .map_err(|_| io_error("native route observer thread is unavailable"))?;
             *observer = Some((
@@ -1775,7 +1775,7 @@ where
 {
     /// R-NET-009. `connectivity` and `route` consume this host's own observed facts; `dns`,
     /// `tcp` and `tls` are the one shared blocking probe implementation the Runtime owns,
-    /// executed here in `droidbridged`, which is what S-NET-002 fixes as this host's diagnose
+    /// executed here in `harnessgeekd`, which is what S-NET-002 fixes as this host's diagnose
     /// path.
     fn diagnose(
         &self,

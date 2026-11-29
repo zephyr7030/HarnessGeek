@@ -1,7 +1,7 @@
-id=droidbridge
-name=DroidBridge
-version=0.5.9
-versionCode=5009
-author=DroidBridge
-description=DroidBridge root backend; installs the DroidBridge Root app
-updateJson=https://raw.githubusercontent.com/zephyr7030/DroidBridge/main/magisk/update.json
+id=harnessgeek
+name=HarnessGeek
+version=0.1.0
+versionCode=1000
+author=HarnessGeek
+description=HarnessGeek root backend; installs the HarnessGeek app
+updateJson=https://raw.githubusercontent.com/zephyr7030/HarnessGeek/main/magisk/update.json

@@ -59,15 +59,15 @@ fn observation() -> ModuleObservation {
 #[test]
 fn i7_g01_module_identity_and_readiness_truth_are_exact() {
     let stable = ModuleIdentity::stable();
-    assert_eq!(stable.module_id, "droidbridge");
-    assert_eq!(stable.frontend_package, "com.droidbridge.root");
+    assert_eq!(stable.module_id, "harnessgeek");
+    assert_eq!(stable.frontend_package, "com.harnessgeek");
     assert_eq!(
         stable.state_base(),
-        std::path::Path::new("/data/adb/droidbridge/droidbridge")
+        std::path::Path::new("/data/adb/harnessgeek/harnessgeek")
     );
     assert_eq!(
         ModuleIdentity::debug().frontend_package,
-        "com.droidbridge.root.debug"
+        "com.harnessgeek.debug"
     );
     assert!(observation().readiness(&stable, 1000).is_ok());
 
@@ -95,9 +95,9 @@ fn i7_g01_module_identity_and_readiness_truth_are_exact() {
 fn i7_g04_helper_sdk_authentication_and_loss_are_isolated() {
     let mut helper = HelperRegistry::new(35, 4).unwrap();
     assert_eq!(
-        helper.jar(std::path::Path::new("/data/adb/modules/droidbridge")),
+        helper.jar(std::path::Path::new("/data/adb/modules/harnessgeek")),
         std::path::Path::new(
-            "/data/adb/modules/droidbridge/framework/droidbridge-framework-api35.jar"
+            "/data/adb/modules/harnessgeek/framework/harnessgeek-framework-api35.jar"
         )
     );
     assert!(
@@ -309,7 +309,7 @@ fn daemon_version_code_is_the_product_version_code() {
     .unwrap();
     let product = properties
         .lines()
-        .find_map(|line| line.strip_prefix("droidbridgeVersionCode="))
+        .find_map(|line| line.strip_prefix("harnessgeekVersionCode="))
         .unwrap()
         .trim()
         .parse::<u64>()

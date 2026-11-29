@@ -464,7 +464,7 @@ impl RootCommandGuard {
                 vec![
                     format!("-Djava.class.path={}", jar.to_string_lossy()),
                     "/system/bin".to_owned(),
-                    "com.droidbridge.helper.DroidBridgeHierarchyChild".to_owned(),
+                    "com.harnessgeek.helper.HarnessGeekHierarchyChild".to_owned(),
                     output.to_string_lossy().into_owned(),
                 ],
                 15_000,
@@ -1160,7 +1160,7 @@ fn collect_streams(
 
 /// The root guard path the Magisk package installs, relative to the module root.
 pub(crate) fn guard_path(module_root: &Path) -> PathBuf {
-    module_root.join("bin/droidbridge-exec-guard")
+    module_root.join("bin/harnessgeek-exec-guard")
 }
 
 #[cfg(test)]

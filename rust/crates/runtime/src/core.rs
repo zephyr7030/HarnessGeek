@@ -1825,12 +1825,12 @@ fn log_failure(operation: &str, failure: &crate::ExecutionFailure) {
         .map(|errno| format!(" ({})", std::io::Error::from_raw_os_error(errno)))
         .unwrap_or_default();
     eprintln!(
-        "droidbridge runtime: {operation} failed: {:?} {}{peer_reason}{os_error}; cleanup verified: {}",
+        "harnessgeek runtime: {operation} failed: {:?} {}{peer_reason}{os_error}; cleanup verified: {}",
         failure.error.code, failure.error.reason, failure.cleanup_verified,
     );
 }
 
-/// A stale reference is the one failure DroidBridge knows a fresh observation resolves.
+/// A stale reference is the one failure HarnessGeek knows a fresh observation resolves.
 fn domain_error(error: &DomainError, operation: &str) -> PublicError {
     PublicError {
         details: Some(failure_details(error)),

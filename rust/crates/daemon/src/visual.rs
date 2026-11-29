@@ -215,7 +215,7 @@ where
         claim: &LocalExecutionClaim,
     ) -> Result<Vec<u8>, ExecutionFailure> {
         let path = PathBuf::from(format!(
-            "/data/local/tmp/droidbridge-ui-{}.xml",
+            "/data/local/tmp/harnessgeek-ui-{}.xml",
             execution.execution_id.as_str()
         ));
         remove_if_present(&path).map_err(clean_failure)?;

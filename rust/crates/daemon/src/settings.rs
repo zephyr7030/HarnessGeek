@@ -236,7 +236,7 @@ mod tests {
 
     fn store(label: &str) -> (SettingsStore, std::path::PathBuf) {
         let base = std::env::temp_dir().join(format!(
-            "droidbridge-settings-{label}-{}",
+            "harnessgeek-settings-{label}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&base);

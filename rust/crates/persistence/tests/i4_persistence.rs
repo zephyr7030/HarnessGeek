@@ -19,7 +19,7 @@ impl TestDirectory {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "droidbridge-i4-{label}-{}-{number}",
+            "harnessgeek-i4-{label}-{}-{number}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&path);

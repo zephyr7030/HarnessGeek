@@ -292,8 +292,8 @@ const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
-const META_REQUEST_ID: &str = "io.droidbridge/requestId";
-const META_REF_EXPIRIES: &str = "io.droidbridge/refExpiries";
+const META_REQUEST_ID: &str = "io.harnessgeek/requestId";
+const META_REF_EXPIRIES: &str = "io.harnessgeek/refExpiries";
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -584,13 +584,13 @@ impl<H: McpHost> McpFacade<H> {
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}, "resources": {}},
-                "serverInfo": {"name": "DroidBridge", "version": self.product_version},
+                "serverInfo": {"name": "HarnessGeek", "version": self.product_version},
             }),
         )
     }
 
     fn server_meta(&self) -> Value {
-        json!({META_SERVER_INFO: {"name": "DroidBridge", "version": self.product_version}})
+        json!({META_SERVER_INFO: {"name": "HarnessGeek", "version": self.product_version}})
     }
 
     fn discover(&self, id: Value, params: &Map<String, Value>) -> McpResponse {
@@ -1376,7 +1376,7 @@ fn next_step(code: &str) -> Option<&'static str> {
             "or a smaller file."
         ),
         "HOST_TRANSITION_PENDING" => {
-            "DroidBridge is switching its execution backend. Retry in a few seconds."
+            "HarnessGeek is switching its execution backend. Retry in a few seconds."
         }
         _ => return None,
     })

@@ -57,7 +57,7 @@ impl McpListener {
             .map_err(|_| listener_failed())?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("droidbridge-mcp")
+            .thread_name("harnessgeek-mcp")
             .enable_all()
             .build()
             .map_err(|_| listener_failed())?;
@@ -257,7 +257,7 @@ mod tests {
         json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
             "io.modelcontextprotocol/clientCapabilities": {},
-            "io.droidbridge/requestId": "99200000-0000-4000-8000-000000000009",
+            "io.harnessgeek/requestId": "99200000-0000-4000-8000-000000000009",
         })
     }
 

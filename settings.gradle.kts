@@ -14,7 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "DroidBridge"
-include(":standalone")
+rootProject.name = "HarnessGeek"
 include(":ui-common")
-include(":root-frontend")
+include(":app")

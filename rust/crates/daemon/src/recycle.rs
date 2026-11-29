@@ -77,7 +77,7 @@ impl Recycle {
     pub(crate) fn bound_shutdown() {
         thread::spawn(|| {
             thread::sleep(SHUTDOWN_BOUND);
-            eprintln!("droidbridged: recycle shutdown exceeded its bound; exiting");
+            eprintln!("harnessgeekd: recycle shutdown exceeded its bound; exiting");
             std::process::exit(1);
         });
     }

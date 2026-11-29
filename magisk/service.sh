@@ -6,4 +6,4 @@ MODDIR=${0%/*}
     until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 2; done
     sh "$MODDIR/frontend.sh"
 ) >/dev/null 2>&1 &
-exec "$MODDIR/bin/droidbridge-supervisor" >/dev/null 2>&1
+exec "$MODDIR/bin/harnessgeek-supervisor" >/dev/null 2>&1

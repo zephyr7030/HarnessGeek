@@ -40,7 +40,7 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str) -> Self {
         let root =
-            std::env::temp_dir().join(format!("droidbridge-i8-fs-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("harnessgeek-i8-fs-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         Self { root }
@@ -1036,7 +1036,7 @@ async fn i8_fs_g01_shizuku_write_uses_exclusive_temp_and_atomic_publication() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .contains("droidbridge")
+            .contains("harnessgeek")
     }));
 }
 
@@ -1495,7 +1495,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
     let shared = FilesystemCall::Inspect(FilesystemInspectInput {
         target: FileTarget {
             target_type: FileTargetType::Path,
-            value: "/sdcard/Download/droidbridge".to_owned(),
+            value: "/sdcard/Download/harnessgeek".to_owned(),
         },
         recursive: false,
         max_depth: 1,
@@ -1537,7 +1537,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
         },
         destination: FileTarget {
             target_type: FileTargetType::Path,
-            value: "/data/user/0/com.droidbridge.android/files/destination".to_owned(),
+            value: "/data/user/0/com.harnessgeek.android/files/destination".to_owned(),
         },
         recursive: true,
         overwrite: false,
@@ -1899,7 +1899,7 @@ async fn i8_fs_g01_shizuku_cleanup_failure_is_not_reported_as_verified() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .contains("droidbridge")
+            .contains("harnessgeek")
     }));
 }
 

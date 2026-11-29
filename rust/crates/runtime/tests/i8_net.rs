@@ -1577,7 +1577,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
                 flags: vec!["syn".to_owned(), "ack".to_owned()],
                 window: 65_535,
             },
-            payload_base64: Some(base64(b"droidbridge")),
+            payload_base64: Some(base64(b"harnessgeek")),
         }),
         None,
         0x501,
@@ -1632,7 +1632,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     assert_eq!(tcp[12], 0x50);
     assert_eq!(tcp[13], 0x12, "syn|ack is the canonical two-flag mask");
     assert_eq!(u16::from_be_bytes([tcp[14], tcp[15]]), 65_535);
-    assert_eq!(&tcp[20..], b"droidbridge");
+    assert_eq!(&tcp[20..], b"harnessgeek");
     let mut pseudo = Vec::new();
     pseudo.extend_from_slice(&[10, 0, 0, 1]);
     pseudo.extend_from_slice(&[10, 0, 0, 2]);
@@ -1670,7 +1670,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     assert_eq!(decoded["tcp"]["acknowledgement"], 2_000);
     assert_eq!(decoded["tcp"]["flags"], serde_json::json!(["syn", "ack"]));
     assert_eq!(decoded["tcp"]["window"], 65_535);
-    assert_eq!(decoded["payload_preview_base64"], base64(b"droidbridge"));
+    assert_eq!(decoded["payload_preview_base64"], base64(b"harnessgeek"));
     assert_eq!(decoded["payload_total_bytes"], 11);
     assert_eq!(decoded["payload_truncated"], false);
 

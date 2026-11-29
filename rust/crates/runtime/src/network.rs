@@ -2918,7 +2918,7 @@ pub fn network_tls_client_config() -> Arc<rustls::ClientConfig> {
 /// R-NET-009 keeps a performed probe `completed` even when the remote answer is negative,
 /// so only a probe that could not be started at all is a structured error. These three
 /// probes are the one implementation both host ports call from their own process, which is
-/// what makes the Magisk path execute in `droidbridged` and the APK path in the APK runtime.
+/// what makes the Magisk path execute in `harnessgeekd` and the APK path in the APK runtime.
 pub fn network_dns_probe(name: &str, record_type: DnsRecordType) -> NetworkDiagnoseResult {
     let started = Instant::now();
     let (outcome, addresses) = match resolve(name, 0) {

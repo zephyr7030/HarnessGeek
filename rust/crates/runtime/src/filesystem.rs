@@ -2401,7 +2401,7 @@ fn primitive_temporary_sibling(path: &Path) -> Result<PathBuf, DomainError> {
         .to_string_lossy();
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     Ok(parent.join(format!(
-        ".{name}.droidbridge-{}-{sequence}.tmp",
+        ".{name}.harnessgeek-{}-{sequence}.tmp",
         std::process::id()
     )))
 }
@@ -4174,7 +4174,7 @@ fn temporary_sibling(path: &Path) -> Result<PathBuf, DomainError> {
         .to_string_lossy();
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     Ok(parent.join(format!(
-        ".{name}.droidbridge-{}-{sequence}.tmp",
+        ".{name}.harnessgeek-{}-{sequence}.tmp",
         std::process::id()
     )))
 }
@@ -5231,7 +5231,7 @@ mod tests {
     #[test]
     fn archive_extraction_never_follows_a_destination_symlink() {
         let root = std::env::temp_dir().join(format!(
-            "droidbridge-archive-containment-{}",
+            "harnessgeek-archive-containment-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);

@@ -1,4 +1,4 @@
-DroidBridge third-party notices (declared direct dependencies and native/build inputs).
+HarnessGeek third-party notices (declared direct dependencies and native/build inputs).
 Generated deterministically from tools/third-party-direct.tsv.
 
 [android] androidx.activity:activity-compose 1.13.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/activity

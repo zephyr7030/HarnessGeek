@@ -1,4 +1,4 @@
-//! The root edition's daemon. It owns its canonical store under `/data/adb/droidbridge`, is the
+//! The root edition's daemon. It owns its canonical store under `/data/adb/harnessgeek`, is the
 //! only Runtime host that store ever has, serves MCP itself and answers the frontend App, which
 //! only shows and changes this daemon's state.
 
@@ -51,7 +51,7 @@ pub fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         // The supervisor records only the exit code; the reason goes to the daemon's stderr log.
         Err(error) => {
-            eprintln!("droidbridged: exiting: {:?} {}", error.code, error.reason);
+            eprintln!("harnessgeekd: exiting: {:?} {}", error.code, error.reason);
             ExitCode::from(1)
         }
     }
@@ -91,7 +91,7 @@ impl Daemon {
             .ok_or_else(|| io_error("daemon is outside a module root"))?
             .to_path_buf();
         let identity = build_identity();
-        if executable != module_root.join("bin").join("droidbridged")
+        if executable != module_root.join("bin").join("harnessgeekd")
             || module_root.file_name().and_then(|value| value.to_str()) != Some(identity.module_id)
         {
             return Err(DomainError::new(
@@ -180,7 +180,7 @@ impl Daemon {
                 host.refresh_runtime_facts(&self.module_root, self.sdk_int, module_ready)
         {
             eprintln!(
-                "droidbridged: runtime fact refresh failed: {:?} {}",
+                "harnessgeekd: runtime fact refresh failed: {:?} {}",
                 error.code, error.reason
             );
         }
@@ -218,7 +218,7 @@ impl Daemon {
             }
             Err(error) => {
                 eprintln!(
-                    "droidbridged: Runtime activation failed: {:?} {}",
+                    "harnessgeekd: Runtime activation failed: {:?} {}",
                     error.code, error.reason
                 );
                 let delay = ACTIVATION_DELAYS_SECONDS
@@ -248,7 +248,7 @@ impl Daemon {
             if let Err(error) = frontend::serve(stream, &daemon.identity, handler) {
                 // The only record of a frontend connection that ended or was refused.
                 eprintln!(
-                    "droidbridged: frontend connection ended: {:?} {}",
+                    "harnessgeekd: frontend connection ended: {:?} {}",
                     error.code, error.reason
                 );
             }

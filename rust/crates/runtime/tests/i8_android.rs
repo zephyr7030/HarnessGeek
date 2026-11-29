@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 const TIMESTAMP: &str = "2026-09-13T00:00:00.000Z";
 const NOW_MS: u64 = 1_789_257_600_000;
-const OWN_PACKAGE: &str = "com.droidbridge.android";
+const OWN_PACKAGE: &str = "com.harnessgeek.android";
 
 fn uuid(value: u64) -> UuidV4 {
     UuidV4::parse(format!("89000000-0000-4000-8000-{value:012x}")).unwrap()

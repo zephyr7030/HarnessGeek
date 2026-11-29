@@ -351,23 +351,23 @@ pub struct ModuleIdentity {
 impl ModuleIdentity {
     pub const fn stable() -> Self {
         Self {
-            module_id: "droidbridge",
-            frontend_package: "com.droidbridge.root",
-            socket_name: "droidbridge.com.droidbridge.root.u0.v1",
+            module_id: "harnessgeek",
+            frontend_package: "com.harnessgeek",
+            socket_name: "harnessgeek.com.harnessgeek.u0.v1",
         }
     }
 
     pub const fn debug() -> Self {
         Self {
-            module_id: "droidbridge_debug",
-            frontend_package: "com.droidbridge.root.debug",
-            socket_name: "droidbridge.com.droidbridge.root.debug.u0.v1",
+            module_id: "harnessgeek_debug",
+            frontend_package: "com.harnessgeek.debug",
+            socket_name: "harnessgeek.com.harnessgeek.debug.u0.v1",
         }
     }
 
     /// The daemon's own root-only state, apart from the module directory an update replaces.
     pub fn state_base(&self) -> std::path::PathBuf {
-        std::path::Path::new("/data/adb/droidbridge").join(self.module_id)
+        std::path::Path::new("/data/adb/harnessgeek").join(self.module_id)
     }
 }
 
@@ -461,7 +461,7 @@ pub struct HelperHello {
 pub fn framework_jar(module_root: &std::path::Path, sdk_int: u32) -> std::path::PathBuf {
     module_root
         .join("framework")
-        .join(format!("droidbridge-framework-api{sdk_int}.jar"))
+        .join(format!("harnessgeek-framework-api{sdk_int}.jar"))
 }
 
 pub struct HelperRegistry {

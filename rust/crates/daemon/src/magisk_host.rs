@@ -265,7 +265,7 @@ impl MagiskHost {
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
                 canonical_base,
-                &module_root.join("bin/droidbridge-exec-guard"),
+                &module_root.join("bin/harnessgeek-exec-guard"),
                 lease.live(),
             )
             .unwrap_or(false);
@@ -713,8 +713,8 @@ pub(crate) fn observe_module(
     module_root: &Path,
     identity: &ModuleIdentity,
 ) -> Result<ModuleObservation, DomainError> {
-    let stable = Path::new("/data/adb/modules/droidbridge");
-    let debug = Path::new("/data/adb/modules/droidbridge_debug");
+    let stable = Path::new("/data/adb/modules/harnessgeek");
+    let debug = Path::new("/data/adb/modules/harnessgeek_debug");
     let property = parse_module_property(&module_root.join("module.prop"), identity)?;
     Ok(ModuleObservation {
         stable_present: stable.is_dir() && !stable.join("remove").exists(),
@@ -738,7 +738,7 @@ fn name_device(vertical: &ApkRuntimeVertical) {
         && let Err(failed) = vertical.set_device_name(name)
     {
         eprintln!(
-            "droidbridged: cannot set the device name: {:?}",
+            "harnessgeekd: cannot set the device name: {:?}",
             failed.code
         );
     }
@@ -815,7 +815,7 @@ fn spawn_automation_scheduler(
     let scheduler = AutomationScheduler::new(core, Arc::new(BoottimeClock)).reporting_faults(
         Arc::new(|error: &DomainError| {
             eprintln!(
-                "droidbridged: automation scheduler pass failed: {:?} {} errno={:?}",
+                "harnessgeekd: automation scheduler pass failed: {:?} {} errno={:?}",
                 error.code, error.reason, error.os_error
             );
         }),
@@ -966,7 +966,7 @@ impl FrameworkHelper {
         command
             .env("CLASSPATH", &jar)
             .arg("/system/bin")
-            .arg("com.droidbridge.helper.DroidBridgeFrameworkHelper")
+            .arg("com.harnessgeek.helper.HarnessGeekFrameworkHelper")
             .arg("3")
             .arg(sdk_int.to_string())
             .arg(generation.to_string())
@@ -1124,27 +1124,27 @@ impl HostControlPort for MagiskHostControl {
 
     fn store_write_failed(&self, error: &DomainError) {
         eprintln!(
-            "droidbridged: canonical commit failed: {:?} {} errno={:?}",
+            "harnessgeekd: canonical commit failed: {:?} {} errno={:?}",
             error.code, error.reason, error.os_error
         );
         if let Err(failed) = self.capabilities.withdraw_readiness_as("STORE_UNAVAILABLE") {
-            eprintln!("droidbridged: cannot withdraw readiness: {:?}", failed.code);
+            eprintln!("harnessgeekd: cannot withdraw readiness: {:?}", failed.code);
         }
         if let Err(failed) = self.store.record_store_write_fault(&self.lease) {
             eprintln!(
-                "droidbridged: cannot record the store fault: {:?}",
+                "harnessgeekd: cannot record the store fault: {:?}",
                 failed.code
             );
         }
     }
 
     fn store_write_recovered(&self) {
-        eprintln!("droidbridged: canonical store takes writes again");
+        eprintln!("harnessgeekd: canonical store takes writes again");
         if let Err(failed) = self
             .capabilities
             .restore_readiness_from("STORE_UNAVAILABLE")
         {
-            eprintln!("droidbridged: cannot restore readiness: {:?}", failed.code);
+            eprintln!("harnessgeekd: cannot restore readiness: {:?}", failed.code);
         }
     }
 }

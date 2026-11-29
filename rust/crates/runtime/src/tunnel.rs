@@ -26,7 +26,7 @@ use tokio::{
 use uuid::Uuid;
 
 const API_BASE_URL: &str = "https://api.openai.com/";
-const CLIENT_NAME: &str = "droidbridge-android";
+const CLIENT_NAME: &str = "harnessgeek-android";
 const WIRE_PROTOCOL_VERSION: &str = "2026-08-25";
 const POLL_LIMIT: usize = 8;
 const POLL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -163,7 +163,7 @@ impl TunnelRuntime {
     pub fn start<H: McpHost + 'static>(client: TunnelClient<H>) -> Result<Self, TunnelError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("droidbridge-tunnel")
+            .thread_name("harnessgeek-tunnel")
             .enable_all()
             .build()
             .map_err(|_| TunnelError::RuntimeUnavailable)?;

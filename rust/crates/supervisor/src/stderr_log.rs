@@ -147,7 +147,7 @@ mod tests {
 
     fn working_directory(label: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
-            "droidbridge-supervisor-{label}-{}",
+            "harnessgeek-supervisor-{label}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&directory);

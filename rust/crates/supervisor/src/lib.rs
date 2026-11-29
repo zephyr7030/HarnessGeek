@@ -58,14 +58,14 @@ pub mod process {
             .and_then(Path::parent)
             .ok_or_else(|| error("supervisor is outside a module root"))?
             .to_path_buf();
-        if executable != module_root.join("bin/droidbridge-supervisor") {
+        if executable != module_root.join("bin/harnessgeek-supervisor") {
             return Err(DomainError::new(
                 ErrorCode::PermissionDenied,
                 "supervisor executable is outside its module root",
             ));
         }
         let module_id = match module_root.file_name().and_then(|value| value.to_str()) {
-            Some(id @ ("droidbridge" | "droidbridge_debug")) => id,
+            Some(id @ ("harnessgeek" | "harnessgeek_debug")) => id,
             _ => {
                 return Err(DomainError::new(
                     ErrorCode::PermissionDenied,
@@ -73,15 +73,15 @@ pub mod process {
                 ));
             }
         };
-        let daemon = fs::canonicalize(module_root.join("bin/droidbridged"))
+        let daemon = fs::canonicalize(module_root.join("bin/harnessgeekd"))
             .map_err(|_| error("cannot resolve daemon executable"))?;
-        if daemon != module_root.join("bin/droidbridged") {
+        if daemon != module_root.join("bin/harnessgeekd") {
             return Err(DomainError::new(
                 ErrorCode::PermissionDenied,
                 "daemon executable escapes its module root",
             ));
         }
-        let canonical_base = PathBuf::from("/data/adb/droidbridge").join(module_id);
+        let canonical_base = PathBuf::from("/data/adb/harnessgeek").join(module_id);
         let mut backoff = RestartBackoff::default();
         loop {
             // The daemon's stderr outlives the process that wrote it: it is the only record of a
@@ -116,7 +116,7 @@ pub mod process {
                         let _ = stderr_log::append(
                             directory,
                             format!(
-                                "droidbridge-supervisor: cannot spawn {}: {spawn_error}\n",
+                                "harnessgeek-supervisor: cannot spawn {}: {spawn_error}\n",
                                 daemon.display()
                             )
                             .as_bytes(),
@@ -142,7 +142,7 @@ pub mod process {
                 let record = FaultRecord {
                     record_id: new_uuid()?,
                     at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-                    component: "droidbridge-supervisor".to_owned(),
+                    component: "harnessgeek-supervisor".to_owned(),
                     code: "DAEMON_EXIT".to_owned(),
                     phase: "supervise".to_owned(),
                     product_version: env!("CARGO_PKG_VERSION").to_owned(),
