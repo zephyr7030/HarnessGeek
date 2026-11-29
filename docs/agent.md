@@ -21,10 +21,14 @@
 |---|---|---|
 | 基础规范 | §4 的行为规范 | 后台内置，所有智能体共享 |
 | 智能体提示词 | 定义文件正文 | `agents/<名字>.md` |
-| 环境摘要 | 设备型号、Android 版本、root 管理器、时区和当前时间、工作目录、工具包清单、前台 App、当前模型是否支持看图、运行来源 | 后台每轮生成 |
+| 环境摘要（固定部分） | 设备型号、Android 版本和 SDK、root 管理器和版本、HarnessGeek 版本、时区、工作目录、当前模型是否支持看图、运行来源、工具包命令名一行 | 后台在对话开始时生成，对话中不变 |
 | skill 目录 | 每个可用 skill 的名字和一句话描述（不含正文） | skill 加载器 |
 | 工作目录约定 | 工作目录里有 `AGENTS.md` 时附上它的内容 | 工作目录 |
 | 对话历史 | 用户消息、智能体回复、工具调用和结果（经 §6 清理） | 会话存储 |
+| 环境摘要（变化部分） | 当前时间、前台 App 包名 | 附在每条最新的用户消息末尾 |
+
+- 会变的信息不放进开头：DeepSeek 和 Anthropic 的提示词缓存按前缀命中，开头每轮都变会让整段对话无法命中缓存。
+- 工具包只列命令名，用法交给 `toolkit` skill，按需加载。
 
 ### 2.2 工具返回给它的东西
 
@@ -58,7 +62,7 @@
 | `android` | package、launch、intent、clipboard、notification | 查包、启动 App 和 intent、剪贴板、通知 |
 | `automation` | list、get、save、set_enabled、delete、run | 管理和运行自动化 |
 | `task_control` | list、get、cancel | 查看和取消后台任务 |
-| `network` | inspect、capture、packet、diagnose | 网络诊断、抓包、注包（是否保留待定） |
+| `network` | inspect、capture、packet、diagnose | 网络诊断、抓包、注包 |
 
 删掉的：`context`（工具定义直接传给模型，状态由环境摘要提供）、`filesystem.archive`（由 7-Zip 代替）。
 `visual.lease` 不再给模型调用，改为后台内部用来给屏幕操作排队。
@@ -69,7 +73,7 @@
 |---|---|---|
 | `skill` | load | 按名字加载 skill 的 `SKILL.md`，或读取其中引用的文件 |
 | `fetch` | get | 抓取网页，返回 Markdown |
-| `web_search` | query | 有搜索 skill 时由 skill 执行；没有时走内置 Bing 网页搜索 |
+| `web_search` | query | 有搜索 skill 时由 skill 执行；没有时由 App 在不可见 WebView 里打开 Bing 结果页提取结果 |
 | `ask_user` | ask | 向用户提问并给出选项，等用户回答后继续；自动化发起的运行中不可用 |
 | `session` | list、read、create、compact、rename、stop | 管理对话：列出、读取其他对话、新建（可立即在后台开跑）、压缩、改标题、停止 |
 
@@ -96,7 +100,8 @@ apksigner、aapt2、zipalign。Java 类工具由包装脚本通过 `app_process`
 ### 3.5 后台自动做的事（智能体不用调用）
 
 - 一轮里 `filesystem` 第一次修改某个文件前先备份，供界面显示 diff 和撤销。
-- 命令超时自动转为后台任务，日志实时推给界面，完成时发通知。
+- 命令默认超时 120 秒（智能体可在单次调用里改，root 上限沿用 1 小时）；超时仍在运行的命令自动转为后台任务，
+  日志实时推给界面，完成时发通知。opencode 采用同样的 2 分钟默认值和转后台做法。
 - 屏幕操作排队：一个对话操作屏幕期间，其他对话的屏幕操作等待。
 - `ask_user` 提问时 App 不在前台则发通知，用户点通知进入对话回答。
 
@@ -156,7 +161,7 @@ apksigner、aapt2、zipalign。Java 类工具由包装脚本通过 `app_process`
 ---
 name: geek
 description: 默认智能体，全部工具可用
-model: deepseek-chat            # 不写就用全局默认模型；界面为当前会话选的模型优先
+model: deepseek-flash           # 不写就用全局默认模型；界面为当前会话选的模型优先
 thinking: true                  # 深度思考默认开关
 tools: [all]                    # 或列出允许的工具
 skills: [all]                   # 或列出允许的 skill
@@ -186,10 +191,22 @@ workspace: /sdcard/Scripts      # 默认工作目录，可省略
 | 兜底摘要 | 清理后仍超限（例如纯文字长对话），从原文全量生成摘要，最近一段保留原文 | 自动；单轮内将超限时当场进行 |
 | 手动压缩 | 从全部原文重新生成摘要；原文超过模型窗口时分段摘要再合并 | 用户在界面触发，或智能体调用 `session.compact` |
 
-- 按 token 量触发，不按时间。
-- 清理成批进行、宁少勿多：DeepSeek 和 Anthropic 的提示词缓存按前缀命中，前面的内容每变一次，
-  之后的内容都要全价重算。
+- 按 token 量触发，不按时间。阈值都可以在设置里改，默认值如下：
+
+| 参数 | 默认 | 参考 |
+|---|---|---|
+| 清理旧工具结果的触发点 | 输入达到 100k token | Anthropic 上下文编辑默认 100k |
+| 清理时保留最近的工具结果 | 3 个 | Anthropic 默认保留 3 个 |
+| 每批至少清掉 | 20k token，清不到这么多就不清 | Anthropic `clear_at_least` 的用意：值得打破缓存才清 |
+| 兜底摘要的触发点 | 输入达到 150k token，或模型窗口的 85%，取较小者 | Anthropic 服务端压缩默认 150k；opencode 在约 85% 时压缩 |
+| 兜底摘要保留的最近原文 | 15k token | opencode 默认保留 15k |
+
+- 用绝对数而不只用窗口百分比：DeepSeek 窗口有 1M，按 85% 要到 850k 才压缩，每次请求都很慢。
+- 清理成批进行、宁少勿多：前面的内容每变一次，之后的内容都要全价重算。
 - 被清理的结果仍可凭引用重新读取（命令输出、文件内容），截图需要时重新观察。
+- DeepSeek 限制：请求带工具时，之前所有轮次的 `reasoning_content` 都必须原样回传，否则返回 400 错误。
+  所以清理只动工具结果，从不删改思考内容；对 DeepSeek 而言，思考内容也会持续占用上下文，兜底摘要会更早触发。
+  待验证：兜底摘要把旧轮次整条替换掉后，DeepSeek 是否仍接受请求。
 - 摘要格式固定：用户目标、已做决定、改过的文件（完整路径）、当前状态、关键事实（包名、路径、签名密钥）、
   遇到过的错误。生成摘要用设置里指定的摘要模型。
 
@@ -199,10 +216,20 @@ workspace: /sdcard/Scripts      # 默认工作目录，可省略
 - 智能体调用其他智能体并等待结果（子任务）。`session.create` 只新建和启动对话，不在此列。
 - 删除对话的工具。
 
-## 8. 待定
+## 8. 模型协议要点（来自官方文档，2026-11-29 查阅）
 
-- `network` 工具的抓包、注包是否保留。
-- 环境摘要里放多少信息才不浪费上下文。
-- 清理阈值、每批清理多少、兜底摘要保留原文的长度，需实测后确定。
-- 命令超时转后台任务的秒数。
-- DeepSeek 在工具调用过程中如何回传思考内容，需按官方文档核实。
+- DeepSeek：
+  - 当前模型 `deepseek-flash`（支持看图）和 `deepseek-v4-pro`（不支持看图），上下文窗口均为 1M。
+  - 思考模式默认开启，OpenAI 格式下用 `thinking: {type: enabled/disabled}` 开关，`reasoning_effort` 取 low/high/max。
+  - 带工具的请求必须回传之前所有轮次的 `reasoning_content`；不带工具时回传会被忽略。
+  - 提示词缓存默认开启、按前缀命中；缓存命中价格约为未命中的 2%。
+  - 来源：api-docs.deepseek.com 的 thinking_mode、tool_calls、kv_cache、vision、pricing 页面。
+- Anthropic：
+  - 上下文编辑（测试版）可在服务端清理工具结果和思考块；服务端压缩默认 150k 触发。
+  - HarnessGeek 在后台自己做清理和摘要，两种协议用同一套逻辑，不依赖这些测试版功能。
+  - 来源：platform.claude.com 的 context-editing、compaction 页面。
+
+## 9. 待验证
+
+- 默认阈值在真机长对话里的实际效果，按实测再调。
+- DeepSeek 在旧轮次被摘要替换后是否接受请求（见 §6）。
