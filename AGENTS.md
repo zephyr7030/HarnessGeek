@@ -15,8 +15,13 @@ DroidBridge fixes are not synced automatically.
   checks and root-only secret storage stay.
 - Not mutually exclusive with DroidBridge or similar tools; every runtime-visible name differs
   (package `com.harnessgeek`, module id `harnessgeek`, data dir `/data/adb/harnessgeek/`).
-- Bundle common open-source tools (7-Zip, ripgrep, fd, jq, curl, aria2, busybox, sqlite3) for the
-  agent; GPL binaries need notices and source offers.
+- Bundle common open-source tools for the agent: busybox, 7-Zip, ripgrep, fd, jq, curl, aria2,
+  sqlite3, and for APK modification apktool, smali/baksmali, apksigner (as dex run by ART), aapt2
+  and zipalign; GPL binaries need notices and source offers.
+- Several conversations may run at once; screen operations are queued so only one conversation
+  operates the screen at a time.
+- Requirements and the agent plan live in `docs/requirements.md` and `docs/agent.md`; they are drafts
+  until the owner fixes the architecture.
 - Background app operation is planned as a root trusted VirtualDisplay in the backend.
 
 ## Rules
