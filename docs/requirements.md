@@ -81,13 +81,12 @@
 | ripgrep | 搜索内容 | aarch64 musl 静态版 | Unlicense/MIT |
 | fd | 查找文件 | aarch64 musl 静态版 | MIT/Apache-2.0 |
 | jq | 处理 JSON | 官方 linux-arm64 | MIT |
-| curl | 网络请求 | stunnel/static-curl musl 版 | curl 许可 |
+| curl | 网络请求 | NDK 从源码编译（使用系统域名解析） | curl 许可 |
 | aria2 | 多线程下载 | 官方 aarch64-linux-android | GPL-2.0 |
 | sqlite3 | 读写数据库 | NDK 从源码编译 | 公有领域 |
 | apktool、smali、baksmali、apksigner | 改 APK | 编译为 dex | Apache-2.0 / BSD |
 | aapt2、zipalign | 改 APK | arm64 原生版，待定 | 待核实 |
 
-- 待验证：musl 静态 curl 在安卓上读不到 `/etc/resolv.conf`，需由模块补上或调用时指定 DNS。
 - GPL 二进制随模块分发，需在 `THIRD_PARTY_NOTICES.txt` 写明来源并提供源码获取方式。
 
 ## 4. 界面需求
@@ -107,11 +106,29 @@
   - 智能体列表、skill 列表。
 - 不做：语音输入、点赞点踩、对话分支树（编辑重发覆盖后续内容）。
 
-## 5. 待验证
+## 5. 真机验证
 
-产品决定已全部给出，以下是开工前要在真机上确认的技术点：
+### 5.1 已验证（2026-11-29，测试机 PJE110，Android 17，KernelSU，SELinux enforcing）
 
-- 改 APK 的 Java 工具编译成 dex 后由 ART 运行；aapt2、zipalign 的 arm64 版本来源与许可证。
-- musl 静态 curl 在安卓上的 DNS 解析。
-- 后台唤起 App 发通知、在不可见 WebView 里搜索，App 不在前台时是否可靠。
-- DeepSeek 在用摘要替换旧轮次后（旧的带 `reasoning_content` 的消息整条移除）是否仍接受请求，见 agent.md §6。
+- **apktool 3.0.3 可由 ART 运行**：jar 用 SDK 的 d8 转成 dex，和 jar 里的资源（`prebuilt/android-framework.jar` 等）
+  打成一个 jar，`app_process` 启动。16MB 的 APK 反编译用时约 5 秒，smali、资源、清单齐全。
+  必须加 `-Dos.name=Linux -Dsun.arch.data.model=64`（ART 下这两个属性为空，apktool 启动即崩溃），
+  并设置 `HOME`、`-Duser.home`、`-Djava.io.tmpdir` 指向可写目录。
+- **apksigner 可由 ART 运行**：校验和签名都正常，重签后 v2、v3 签名校验通过。
+  使用 PKCS12 密钥库时必须加 `--ks-type PKCS12`（安卓默认密钥库类型与桌面 JDK 不同）。
+- **musl 静态 curl 不能直接用**：安卓没有 `/etc/resolv.conf`，直接运行报「Could not resolve host」；
+  在提供了 `resolv.conf` 的隔离环境里请求成功。
+
+### 5.2 由验证得出的调整
+
+- curl 改为用 NDK 编译、链接安卓系统 C 库，直接使用系统的域名解析（跟随私人 DNS、VPN 等系统设置），
+  不再用 musl 静态版；与 sqlite3 同样处理。
+- 回编 APK（`apktool b`）需要 arm64 原生 aapt2，本次未测；aapt2、zipalign 的来源（自行用 NDK 编译或可信的现成构建）待定。
+- 教训：在这台设备上 `unshare -m` 不会自动把挂载设为私有，`/system` 是共享传播，隔离环境里的挂载会泄漏到全局。
+  任何需要挂载隔离的实现，进入新命名空间后必须先执行 `mount --make-rprivate /`。
+
+### 5.3 待验证
+
+- aapt2、zipalign arm64 版本与 `apktool b` 回编。
+- 后台唤起 App 发通知、在不可见 WebView 里搜索，App 不在前台时是否可靠（需要 App 原型）。
+- DeepSeek 在用摘要替换旧轮次后（旧的带 `reasoning_content` 的消息整条移除）是否仍接受请求（需要 API Key），见 agent.md §6。
