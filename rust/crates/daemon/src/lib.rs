@@ -536,8 +536,6 @@ pub mod unix_transport;
 pub mod frontend;
 
 #[cfg(unix)]
-
-#[cfg(unix)]
 mod content;
 
 #[cfg(unix)]
@@ -551,8 +549,6 @@ mod magisk_host;
 
 #[cfg(unix)]
 mod recycle;
-
-#[cfg(unix)]
 
 #[cfg(unix)]
 mod automation_wake;
