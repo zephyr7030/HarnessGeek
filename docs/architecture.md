@@ -157,6 +157,8 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 - 顶层改为 `{type: object, properties: {action: {enum}, input: {anyOf: [...]}}}`，满足 Anthropic 的限制。
 - 去掉模型不该看到的字段：`run_as`（固定为 root）、`lease_id`、`as_task`、`timeout_ms` 的非 root 上限说明。
+- 工具说明（description、examples、出错提示）重写为与投影后的输入一致的英文，`runtime::tool_catalog` 中继承来的说明
+  仍写着 archive、`run_as`、`as_task`、lease，随投影一起改。
 - 截图结果：Anthropic 放在 `tool_result` 的内容里；OpenAI 的 `tool` 消息不能带图，另附一条 user 消息放截图。
 - 投影后的定义在开工时用两家真实 API 验证（§11）。
 
