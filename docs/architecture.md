@@ -13,7 +13,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 │                                     ├─ Runtime：filesystem / command / visual / android /
 │                                     │           automation / task_control / network
 │                                     ├─ Agent 子系统（新增）：模型客户端、智能体循环、上下文、
-│                                     │           会话存储、快照撤销、智能体与 skill 加载
+│                                     │           会话存储、diff、智能体与 skill 加载
 │                                     ├─ framework 辅助进程（app_process，按 API 33–37 选 jar）
 │                                     └─ 工具包进程（tools/bin，Java 工具经 app_process）
 │                                              ▲
@@ -61,7 +61,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `tools` | 模型工具调用 → Runtime 进程内调用；新增工具 `skill`、`fetch`、`web_search`、`ask_user`、`session` |
 | `context` | 拼装上下文（agent.md §2.1）、环境摘要、清理旧工具结果、兜底摘要与手动压缩 |
 | `store` | 会话元数据、JSONL 原文、附件和截图、截图到期清理 |
-| `snapshot` | 一轮内 `filesystem` 首次写某文件前备份；diff；撤销本轮 |
+| `diff` | `filesystem` 修改文件时计算 diff，记入会话原文；不保存文件副本，不提供撤销 |
 | `catalog` | 加载智能体定义和 skill，监视目录变化 |
 | `settings` | 服务商、模型、阈值等设置；密钥只存数据目录，不进上下文、不出 daemon |
 
@@ -92,12 +92,11 @@ config/settings.json      默认模型、摘要模型、阈值、命令超时、
 config/providers.json     服务商：协议、地址、密钥、模型列表（0600）
 keys/sign.p12             安装时生成的 APK 签名密钥
 agents/<名字>.md          用户智能体（同名覆盖内置）
-skills/<名字>/SKILL.md    用户 skill（工作目录 .agents/skills 优先于此，此处优先于内置）
+skills/<名字>/SKILL.md    用户 skill（智能体默认目录下的 .agents/skills 优先于此，此处优先于内置）
 sessions/<会话 id>/
-    meta.json             标题、智能体、模型、工作目录、状态、来源、时间
+    meta.json             标题、智能体、模型、状态、来源、时间
     transcript.jsonl      原文，逐条追加
     blobs/                截图、附件（截图按保留天数清理）
-    snapshots/<轮次>/      本轮被 filesystem 修改前的文件副本
 tmp/                      工具运行的临时目录（apktool 的 HOME、java.io.tmpdir）
 ```
 
@@ -110,7 +109,7 @@ tmp/                      工具运行的临时目录（apktool 的 HOME、java.
 
 | 方向 | 帧 | 内容 |
 |---|---|---|
-| App → daemon | 请求 | 会话（列表、新建、改名、删除、压缩）、发送消息、插话、停止、回答提问、撤销本轮、重新生成、编辑重发、导出；设置、服务商、智能体、skill、自动化、任务、诊断 |
+| App → daemon | 请求 | 会话（列表、新建、改名、删除、压缩）、发送消息、插话、停止、回答提问、重新生成、编辑重发、导出；设置、服务商、智能体、skill、自动化、任务、诊断 |
 | daemon → App | 事件（新增） | 文本和思考的增量、工具调用开始和结束、文件 diff、运行状态、提问、任务进度、会话列表变化 |
 | daemon → App | 反向请求（新增） | WebView 搜索、发通知 |
 

@@ -1,37 +1,60 @@
 # HarnessGeek
 
-A root-only on-device AI agent for Android, shipped as a Magisk / KernelSU / APatch module. The
-backend was copied from DroidBridge (private `f52fbe7`, release 0.5.9) and evolves here on its own;
-DroidBridge fixes are not synced automatically.
+只给 root 用户用的手机端 AI 智能体，以 Magisk / KernelSU / APatch 模块安装。后端复制自 DroidBridge
+（私有仓库 `f52fbe7`，0.5.9），之后在本仓库独立演进，DroidBridge 的修复不会自动同步。
 
-## Product decisions (owner, 2026-11-29)
+## 定稿文档
 
-- The agent loop runs in the root backend; the App is a minimal chat view at the level of the
-  official DeepSeek mobile app.
-- Only agents and skills are user-customizable. No third-party MCP client, no MCP port, no ChatGPT
-  tunnel.
-- Model protocols: OpenAI and Anthropic.
-- No permission or sensitive-operation confirmation layer. The frontend socket's root/package peer
-  checks and root-only secret storage stay.
-- Not mutually exclusive with DroidBridge or similar tools; every runtime-visible name differs
-  (package `com.harnessgeek`, module id `harnessgeek`, data root `/data/adb/harnessgeek/harnessgeek/`).
-- Bundle open-source tools for the agent: busybox, 7-Zip, ripgrep, jq, curl, sqlite3, and for APK
-  modification apktool, smali/baksmali, apksigner (as dex run by ART), aapt2 and zipalign; GPL
-  binaries need notices and source offers.
-- Several conversations may run at once; screen operations are queued so only one conversation
-  operates the screen at a time.
-- Background app operation is planned as a root trusted VirtualDisplay in the backend.
+`docs/requirements.md`、`docs/agent.md`、`docs/architecture.md`、`docs/ui.md` 已由所有者于 2026-12-01 定稿，
+施工以它们为准。架构、智能体的工具和规范、界面布局，除非所有者明确提出，否则不改；文档里的验证项只决定实现细节。
+各项事实以对应文档为唯一来源，本文件不重复。
 
-## Final design (owner, 2026-12-01)
+## 施工规范
 
-`docs/requirements.md`, `docs/agent.md`, `docs/architecture.md` and `docs/ui.md` are final. Build to
-them. Do not change the architecture, the agent's tools and rules, or the UI layout unless the owner
-explicitly asks; the verification items they list decide implementation details only.
+### 1. 动手之前
 
-## Rules
+1. 先读：改动前读涉及的代码和对应的定稿文档段落，弄清现状再动手。
+2. 先查影响：确定改动属于哪个组件（architecture.md §3、§4），列出会受影响的其他组件——调用方、
+   数据格式、持久化文件、App 与 daemon 之间的帧、自动化、工具定义、测试、文档——影响面列清楚后再写代码。
+3. 跨组件的改动先改共同的约定（contract 中的 schema、帧格式、文件格式），再改两端，同一次提交里两端一致。
+4. 实现与定稿文档冲突、或文档没有覆盖时，停下来问所有者，不自行扩展或变通。
+5. 产品、界面、权限、依赖、持久化格式、对外行为的选择属于所有者，以选项形式提出，不先做后问。
 
-- YAGNI. Reuse a correct existing implementation; prefer standard library and platform capability.
-- Product, UI, permission, dependency, persistence and public-behavior choices belong to the owner:
-  present them as plain options before building.
-- Verify the narrowest surface first, then wider checks. Report only verified facts.
-- Respond in Chinese.
+### 2. 单一事实
+
+1. 一个事实只有一个权威来源和一条修改路径。不保存副本，不维护影子状态，不让同一事实在两处各自更新。
+2. 派生值在使用时从源头计算，不另存为变量、字段或文件；一个源变量不允许衍生出多个各自保存的变量。
+   确因性能需要缓存时，缓存必须和源头的代次绑定，源头变化即失效，并在代码里写明失效条件。
+3. 常量、默认值、上下限只定义一处，其他地方引用：版本号来自 `gradle.properties`；工具 schema 来自 `contract`；
+   设置项默认值只在 `agent::settings` 定义；数据目录路径只由 daemon 的一个函数给出。
+4. 状态只归 daemon。App 不持久化业务状态，只显示 daemon 给出的快照和增量；App 的界面状态（展开、滚动位置）不回写 daemon。
+5. 文档同理：一处写事实，其他地方引用，不复制；改了行为，同一提交里改对应文档的那一处。
+
+### 3. 写代码
+
+1. YAGNI：只做需求要求的完整机制；不加投机性的框架、抽象层、兼容层、开关。
+2. 复用已有的正确实现；依次优先标准库、平台能力、已批准的依赖。新增依赖须所有者批准，并固定版本。
+3. 在最早的权威位置修根因，不在下游打补丁；不静默回退，不吞错误，错误带原因向上传递并能在界面看到。
+4. 异步结果带所有者和代次标识，回来时核对，过期结果丢弃。
+5. 不悄悄改变权限、执行身份、执行位置、操作目标或语义；必须改变时在提交说明里写明。
+6. 一个模块一件事，命名和结构沿用周边代码的风格。
+7. 注释只写正确性、维护、安全、执行需要知道的内容；历史交给版本控制。
+
+### 4. 验证
+
+1. 先验证最小范围，再扩大：单元测试 → crate 或模块测试 → 架构检查（`tools/check-architecture.ps1`）→ 构建模块 → 真机。
+2. 不禁用、不跳过测试，不吞失败；「请求被接受」「没有报错」不算完成，要核对结果确实发生。
+3. 真机用测试机 adb `2bfef776`。挂载隔离必须先 `mount --make-rprivate /`；测试结束清理文件和挂载，
+   并检查 `/proc/*/mountinfo` 无残留。
+4. 完成的标准：约定的结果已验证，临时文件和进程已清理；只报告验证过的事实，没验证的明说。
+
+### 5. 提交
+
+1. 一个提交只做一件事，说明写清改了什么、为什么。
+2. 提交前查看仓库的 open issues，说明本次改动解决或影响哪些。
+3. 第三方二进制固定版本和 SHA-256；GPL 组件在 `THIRD_PARTY_NOTICES.txt` 写明来源和源码获取方式。
+4. 密钥、签名文件、`local.properties` 不入库。
+
+## 沟通
+
+用中文回复。
