@@ -1,0 +1,611 @@
+package com.harnessgeek.app
+
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.StringRes
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+data class SkillInfo(val name: String, val description: String, val builtin: Boolean, val enabled: Boolean)
+
+data class SettingsState(
+    val settings: JsonObject? = null,
+    val defaults: JsonObject? = null,
+    val providers: List<ProviderInfo> = emptyList(),
+    val agents: List<AgentInfo> = emptyList(),
+    val skills: List<SkillInfo> = emptyList(),
+)
+
+/** A provider as its editor holds it; an empty key keeps the stored one (architecture.md §5.2). */
+data class ProviderDraft(
+    val original: String?,
+    val name: String,
+    val protocol: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val apiKeySet: Boolean,
+    val models: List<ModelSpec>,
+)
+
+/** Settings, providers, agents and skills, all read from and written to the daemon. */
+class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() {
+    private val mutableState = MutableStateFlow(SettingsState())
+    val state: StateFlow<SettingsState> = mutableState.asStateFlow()
+
+    private val mutableMessages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = mutableMessages.receiveAsFlow()
+
+    fun load() {
+        viewModelScope.launch {
+            attempt {
+                val settings = connection.call("settings.get")
+                val providers = connection.call("providers.get")
+                val agents = connection.call("agents.list")
+                val skills = connection.call("skills.list")
+                mutableState.value = SettingsState(
+                    settings = settings["settings"] as? JsonObject,
+                    defaults = settings["defaults"] as? JsonObject,
+                    providers = ChatViewModel.parseProviders(providers),
+                    agents = ChatViewModel.parseAgents(agents),
+                    skills = (skills["skills"] as? JsonArray).orEmpty().mapNotNull { element ->
+                        val value = element as? JsonObject ?: return@mapNotNull null
+                        SkillInfo(
+                            name = value.text("name") ?: return@mapNotNull null,
+                            description = value.text("description").orEmpty(),
+                            builtin = value.bool("builtin") ?: false,
+                            enabled = value.bool("enabled") ?: true,
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    /** Writes the whole settings object with [changes] applied; `null` clears a field. */
+    fun saveSettings(changes: Map<String, JsonElement>, done: () -> Unit = {}) {
+        val current = state.value.settings ?: return
+        viewModelScope.launch {
+            attempt {
+                connection.call("settings.set", buildJsonObject { put("settings", JsonObject(current + changes)) })
+                mutableState.update { it.copy(settings = JsonObject(current + changes)) }
+                done()
+            }
+        }
+    }
+
+    fun setSkill(name: String, enabled: Boolean) {
+        val disabled = state.value.settings?.strings("disabled_skills").orEmpty().toMutableSet()
+        if (enabled) disabled -= name else disabled += name
+        saveSettings(mapOf("disabled_skills" to buildJsonArray { disabled.sorted().forEach { add(JsonPrimitive(it)) } })) {
+            mutableState.update { state -> state.copy(skills = state.skills.map { if (it.name == name) it.copy(enabled = enabled) else it }) }
+        }
+    }
+
+    /** Replaces provider [index] (or appends at -1, or removes when [draft] is null) and saves all. */
+    fun saveProvider(index: Int, draft: ProviderDraft?, done: () -> Unit) {
+        val current = state.value.providers
+        val drafts = current.map { ProviderDraft(it.name, it.name, it.protocol, it.baseUrl, "", it.apiKeySet, it.models) }.toMutableList()
+        when {
+            draft == null -> drafts.removeAt(index)
+            index < 0 -> drafts += draft
+            else -> drafts[index] = draft
+        }
+        viewModelScope.launch {
+            attempt {
+                connection.call(
+                    "providers.set",
+                    buildJsonObject {
+                        put(
+                            "providers",
+                            buildJsonArray {
+                                drafts.forEach { provider ->
+                                    add(
+                                        buildJsonObject {
+                                            put("name", provider.name)
+                                            put("protocol", provider.protocol)
+                                            put("base_url", provider.baseUrl)
+                                            if (provider.apiKey.isNotEmpty()) put("api_key", provider.apiKey)
+                                            put(
+                                                "models",
+                                                buildJsonArray {
+                                                    provider.models.forEach { model ->
+                                                        add(
+                                                            buildJsonObject {
+                                                                put("name", model.name)
+                                                                put("vision", model.vision)
+                                                                put("thinking", model.thinking)
+                                                                put("context_window", model.contextWindow)
+                                                                put("max_output", model.maxOutput)
+                                                            },
+                                                        )
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+                mutableState.update { it.copy(providers = ChatViewModel.parseProviders(connection.call("providers.get"))) }
+                done()
+            }
+        }
+    }
+
+    private suspend fun attempt(block: suspend () -> Unit) {
+        runCatching { block() }.onFailure { failure ->
+            mutableMessages.trySend(if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
+        }
+    }
+}
+
+/** The pages under settings (ui.md §4). */
+enum class SettingsPage {
+    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Automations, Tasks, Diagnostics, About, Licenses,
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_back)) } },
+                actions = { actions() },
+            )
+        },
+    ) { padding -> Column(Modifier.fillMaxSize().padding(padding)) { content() } }
+}
+
+@Composable
+private fun Group(@StringRes title: Int) {
+    Text(
+        stringResource(title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun Entry(title: String, supporting: String? = null, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = supporting?.let { { Text(it) } },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
+fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (SettingsPage) -> Unit, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.load() }
+    val context = LocalContext.current
+    val browse = { url: String -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    val notSet = stringResource(R.string.settings_not_set)
+    Page(stringResource(R.string.settings_title), back, viewModel) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Group(R.string.settings_group_models)
+            Entry(stringResource(R.string.settings_providers), state.providers.joinToString { it.name }.ifEmpty { notSet }) { open(SettingsPage.Providers) }
+            Entry(stringResource(R.string.settings_default_model), state.settings?.text("default_model") ?: stringResource(R.string.settings_default_model_unset)) {
+                open(SettingsPage.DefaultModel)
+            }
+            Entry(stringResource(R.string.settings_summary_model), state.settings?.text("summary_model") ?: stringResource(R.string.settings_summary_model_unset)) {
+                open(SettingsPage.SummaryModel)
+            }
+            Group(R.string.settings_group_agents)
+            Entry(stringResource(R.string.settings_agents), state.agents.joinToString { it.name }) { open(SettingsPage.Agents) }
+            Entry(stringResource(R.string.settings_skills), stringResource(R.string.settings_skills_count, state.skills.count { it.enabled })) { open(SettingsPage.Skills) }
+            Group(R.string.settings_group_context)
+            Entry(stringResource(R.string.settings_context)) { open(SettingsPage.Context) }
+            Group(R.string.settings_group_run)
+            Entry(stringResource(R.string.settings_run)) { open(SettingsPage.Run) }
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_notifications)) },
+                trailingContent = {
+                    Switch(
+                        checked = state.settings?.bool("notifications") ?: true,
+                        enabled = state.settings != null,
+                        onCheckedChange = { viewModel.saveSettings(mapOf("notifications" to JsonPrimitive(it))) },
+                    )
+                },
+            )
+            Group(R.string.settings_group_automation)
+            Entry(stringResource(R.string.settings_automations)) { open(SettingsPage.Automations) }
+            Group(R.string.settings_group_backend)
+            Entry(stringResource(R.string.settings_tasks)) { open(SettingsPage.Tasks) }
+            Entry(stringResource(R.string.settings_diagnostics)) { open(SettingsPage.Diagnostics) }
+            Group(R.string.settings_group_about)
+            Entry(stringResource(R.string.settings_version), versionName) { open(SettingsPage.About) }
+            Entry(stringResource(R.string.settings_licenses)) { open(SettingsPage.Licenses) }
+            Entry(stringResource(R.string.settings_homepage), "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}") {
+                browse("https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}")
+            }
+            Entry(stringResource(R.string.settings_support), stringResource(R.string.settings_support_detail)) { browse("https://ko-fi.com/zephyr7030") }
+            Spacer(Modifier.padding(16.dp))
+        }
+    }
+}
+
+@Composable
+fun ProvidersPage(viewModel: SettingsViewModel, edit: (Int) -> Unit, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    Page(
+        stringResource(R.string.settings_providers),
+        back,
+        viewModel,
+        actions = { IconButton(onClick = { edit(-1) }) { Icon(Icons.Outlined.Add, stringResource(R.string.settings_provider_add)) } },
+    ) {
+        if (state.providers.isEmpty()) {
+            Text(stringResource(R.string.settings_providers_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LazyColumn {
+            items(state.providers.size) { index ->
+                val provider = state.providers[index]
+                Entry(provider.name, "${protocolLabel(provider.protocol)} · ${provider.models.joinToString { it.name }}") { edit(index) }
+            }
+        }
+    }
+}
+
+private fun protocolLabel(protocol: String) = if (protocol == "anthropic") "Anthropic" else "OpenAI"
+
+private val THINKING_STYLES = mapOf(
+    "openai" to listOf("none", "thinking_type", "reasoning_effort"),
+    "anthropic" to listOf("none", "adaptive", "budget_tokens"),
+)
+
+@Composable
+private fun thinkingLabel(style: String): String = stringResource(
+    when (style) {
+        "thinking_type" -> R.string.thinking_type
+        "reasoning_effort" -> R.string.thinking_reasoning_effort
+        "adaptive" -> R.string.thinking_adaptive
+        "budget_tokens" -> R.string.thinking_budget_tokens
+        else -> R.string.thinking_none
+    },
+)
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val existing = state.providers.getOrNull(index)
+    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
+    var protocol by remember { mutableStateOf(existing?.protocol ?: "openai") }
+    var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
+    var apiKey by remember { mutableStateOf("") }
+    val models = remember { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
+    var deleting by remember { mutableStateOf(false) }
+    // A renamed provider is a new one to the daemon, which keeps keys by name.
+    val needsKey = existing == null || !existing.apiKeySet || existing.name != name.trim()
+    val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() } && (!needsKey || apiKey.isNotEmpty())
+    Page(
+        existing?.name ?: stringResource(R.string.settings_provider_add),
+        back,
+        viewModel,
+        actions = {
+            if (existing != null) IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
+            TextButton(enabled = valid, onClick = {
+                viewModel.saveProvider(
+                    index,
+                    ProviderDraft(existing?.name, name.trim(), protocol, baseUrl.trim(), apiKey, existing?.apiKeySet ?: false, models.toList()),
+                    back,
+                )
+            }) { Text(stringResource(R.string.action_save)) }
+        },
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf("openai", "anthropic").forEachIndexed { position, value ->
+                    SegmentedButton(
+                        selected = protocol == value,
+                        onClick = {
+                            protocol = value
+                            // A thinking style of the other protocol does not apply any more.
+                            models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(value)) it else it.copy(thinking = "none") }
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(position, 2),
+                    ) { Text(protocolLabel(value)) }
+                }
+            }
+            OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.provider_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                baseUrl,
+                { baseUrl = it },
+                label = { Text(stringResource(R.string.provider_base_url)) },
+                supportingText = { Text(stringResource(if (protocol == "anthropic") R.string.provider_base_url_anthropic else R.string.provider_base_url_openai)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                apiKey,
+                { apiKey = it },
+                label = { Text(stringResource(R.string.provider_api_key)) },
+                placeholder = { if (!needsKey) Text("••••••••") },
+                supportingText = { Text(stringResource(if (needsKey) R.string.provider_api_key_required else R.string.provider_api_key_kept)) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 128_000, maxOutput = 8_192) }) {
+                    Text(stringResource(R.string.provider_model_add))
+                }
+            }
+            models.forEachIndexed { position, model ->
+                ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+            }
+        }
+    }
+    if (deleting && existing != null) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text(stringResource(R.string.provider_delete_title)) },
+            text = { Text(existing.name) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = false
+                    viewModel.saveProvider(index, null, back)
+                }) { Text(stringResource(R.string.chat_delete)) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) -> Unit, remove: () -> Unit) {
+    var styles by remember { mutableStateOf(false) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    model.name,
+                    { change(model.copy(name = it.trim())) },
+                    label = { Text(stringResource(R.string.model_name)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = remove) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.model_vision), modifier = Modifier.weight(1f))
+                Switch(model.vision, { change(model.copy(vision = it)) })
+            }
+            ExposedDropdownMenuBox(expanded = styles, onExpandedChange = { styles = it }) {
+                OutlinedTextField(
+                    thinkingLabel(model.thinking),
+                    {},
+                    readOnly = true,
+                    label = { Text(stringResource(R.string.model_thinking)) },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(styles) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                )
+                ExposedDropdownMenu(expanded = styles, onDismissRequest = { styles = false }) {
+                    THINKING_STYLES.getValue(protocol).forEach { style ->
+                        DropdownMenuItem(text = { Text(thinkingLabel(style)) }, onClick = {
+                            styles = false
+                            change(model.copy(thinking = style))
+                        })
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NumberField(stringResource(R.string.model_context_window), model.contextWindow, Modifier.weight(1f)) { change(model.copy(contextWindow = it)) }
+                NumberField(stringResource(R.string.model_max_output), model.maxOutput, Modifier.weight(1f)) { change(model.copy(maxOutput = it)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NumberField(label: String, value: Long, modifier: Modifier = Modifier, supporting: String? = null, change: (Long) -> Unit) {
+    var text by remember(value) { mutableStateOf(value.toString()) }
+    OutlinedTextField(
+        text,
+        { input ->
+            text = input.filter(Char::isDigit)
+            text.toLongOrNull()?.let(change)
+        },
+        label = { Text(label) },
+        supportingText = supporting?.let { { Text(it) } },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        modifier = modifier,
+    )
+}
+
+/** Picks the default or summary model; unset follows the daemon's fallback. */
+@Composable
+fun ModelChoicePage(viewModel: SettingsViewModel, field: String, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val current = state.settings?.text(field)
+    val title = stringResource(if (field == "default_model") R.string.settings_default_model else R.string.settings_summary_model)
+    val unset = stringResource(if (field == "default_model") R.string.settings_default_model_unset else R.string.settings_summary_model_unset)
+    Page(title, back, viewModel) {
+        LazyColumn {
+            item {
+                ChoiceRow(unset, current == null) { viewModel.saveSettings(mapOf(field to JsonNull), back) }
+            }
+            state.providers.forEach { provider ->
+                items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
+                    val reference = "${provider.name}/${model.name}"
+                    ChoiceRow(reference, current == reference) { viewModel.saveSettings(mapOf(field to JsonPrimitive(reference)), back) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChoiceRow(label: String, selected: Boolean, choose: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(label) },
+        leadingContent = { RadioButton(selected = selected, onClick = choose) },
+        modifier = Modifier.clickable(onClick = choose),
+    )
+}
+
+@Composable
+fun AgentsPage(viewModel: SettingsViewModel, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val builtin = stringResource(R.string.settings_builtin)
+    Page(stringResource(R.string.settings_agents), back, viewModel) {
+        LazyColumn {
+            items(state.agents, key = { it.name }) { agent ->
+                ListItem(
+                    headlineContent = { Text(agent.name) },
+                    supportingContent = { Text(listOfNotNull(agent.description.ifEmpty { null }, agent.model).joinToString(" · ")) },
+                    trailingContent = { if (agent.builtin) Text(builtin, style = MaterialTheme.typography.labelMedium) },
+                )
+                HorizontalDivider()
+            }
+        }
+    }
+}
+
+@Composable
+fun SkillsPage(viewModel: SettingsViewModel, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val builtin = stringResource(R.string.settings_builtin)
+    val user = stringResource(R.string.settings_user_skill)
+    Page(stringResource(R.string.settings_skills), back, viewModel) {
+        if (state.skills.isEmpty()) {
+            Text(stringResource(R.string.settings_skills_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        LazyColumn {
+            items(state.skills, key = { it.name }) { skill ->
+                ListItem(
+                    headlineContent = { Text(skill.name) },
+                    supportingContent = { Text(listOf(if (skill.builtin) builtin else user, skill.description).filter(String::isNotEmpty).joinToString(" · ")) },
+                    trailingContent = { Switch(skill.enabled, { viewModel.setSkill(skill.name, it) }) },
+                )
+            }
+        }
+    }
+}
+
+/** A page of number settings, each showing its default (ui.md §4). */
+@Composable
+fun NumbersPage(viewModel: SettingsViewModel, page: SettingsPage, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val settings = state.settings ?: return Page(stringResource(R.string.settings_title), back, viewModel) {}
+    val fields = when (page) {
+        SettingsPage.Context -> listOf(
+            "clear_trigger_tokens" to R.string.settings_clear_trigger,
+            "keep_tool_results" to R.string.settings_keep_tool_results,
+            "clear_at_least_tokens" to R.string.settings_clear_at_least,
+            "summary_trigger_tokens" to R.string.settings_summary_trigger,
+            "summary_keep_tokens" to R.string.settings_summary_keep,
+        )
+        else -> listOf(
+            "foreground_wait_seconds" to R.string.settings_foreground_wait,
+            "screenshot_retention_days" to R.string.settings_screenshot_retention,
+        )
+    }
+    val values = remember(settings) { mutableStateListOf(*fields.map { settings.long(it.first) ?: 0 }.toTypedArray()) }
+    Page(
+        stringResource(if (page == SettingsPage.Context) R.string.settings_context else R.string.settings_run),
+        back,
+        viewModel,
+        actions = {
+            TextButton(onClick = {
+                viewModel.saveSettings(fields.mapIndexed { index, (key, _) -> key to JsonPrimitive(values[index]) }.toMap(), back)
+            }) { Text(stringResource(R.string.action_save)) }
+        },
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            fields.forEachIndexed { index, (key, label) ->
+                NumberField(
+                    stringResource(label),
+                    values[index],
+                    Modifier.fillMaxWidth(),
+                    supporting = state.defaults?.long(key)?.let { stringResource(R.string.settings_default_value, it) },
+                ) { values[index] = it }
+            }
+        }
+    }
+}

@@ -1,0 +1,396 @@
+package com.harnessgeek.app
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.IOException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+data class SessionSummary(
+    val id: String,
+    val title: String,
+    val agent: String,
+    val model: String?,
+    val thinking: Boolean?,
+    val updatedMs: Long,
+    /** `running`, `queued`, `waiting` or `idle`. */
+    val state: String,
+    val automated: Boolean,
+)
+
+data class ModelSpec(
+    val name: String,
+    val vision: Boolean,
+    val thinking: String,
+    val contextWindow: Long,
+    val maxOutput: Long,
+)
+
+data class ProviderInfo(
+    val name: String,
+    val protocol: String,
+    val baseUrl: String,
+    val apiKeySet: Boolean,
+    val models: List<ModelSpec>,
+)
+
+data class AgentInfo(
+    val name: String,
+    val description: String,
+    val model: String?,
+    val thinking: Boolean?,
+    val builtin: Boolean,
+)
+
+/** The choices made for a conversation before its first message creates it. */
+data class Draft(val agent: String? = null, val model: String? = null, val thinking: Boolean? = null)
+
+data class ChatState(
+    val sessions: List<SessionSummary> = emptyList(),
+    val providers: List<ProviderInfo> = emptyList(),
+    val agents: List<AgentInfo> = emptyList(),
+    val defaultModel: String? = null,
+    /** The open conversation; null is a new one that has no session yet. */
+    val sessionId: String? = null,
+    val timeline: Timeline = Timeline(),
+    val loading: Boolean = false,
+    val more: Boolean = false,
+    val draft: Draft = Draft(),
+    /** True once the agent data has been read from a connected daemon. */
+    val loaded: Boolean = false,
+) {
+    val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
+
+    val agentName: String get() = session?.agent ?: draft.agent ?: DEFAULT_AGENT
+
+    val agent: AgentInfo? get() = agents.firstOrNull { it.name == agentName }
+
+    /** The `provider/model` the next turn uses, resolved as the daemon does. */
+    val modelRef: String?
+        get() = (if (session != null) session?.model else draft.model)
+            ?: agent?.model
+            ?: defaultModel
+            ?: providers.firstNotNullOfOrNull { provider -> provider.models.firstOrNull()?.let { "${provider.name}/${it.name}" } }
+
+    val model: ModelSpec?
+        get() {
+            val (provider, name) = modelRef?.split('/', limit = 2)?.takeIf { it.size == 2 } ?: return null
+            return providers.firstOrNull { it.name == provider }?.models?.firstOrNull { it.name == name }
+        }
+
+    val thinking: Boolean get() = (if (session != null) session?.thinking else draft.thinking) ?: agent?.thinking ?: false
+
+    val canThink: Boolean get() = model?.thinking?.let { it != "none" } ?: false
+
+    val running: Boolean get() = session?.state == "running" || session?.state == "queued"
+
+    val hasModel: Boolean get() = providers.any { it.models.isNotEmpty() }
+
+    companion object {
+        const val DEFAULT_AGENT = "geek"
+    }
+}
+
+/** The conversation page and drawer: the daemon owns every fact shown here (architecture.md §6). */
+class ChatViewModel(private val connection: DaemonConnection) : ViewModel() {
+    private val mutableState = MutableStateFlow(ChatState())
+    val state: StateFlow<ChatState> = mutableState.asStateFlow()
+
+    private val mutableMessages = Channel<String>(Channel.BUFFERED)
+
+    /** Refusals and failures to show once, as the daemon worded them. */
+    val messages: Flow<String> = mutableMessages.receiveAsFlow()
+
+    private var snapshotJob: Job? = null
+
+    /** Events of the open session that arrive while its snapshot is read, applied after it. */
+    private val held = ArrayList<LinkEvent>()
+    private var holding = false
+
+    init {
+        viewModelScope.launch {
+            connection.generation.collect { generation ->
+                if (generation > 0) {
+                    reloadAll()
+                    state.value.sessionId?.let(::loadSnapshot)
+                }
+            }
+        }
+        viewModelScope.launch { connection.events.collect(::onEvent) }
+    }
+
+    private fun onEvent(event: LinkEvent) {
+        if (event.sessionId == null) {
+            when (event.event) {
+                "sessions_changed" -> viewModelScope.launch { reloadSessions() }
+                "error" -> event.payload.text("reason")?.let { mutableMessages.trySend(it) }
+            }
+            return
+        }
+        if (event.sessionId != state.value.sessionId) return
+        if (holding) {
+            held += event
+            return
+        }
+        apply(event)
+    }
+
+    private fun apply(event: LinkEvent) {
+        mutableState.update { current ->
+            val timeline = when (event.event) {
+                "record" -> Records.parse(event.payload)?.let(current.timeline::withRecord)
+                "delta" -> current.timeline.withDelta(
+                    event.seq,
+                    event.payload.text("kind").orEmpty(),
+                    event.payload.text("text"),
+                    event.payload.text("tool"),
+                )
+                else -> null
+            } ?: return@update current
+            current.copy(timeline = timeline)
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch { reloadAll() }
+    }
+
+    private suspend fun reloadAll() {
+        reloadSessions()
+        runCatching {
+            val providers = connection.call("providers.get")
+            val agents = connection.call("agents.list")
+            val settings = connection.call("settings.get")
+            mutableState.update {
+                it.copy(
+                    providers = parseProviders(providers),
+                    agents = parseAgents(agents),
+                    defaultModel = (settings["settings"] as? JsonObject)?.text("default_model"),
+                    loaded = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun reloadSessions() {
+        val reply = runCatching { connection.call("sessions.list") }.getOrNull() ?: return
+        val sessions = (reply["sessions"] as? JsonArray).orEmpty().mapNotNull { element ->
+            val value = element as? JsonObject ?: return@mapNotNull null
+            SessionSummary(
+                id = value.text("id") ?: return@mapNotNull null,
+                title = value.text("title").orEmpty(),
+                agent = value.text("agent") ?: ChatState.DEFAULT_AGENT,
+                model = value.text("model"),
+                thinking = value.bool("thinking"),
+                updatedMs = value.long("updated_ms") ?: 0,
+                state = value.text("state") ?: "idle",
+                automated = value.text("source") == "automation",
+            )
+        }
+        mutableState.update { current ->
+            // A session deleted elsewhere closes here too.
+            if (current.sessionId != null && sessions.none { it.id == current.sessionId }) {
+                current.copy(sessions = sessions, sessionId = null, timeline = Timeline(), more = false)
+            } else {
+                current.copy(sessions = sessions)
+            }
+        }
+    }
+
+    fun open(id: String) {
+        if (id == state.value.sessionId) return
+        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), more = false, draft = Draft()) }
+        loadSnapshot(id)
+    }
+
+    fun newChat() {
+        snapshotJob?.cancel()
+        holding = false
+        held.clear()
+        mutableState.update { it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft()) }
+    }
+
+    private fun loadSnapshot(id: String) {
+        snapshotJob?.cancel()
+        held.clear()
+        holding = true
+        mutableState.update { it.copy(loading = true) }
+        snapshotJob = viewModelScope.launch {
+            val reply = runCatching { connection.call("session.snapshot", idPayload(id)) }
+            reply.onSuccess { snapshot ->
+                val records = (snapshot["records"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(Records::parse) }
+                var timeline = Timeline()
+                records.forEach { timeline = timeline.withRecord(it) }
+                timeline = timeline.copy(lastSeq = snapshot.long("seq") ?: timeline.lastSeq)
+                mutableState.update { it.copy(timeline = timeline, more = snapshot.bool("more") ?: false, loading = false) }
+            }.onFailure { failure ->
+                mutableState.update { it.copy(loading = false) }
+                report(failure)
+            }
+            holding = false
+            held.forEach(::apply)
+            held.clear()
+        }
+    }
+
+    fun loadOlder() {
+        val current = state.value
+        val id = current.sessionId ?: return
+        val before = current.timeline.firstSeq ?: return
+        if (!current.more || current.loading) return
+        mutableState.update { it.copy(loading = true) }
+        viewModelScope.launch {
+            runCatching {
+                connection.call("session.snapshot", buildJsonObject { put("id", id); put("before_seq", before) })
+            }.onSuccess { page ->
+                val older = (page["records"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(Records::parse) }
+                mutableState.update {
+                    if (it.sessionId != id) it
+                    else it.copy(timeline = it.timeline.withOlder(older), more = page.bool("more") ?: false, loading = false)
+                }
+            }.onFailure {
+                mutableState.update { state -> state.copy(loading = false) }
+                report(it)
+            }
+        }
+    }
+
+    /** Sends a message; in a new conversation it first creates the session with the draft's choices. */
+    fun send(text: String) {
+        val current = state.value
+        viewModelScope.launch {
+            runCatching {
+                val id = current.sessionId ?: createSession(current.draft)
+                connection.call("chat.send", buildJsonObject { put("id", id); put("text", text) })
+            }.onFailure(::report)
+        }
+    }
+
+    private suspend fun createSession(draft: Draft): String {
+        val reply = connection.call(
+            "sessions.create",
+            buildJsonObject {
+                draft.agent?.let { put("agent", it) }
+                draft.model?.let { put("model", it) }
+            },
+        )
+        val id = reply.text("id") ?: throw IOException("the daemon returned no session id")
+        draft.thinking?.let { thinking ->
+            connection.call("sessions.configure", buildJsonObject { put("id", id); put("thinking", thinking) })
+        }
+        reloadSessions()
+        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), draft = Draft()) }
+        loadSnapshot(id)
+        return id
+    }
+
+    fun answer(text: String) = sessionCall("chat.answer") { put("text", text) }
+
+    fun stop() = sessionCall("chat.stop")
+
+    fun retry() = sessionCall("chat.retry")
+
+    fun rename(id: String, title: String) = call("sessions.rename", buildJsonObject { put("id", id); put("title", title) })
+
+    fun compact(id: String) = call("sessions.compact", idPayload(id))
+
+    fun delete(id: String) = call("sessions.delete", idPayload(id))
+
+    fun chooseModel(reference: String) = configure(Draft(model = reference)) { put("model", reference) }
+
+    fun chooseAgent(name: String) = configure(Draft(agent = name)) { put("agent", name) }
+
+    fun setThinking(on: Boolean) = configure(Draft(thinking = on)) { put("thinking", on) }
+
+    private fun configure(change: Draft, fields: JsonObjectBuilder.() -> Unit) {
+        val id = state.value.sessionId
+        if (id == null) {
+            mutableState.update {
+                it.copy(
+                    draft = Draft(
+                        agent = change.agent ?: it.draft.agent,
+                        model = change.model ?: it.draft.model,
+                        thinking = change.thinking ?: it.draft.thinking,
+                    ),
+                )
+            }
+            return
+        }
+        call("sessions.configure", buildJsonObject { put("id", id); fields() })
+    }
+
+    /** The full record behind a preview: a whole tool output or a diff's text. */
+    suspend fun record(seq: Long): Record? {
+        val id = state.value.sessionId ?: return null
+        return runCatching {
+            connection.call("session.record", buildJsonObject { put("id", id); put("seq", seq) })
+        }.onFailure(::report).getOrNull()?.let(Records::parse)
+    }
+
+    private fun sessionCall(operation: String, fields: JsonObjectBuilder.() -> Unit = {}) {
+        val id = state.value.sessionId ?: return
+        call(operation, buildJsonObject { put("id", id); fields() })
+    }
+
+    private fun call(operation: String, payload: JsonObject) {
+        viewModelScope.launch { runCatching { connection.call(operation, payload) }.onFailure(::report) }
+    }
+
+    private fun report(failure: Throwable) {
+        mutableMessages.trySend(
+            when (failure) {
+                is LinkRefusal -> failure.reason.ifEmpty { failure.code }
+                else -> failure.message ?: failure.toString()
+            },
+        )
+    }
+
+    private fun idPayload(id: String) = buildJsonObject { put("id", id) }
+
+    companion object {
+        fun parseProviders(reply: JsonObject): List<ProviderInfo> =
+            (reply["providers"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val value = element as? JsonObject ?: return@mapNotNull null
+                ProviderInfo(
+                    name = value.text("name") ?: return@mapNotNull null,
+                    protocol = value.text("protocol") ?: "openai",
+                    baseUrl = value.text("base_url").orEmpty(),
+                    apiKeySet = value.bool("api_key_set") ?: false,
+                    models = (value["models"] as? JsonArray).orEmpty().mapNotNull { model ->
+                        val spec = model as? JsonObject ?: return@mapNotNull null
+                        ModelSpec(
+                            name = spec.text("name") ?: return@mapNotNull null,
+                            vision = spec.bool("vision") ?: false,
+                            thinking = spec.text("thinking") ?: "none",
+                            contextWindow = spec.long("context_window") ?: 0,
+                            maxOutput = spec.long("max_output") ?: 0,
+                        )
+                    },
+                )
+            }
+
+        fun parseAgents(reply: JsonObject): List<AgentInfo> =
+            (reply["agents"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val value = element as? JsonObject ?: return@mapNotNull null
+                AgentInfo(
+                    name = value.text("name") ?: return@mapNotNull null,
+                    description = value.text("description").orEmpty(),
+                    model = value.text("model"),
+                    thinking = value.bool("thinking"),
+                    builtin = value.bool("builtin") ?: false,
+                )
+            }
+    }
+}

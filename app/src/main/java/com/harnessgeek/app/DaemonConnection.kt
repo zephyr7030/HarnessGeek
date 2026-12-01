@@ -20,7 +20,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -34,6 +38,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+
+/** One pushed event: `sessionId` null is the global stream (architecture.md §6). */
+data class LinkEvent(val sessionId: String?, val seq: Long, val event: String, val payload: JsonObject)
+
+/** A request the daemon refused, with its error code and reason. */
+class LinkRefusal(val code: String, val reason: String) : IOException("$code: $reason")
 
 /** What the daemon reports about itself on the `status` operation. */
 data class DaemonStatus(
@@ -63,7 +73,19 @@ class DaemonConnection(
     private var link: Link? = null
     private var absenceTimer: Job? = null
 
+    private val mutableEvents = MutableSharedFlow<LinkEvent>(
+        extraBufferCapacity = EVENT_BUFFER,
+        onBufferOverflow = BufferOverflow.SUSPEND,
+    )
+    private val mutableGeneration = MutableStateFlow(0L)
+
     override val state: StateFlow<ClientState> = mutableState.asStateFlow()
+
+    /** Events in arrival order; a collector that falls behind holds the link's reader. */
+    val events: SharedFlow<LinkEvent> = mutableEvents.asSharedFlow()
+
+    /** Counts established links: a new value means every snapshot must be read again. */
+    val generation: StateFlow<Long> = mutableGeneration.asStateFlow()
 
     /** The daemon's own facts, or null while no daemon is connected. */
     val daemon: StateFlow<DaemonStatus?> = mutableDaemon.asStateFlow()
@@ -128,6 +150,13 @@ class DaemonConnection(
         }.toString()
     }
 
+    /** An agent operation; a refusal throws [LinkRefusal], a lost link [IOException]. */
+    suspend fun call(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
+        val reply = request(operation, payload)
+        val error = reply["error"] as? JsonObject ?: return reply
+        throw LinkRefusal(error.text("code") ?: "INTERNAL_ERROR", error.text("reason").orEmpty())
+    }
+
     private suspend fun request(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
         val current = link ?: throw IOException("the root daemon is not connected")
         val id = requestIds.incrementAndGet()
@@ -169,6 +198,7 @@ class DaemonConnection(
             link?.let { previous -> runCatching { previous.socket.close() } }
             link = connected
             absenceTimer?.cancel()
+            mutableGeneration.value += 1
             scope.launch { refresh() }
             readLoop(connected)
         }
@@ -202,14 +232,23 @@ class DaemonConnection(
         try {
             while (true) {
                 val frame = readFrame(input)
-                // Events are not shown yet; any other kind breaks the link contract.
+                // Any other kind breaks the link contract.
                 when (frame.text("kind")) {
                     "response" -> {
                         val id = frame.text("id")?.toLongOrNull() ?: break
                         val payload = frame["payload"] as? JsonObject ?: break
                         pending.remove(id)?.complete(payload)
                     }
-                    "event" -> Unit
+                    "event" -> {
+                        val event = LinkEvent(
+                            sessionId = frame.text("session_id"),
+                            seq = frame.text("seq")?.toLongOrNull() ?: break,
+                            event = frame.text("event") ?: break,
+                            payload = frame["payload"] as? JsonObject ?: break,
+                        )
+                        // A full buffer waits for the UI, so no event is lost or reordered.
+                        while (!mutableEvents.tryEmit(event)) Thread.sleep(EVENT_RETRY_MILLIS)
+                    }
                     else -> break
                 }
             }
@@ -282,5 +321,7 @@ class DaemonConnection(
         private const val ABSENT_AFTER_MILLIS = 5_000L
         private const val REFRESH_MILLIS = 5_000L
         private const val HANDSHAKE_TIMEOUT_MILLIS = 5_000
+        private const val EVENT_BUFFER = 1024
+        private const val EVENT_RETRY_MILLIS = 5L
     }
 }

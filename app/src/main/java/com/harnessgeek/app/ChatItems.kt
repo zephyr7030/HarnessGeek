@@ -1,0 +1,418 @@
+package com.harnessgeek.app
+
+import android.content.ClipData
+import android.content.Intent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+
+/** Added and removed line counts are green and red, like any diff. */
+private val AddedColor = Color(0xFF2E7D32)
+private val RemovedColor = Color(0xFFC62828)
+
+private val PrettyJson = Json { prettyPrint = true }
+
+@Composable
+fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+    when (item) {
+        is ChatItem.User -> UserBubble(item)
+        is ChatItem.Thinking -> ThinkingRow(item)
+        is ChatItem.Reply -> ReplyBlock(item)
+        is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
+        is ChatItem.Ask -> AskCard(item, viewModel::answer)
+        is ChatItem.Summary -> SummaryDivider(item)
+        is ChatItem.Ended -> EndedRow(item, running, viewModel::retry)
+    }
+}
+
+@Composable
+private fun rememberCopy(): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    return { text -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("HarnessGeek", text))) } }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun UserBubble(item: ChatItem.User) {
+    var menu by remember { mutableStateOf(false) }
+    val copy = rememberCopy()
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(horizontalAlignment = Alignment.End) {
+            if (item.automated) {
+                Text(
+                    stringResource(R.string.chat_automated),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            item.attachments.forEach { name ->
+                Text(name.substringAfterLast('/'), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Surface(
+                shape = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.widthIn(max = 320.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
+            ) {
+                Text(item.text, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.action_copy)) }, onClick = {
+                menu = false
+                copy(item.text)
+            })
+        }
+    }
+}
+
+@Composable
+private fun ThinkingRow(item: ChatItem.Thinking) {
+    var open by rememberSaveable(item.key) { mutableStateOf(false) }
+    val label = when {
+        item.live -> stringResource(R.string.chat_thinking)
+        item.millis != null -> stringResource(R.string.chat_thought_for, ((item.millis + 500) / 1000).coerceAtLeast(1))
+        else -> stringResource(R.string.chat_thought)
+    }
+    Column {
+        Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (open) {
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                Box(Modifier.width(2.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                Text(
+                    item.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+private fun ReplyBlock(item: ChatItem.Reply) {
+    var menu by remember { mutableStateOf(false) }
+    val copy = rememberCopy()
+    val context = LocalContext.current
+    val share = stringResource(R.string.chat_export)
+    Box(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { menu = true })) {
+        Column {
+            MarkdownText(item.text)
+            if (!item.complete && !item.live) {
+                Text(stringResource(R.string.chat_incomplete), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text(stringResource(R.string.action_copy)) }, onClick = {
+                menu = false
+                copy(item.text)
+            })
+            DropdownMenuItem(text = { Text(share) }, onClick = {
+                menu = false
+                val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_TEXT, item.text)
+                context.startActivity(Intent.createChooser(send, share))
+            })
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+    var open by rememberSaveable(item.key) { mutableStateOf(false) }
+    var full by remember { mutableStateOf<RecordBody.ToolResult?>(null) }
+    val scope = rememberCoroutineScope()
+    val result = full ?: item.result
+    val added = item.diffs.sumOf { it.change.added }
+    val removed = item.diffs.sumOf { it.change.removed }
+    Column {
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            when (result?.outcome) {
+                null -> CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                "ok" -> Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = AddedColor)
+                "cancelled" -> Icon(Icons.Outlined.Block, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> Icon(Icons.Outlined.Close, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${item.tool} · ${toolSummary(item.arguments)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (item.diffs.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Row(Modifier.clickable { openDiff(item.diffs.map { it.seq }) }.padding(4.dp)) {
+                    if (item.diffs.any { it.change.type == "text" }) {
+                        Text("+$added", color = AddedColor, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.width(4.dp))
+                        Text("−$removed", color = RemovedColor, style = MaterialTheme.typography.labelLarge)
+                    } else {
+                        Text(stringResource(R.string.chat_file_changes), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+        if (open) {
+            Column(Modifier.padding(start = 26.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                CodeBox(stringResource(R.string.chat_arguments), pretty(item.arguments))
+                if (result != null) {
+                    CodeBox(stringResource(R.string.chat_result), pretty(result.output))
+                    if (result.images.isNotEmpty()) {
+                        Text(stringResource(R.string.chat_images, result.images.size), style = MaterialTheme.typography.labelMedium)
+                    }
+                    val resultSeq = item.resultSeq
+                    if (result.truncated && resultSeq != null) {
+                        TextButton(onClick = {
+                            scope.launch { (viewModel.record(resultSeq)?.body as? RecordBody.ToolResult)?.let { full = it } }
+                        }) { Text(stringResource(R.string.chat_show_all)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun pretty(value: JsonElement): String = when {
+    value is JsonPrimitive && value.isString -> value.content
+    value is JsonNull -> ""
+    else -> PrettyJson.encodeToString(JsonElement.serializer(), value)
+}
+
+@Composable
+private fun CodeBox(label: String, text: String) {
+    val copy = rememberCopy()
+    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+                Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                IconButton(onClick = { copy(text) }) { Icon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy), Modifier.size(18.dp)) }
+            }
+            Box(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())) {
+                Text(
+                    text,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
+    var other by remember { mutableStateOf(false) }
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(item.question, style = MaterialTheme.typography.bodyLarge)
+            when {
+                item.answer != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = AddedColor)
+                    Spacer(Modifier.width(6.dp))
+                    Text(item.answer, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                item.cancelled -> Text(stringResource(R.string.chat_ask_cancelled), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item.options.forEach { option -> OutlinedButton(onClick = { answer(option) }) { Text(option) } }
+                    OutlinedButton(onClick = { other = true }) { Text(stringResource(R.string.chat_ask_other)) }
+                }
+            }
+        }
+    }
+    if (other) {
+        var text by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { other = false },
+            title = { Text(item.question) },
+            text = { OutlinedTextField(text, { text = it }) },
+            confirmButton = {
+                TextButton(onClick = {
+                    other = false
+                    answer(text.trim())
+                }, enabled = text.isNotBlank()) { Text(stringResource(R.string.chat_send)) }
+            },
+            dismissButton = { TextButton(onClick = { other = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+}
+
+@Composable
+private fun SummaryDivider(item: ChatItem.Summary) {
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider(Modifier.weight(1f))
+        Text(
+            stringResource(R.string.chat_compacted),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f))
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(stringResource(R.string.chat_summary)) },
+            text = { Box(Modifier.verticalScroll(rememberScrollState())) { MarkdownText(item.text) } },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.action_close)) } },
+        )
+    }
+}
+
+@Composable
+private fun EndedRow(item: ChatItem.Ended, running: Boolean, retry: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (item.status == "interrupted") stringResource(R.string.chat_interrupted)
+            else stringResource(R.string.chat_failed, item.error ?: ""),
+            color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (item.retry && !running) {
+            TextButton(onClick = retry) { Text(stringResource(R.string.chat_retry)) }
+        }
+    }
+}
+
+@Composable
+fun MarkdownText(source: String) {
+    val blocks = remember(source) { Markdown.parse(source) }
+    val linkColor = MaterialTheme.colorScheme.primary
+    val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is Markdown.Block.Heading -> Text(
+                    annotated(block.text, linkColor, codeBackground),
+                    style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    },
+                )
+                is Markdown.Block.Paragraph -> Text(annotated(block.text, linkColor, codeBackground), style = MaterialTheme.typography.bodyLarge)
+                is Markdown.Block.Code -> CodeBox(block.language.ifEmpty { "code" }, block.text)
+                is Markdown.Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(Modifier.width(3.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                    Text(
+                        annotated(block.text, linkColor, codeBackground),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 10.dp),
+                    )
+                }
+                is Markdown.Block.Item -> Row(Modifier.padding(start = (block.depth * 16).dp)) {
+                    Text(block.marker, modifier = Modifier.widthIn(min = 20.dp).padding(end = 6.dp), style = MaterialTheme.typography.bodyLarge)
+                    Text(annotated(block.text, linkColor, codeBackground), style = MaterialTheme.typography.bodyLarge)
+                }
+                is Markdown.Block.Table -> Box(Modifier.horizontalScroll(rememberScrollState())) {
+                    Text(block.text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+                Markdown.Block.Rule -> HorizontalDivider()
+            }
+        }
+    }
+}
+
+private fun annotated(spans: List<Markdown.Span>, linkColor: Color, codeBackground: Color): AnnotatedString = buildAnnotatedString {
+    spans.forEach { span ->
+        val style = SpanStyle(
+            fontWeight = if (Markdown.Style.Bold in span.styles) FontWeight.Bold else null,
+            fontStyle = if (Markdown.Style.Italic in span.styles) FontStyle.Italic else null,
+            fontFamily = if (Markdown.Style.Code in span.styles) FontFamily.Monospace else null,
+            background = if (Markdown.Style.Code in span.styles) codeBackground else Color.Unspecified,
+            textDecoration = if (Markdown.Style.Strike in span.styles) TextDecoration.LineThrough else null,
+        )
+        if (span.url != null) {
+            withLink(LinkAnnotation.Url(span.url, TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))) {
+                withStyle(style) { append(span.text) }
+            }
+        } else {
+            withStyle(style) { append(span.text) }
+        }
+    }
+}

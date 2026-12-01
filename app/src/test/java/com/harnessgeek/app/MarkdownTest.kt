@@ -1,0 +1,68 @@
+package com.harnessgeek.app
+
+import com.harnessgeek.app.Markdown.Block
+import com.harnessgeek.app.Markdown.Span
+import com.harnessgeek.app.Markdown.Style
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class MarkdownTest {
+    @Test
+    fun blocks_are_recognised() {
+        val blocks = Markdown.parse(
+            """
+            # Title
+            First line
+            second line
+
+            - one
+              - nested
+            1. first
+
+            ```sh
+            echo hi
+            ```
+            > quoted
+            | a | b |
+            |---|---|
+            ---
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                Block.Heading(1, listOf(Span("Title"))),
+                Block.Paragraph(listOf(Span("First line\nsecond line"))),
+                Block.Item("•", 0, listOf(Span("one"))),
+                Block.Item("•", 1, listOf(Span("nested"))),
+                Block.Item("1.", 0, listOf(Span("first"))),
+                Block.Code("sh", "echo hi"),
+                Block.Quote(listOf(Span("quoted"))),
+                Block.Table("| a | b |\n|---|---|"),
+                Block.Rule,
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun an_unclosed_fence_runs_to_the_end_while_streaming() {
+        assertEquals(listOf(Block.Code("", "partial\ncode")), Markdown.parse("```\npartial\ncode"))
+    }
+
+    @Test
+    fun inline_styles_nest_and_plain_text_survives() {
+        assertEquals(
+            listOf(
+                Span("Run "),
+                Span("ls -l", setOf(Style.Code)),
+                Span(" then "),
+                Span("bold ", setOf(Style.Bold)),
+                Span("both", setOf(Style.Bold, Style.Italic)),
+                Span(", "),
+                Span("site", url = "https://example.com"),
+                Span(" a_b_c 2*3*4 ~~"),
+            ),
+            Markdown.inline("Run `ls -l` then **bold _both_**, [site](https://example.com) a_b_c 2*3*4 ~~"),
+        )
+    }
+}

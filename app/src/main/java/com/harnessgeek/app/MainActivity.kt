@@ -4,21 +4,30 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 
 class MainActivity : ComponentActivity() {
+    private val graph get() = (application as RootApplication).graph
+
+    private val factory = object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+            RootViewModel::class.java -> RootViewModel(graph.connection)
+            ChatViewModel::class.java -> ChatViewModel(graph.connection)
+            SettingsViewModel::class.java -> SettingsViewModel(graph.connection)
+            else -> throw IllegalArgumentException(modelClass.name)
+        } as T
+    }
+
+    private val root: RootViewModel by viewModels { factory }
+    private val chat: ChatViewModel by viewModels { factory }
+    private val settings: SettingsViewModel by viewModels { factory }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val graph = (application as RootApplication).graph
-        val viewModel = ViewModelProvider(this, object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                RootViewModel(graph.settings, graph.connection) as T
-        })[RootViewModel::class.java]
-        setContent {
-            RootUi(viewModel, graph)
-        }
+        setContent { RootUi(root, chat, settings, graph) }
     }
 }

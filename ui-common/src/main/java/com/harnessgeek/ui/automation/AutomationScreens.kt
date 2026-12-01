@@ -58,6 +58,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import com.harnessgeek.ui.settings.BackButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +111,7 @@ fun AutomationsRoute(
     viewModel: AutomationListViewModel,
     openDetail: (String) -> Unit,
     openEditor: () -> Unit,
+    back: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.refresh() }
@@ -137,6 +139,7 @@ fun AutomationsRoute(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.nav_automations)) },
+                navigationIcon = { BackButton("route:Automations", R.string.nav_automations, back) },
                 actions = {
                     if (state.rows != null && (state.refreshing || state.bulkDeleteActive)) {
                         CircularProgressIndicator(

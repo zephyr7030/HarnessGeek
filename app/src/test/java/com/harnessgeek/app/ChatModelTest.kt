@@ -1,0 +1,87 @@
+package com.harnessgeek.app
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatModelTest {
+    private fun record(json: String) = Records.parse(Json.parseToJsonElement(json).jsonObject)!!
+
+    private fun timeline(vararg json: String) = json.fold(Timeline()) { timeline, line -> timeline.withRecord(record(line)) }
+
+    @Test
+    fun a_turn_becomes_bubble_thinking_tool_row_and_reply() {
+        val items = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"model":"p/m","body":{"kind":"assistant","thinking":[{"type":"thinking","text":"hmm"}],"text":"","complete":true,"thinking_ms":1200}}""",
+            """{"seq":3,"at_ms":0,"body":{"kind":"tool_call","call_id":"c1","tool":"filesystem","arguments":{"action":"write","input":{"path":"/a.sh","content":"x"}}}}""",
+            """{"seq":4,"at_ms":0,"body":{"kind":"diff","call_id":"c1","path":"/a.sh","change":{"type":"text","added":6,"removed":2}}}""",
+            """{"seq":5,"at_ms":0,"body":{"kind":"tool_result","call_id":"c1","outcome":"ok","output":"done"}}""",
+            """{"seq":6,"at_ms":0,"body":{"kind":"assistant","text":"ok","complete":true}}""",
+            """{"seq":7,"at_ms":0,"body":{"kind":"turn_end","status":"completed"}}""",
+        ).items()
+        assertEquals(listOf("u1", "t2", "c3", "r6"), items.map { it.key })
+        val tool = items[2] as ChatItem.Tool
+        assertEquals("ok", tool.result?.outcome)
+        assertEquals(6, tool.diffs.single().change.added)
+        assertEquals("write /a.sh", toolSummary(tool.arguments))
+        val targeted = Json.parseToJsonElement(
+            """{"action":"write","input":{"content":"#!/bin/sh","mode":"create","target":{"type":"path","value":"/b.sh"}}}""",
+        )
+        assertEquals("write /b.sh", toolSummary(targeted))
+    }
+
+    @Test
+    fun deltas_stream_until_their_record_arrives_and_repeats_are_dropped() {
+        var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""")
+        timeline = timeline.withDelta(2, "thinking", "a", null).withDelta(2, "text", "he", null).withDelta(2, "text", "llo", null)
+        assertEquals(listOf("u1", "t2", "r2"), timeline.items().map { it.key })
+        assertEquals("hello", (timeline.items()[2] as ChatItem.Reply).text)
+        timeline = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"hello","complete":true}}"""))
+        assertNull(timeline.streaming)
+        val again = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"other","complete":true}}"""))
+        assertEquals(timeline, again)
+        assertEquals(timeline, timeline.withDelta(1, "text", "late", null))
+    }
+
+    @Test
+    fun an_ask_shows_its_answer_and_a_rewind_voids_later_records() {
+        val asked = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"tool_call","call_id":"q","tool":"ask_user","arguments":{"action":"ask","input":{"question":"Clean?","options":["Yes","No"]}}}}""",
+        )
+        val open = asked.items().last() as ChatItem.Ask
+        assertEquals(listOf("Yes", "No"), open.options)
+        assertNull(open.answer)
+        assertEquals("ask_user", asked.activeTool())
+        val answered = asked.withRecord(record("""{"seq":3,"at_ms":0,"body":{"kind":"user","text":"Yes","source":"answer","answers_call":"q"}}"""))
+        assertEquals("Yes", (answered.items().last() as ChatItem.Ask).answer)
+        assertNull(answered.activeTool())
+        val rewound = answered.withRecord(record("""{"seq":4,"at_ms":0,"body":{"kind":"rewind","to_seq":1}}"""))
+        assertEquals(listOf("u1"), rewound.items().map { it.key })
+        assertEquals(4, rewound.lastSeq)
+    }
+
+    @Test
+    fun only_the_last_failed_turn_offers_a_retry() {
+        val items = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"a","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"turn_end","status":"failed","error":"401"}}""",
+            """{"seq":3,"at_ms":0,"body":{"kind":"user","text":"b","source":"user"}}""",
+            """{"seq":4,"at_ms":0,"body":{"kind":"turn_end","status":"interrupted"}}""",
+        ).items()
+        val ended = items.filterIsInstance<ChatItem.Ended>()
+        assertEquals(listOf(false, true), ended.map { it.retry })
+        assertEquals("401", ended.first().error)
+    }
+
+    @Test
+    fun an_unknown_record_kind_is_kept_out_of_sight() {
+        val timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"future","x":1}}""")
+        assertTrue(timeline.items().isEmpty())
+        assertEquals(1, timeline.lastSeq)
+    }
+}

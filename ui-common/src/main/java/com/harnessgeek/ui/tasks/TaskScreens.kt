@@ -101,7 +101,7 @@ class TaskDetailViewModel(
 }
 
 @Composable
-internal fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults.colors(), open: () -> Unit) {
+fun TaskRow(row: TaskSummary, colors: ListItemColors = ListItemDefaults.colors(), open: () -> Unit) {
     ListItem(
         colors = colors,
         headlineContent = { Text(taskName(row.tool, row.action)) },
