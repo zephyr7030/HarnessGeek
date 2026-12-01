@@ -160,6 +160,7 @@ impl Fixture {
 
     fn session(&self) -> Session<'_> {
         Session {
+            id: "session-1",
             transcript: &self.transcript,
             resolve: &|name| Part::Text(format!("[{name}]")),
             events: &self.events,

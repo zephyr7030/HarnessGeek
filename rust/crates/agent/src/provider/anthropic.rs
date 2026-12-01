@@ -355,6 +355,7 @@ mod tests {
                 model: &model,
             },
             &ChatRequest {
+                session_id: "s",
                 system: "sys",
                 messages,
                 tools: &tools,

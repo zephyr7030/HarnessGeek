@@ -82,6 +82,7 @@ async fn run(
             model,
         },
         &ChatRequest {
+            session_id: "sess-1",
             system: "sys",
             messages: &messages,
             tools: &[],
@@ -117,6 +118,9 @@ async fn openai_stream_completes_over_http() {
             .contains("authorization: bearer secret-key")
     );
     assert!(request.contains(r#""thinking":{"type":"enabled"}"#));
+    let lower = request.to_ascii_lowercase();
+    assert!(lower.contains("x-opencode-session: sess-1"));
+    assert!(lower.contains("user-agent: harnessgeek/"));
 }
 
 #[tokio::test]

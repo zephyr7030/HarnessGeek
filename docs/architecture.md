@@ -119,6 +119,8 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 - 模型、智能体、思考开关的切换都在下一轮开始时生效。
 - 切换到另一个服务商时，先对会话做一次全量摘要再继续，避免把一家的思考内容交给另一家
   （Anthropic 的思考块带签名，DeepSeek 带工具时要求回传之前所有轮次的思考内容）。
+- 每个请求带 `User-Agent: HarnessGeek/<版本>` 和 `x-opencode-session: <会话 id>`：OpenCode Go 要求编码智能体类客户端
+  用自己的 UA 并按会话发稳定 id 来路由和缓存（opencode.ai/v2/docs/console/go，2026-12-01 查阅），其他服务忽略该头。
 - 请求失败（429、5xx、断流）重试 3 次，间隔 2、4、8 秒，有 `Retry-After` 时以它为准；仍失败则本轮以错误结束，
   界面显示原因和「重试」。
 - 协议要点（2026-11-29 查阅官方文档）：
@@ -333,6 +335,10 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 - apktool 3.0.3 经 d8 转 dex 后由 `app_process` 运行，16MB APK 反编译约 5 秒（当时使用内置框架资源）。
 - apksigner 经 d8 转 dex 后校验、签名正常，重签后 v2、v3 校验通过。
 - musl 静态 curl 因没有 `/etc/resolv.conf` 无法解析域名，因此改为 NDK 编译。
+- 2026-12-01（电脑上）：模型客户端经 OpenCode Go 调用 `deepseek-v4.1-flash`（OpenAI 协议，
+  `https://opencode.ai/inference/go/openai/v1`）：流式文本、思考、工具调用、回传思考内容后的工具结果轮次都正常，
+  提示词缓存命中；`thinking.type` 与 `reasoning_effort` 两种思考方式都被接受，DeepSeek 用前者（只有它回传思考内容）。
+  缺 `x-opencode-session` 时返回 400。测试见 `rust/crates/agent/tests/live_api.rs`（默认跳过，设环境变量后运行）。
 
 ### 11.2 开工时验证（只决定实现细节）
 

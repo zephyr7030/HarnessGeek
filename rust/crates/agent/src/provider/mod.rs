@@ -16,9 +16,14 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Enough of an error body to show its reason.
 const ERROR_BODY_LIMIT: usize = 4096;
+const USER_AGENT: &str = concat!("HarnessGeek/", env!("CARGO_PKG_VERSION"));
+const SESSION_HEADER: &str = "x-opencode-session";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRequest<'a> {
+    /// A stable id of the conversation, sent as `x-opencode-session`: OpenCode Go routes and
+    /// caches by it; other services ignore the header.
+    pub session_id: &'a str,
     pub system: &'a str,
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
@@ -132,6 +137,7 @@ impl ProviderError {
 /// The one HTTP client for model requests, on the Runtime's pinned TLS configuration.
 pub fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(STREAM_IDLE_TIMEOUT)
         .tls_backend_preconfigured(runtime::network_tls_client_config().as_ref().clone())
@@ -169,6 +175,7 @@ pub async fn complete(
     };
     let mut response = builder
         .header(reqwest::header::ACCEPT, "text/event-stream")
+        .header(SESSION_HEADER, request.session_id)
         .send()
         .await
         .map_err(|error| {

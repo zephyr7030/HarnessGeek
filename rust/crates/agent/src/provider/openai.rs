@@ -383,6 +383,7 @@ mod tests {
         let body = body(
             &endpoint(&model),
             &ChatRequest {
+                session_id: "s",
                 system: "sys",
                 messages: &messages,
                 tools: &tools,
@@ -434,6 +435,7 @@ mod tests {
         let body = body(
             &endpoint(&model),
             &ChatRequest {
+                session_id: "s",
                 system: "s",
                 messages: &messages,
                 tools: &[],

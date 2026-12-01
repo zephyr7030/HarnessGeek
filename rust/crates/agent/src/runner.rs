@@ -144,6 +144,7 @@ pub enum TurnOutcome {
 }
 
 pub struct Session<'a> {
+    pub id: &'a str,
     pub transcript: &'a Mutex<Transcript>,
     pub resolve: &'a (dyn Fn(&str) -> Part + Sync),
     pub events: &'a dyn Events,
@@ -301,6 +302,7 @@ async fn request_model(
                 session.events.delta(&event);
             };
             let request = ChatRequest {
+                session_id: session.id,
                 system: &setup.system,
                 messages,
                 tools: &setup.tools,
