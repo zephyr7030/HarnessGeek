@@ -210,7 +210,11 @@ impl AgentHost {
             }),
             "chat.retry" => id().and_then(|id| self.resume(&id)),
             "sessions.compact" => id().and_then(|id| self.compact(&id)),
-            "settings.get" => self.config.settings().map(|settings| json!(settings)),
+            // The defaults come along so the App can show them without defining its own.
+            "settings.get" => self
+                .config
+                .settings()
+                .map(|settings| json!({"settings": settings, "defaults": Settings::default()})),
             "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
                 .map_err(|_| DomainError::invalid("settings are invalid"))
                 .and_then(|settings| self.config.save_settings(&settings))
