@@ -427,8 +427,24 @@ impl AgentHost {
                     "the session is waiting for an answer",
                 ));
             }
+            let title = match &record {
+                contract::RecordBody::User { text, source, .. }
+                    if *source != UserSource::Answer =>
+                {
+                    Some(default_title(text))
+                }
+                _ => None,
+            };
             let appended = transcript.append(runner::now_ms(), None, record)?;
             self.emit_record(id, appended);
+            // An untitled conversation is named after its first message; the user can rename it.
+            if let Some(title) = title {
+                let mut meta = self.sessions.meta(id)?;
+                if meta.title.is_empty() {
+                    meta.title = title;
+                    self.sessions.save_meta(id, &meta)?;
+                }
+            }
             let control = Arc::new(Control::default());
             *run = Some(Arc::clone(&control));
             control
@@ -1132,6 +1148,17 @@ fn first_source(records: &[TranscriptRecord]) -> Option<UserSource> {
         contract::RecordBody::User { source, .. } => Some(*source),
         _ => None,
     })
+}
+
+/// The first line of a message, cut to [TITLE_CHARS] characters.
+fn default_title(text: &str) -> String {
+    const TITLE_CHARS: usize = 40;
+    let line = text.trim().lines().next().unwrap_or_default().trim();
+    let mut title: String = line.chars().take(TITLE_CHARS).collect();
+    if line.chars().count() > TITLE_CHARS {
+        title.push('…');
+    }
+    title
 }
 
 fn masked(providers: &Providers) -> Value {

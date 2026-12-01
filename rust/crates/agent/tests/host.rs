@@ -273,6 +273,7 @@ fn a_message_runs_a_tool_turn_end_to_end() {
     );
     let list = call("sessions.list", json!({}));
     assert_eq!(list["sessions"][0]["source"], "user");
+    assert_eq!(list["sessions"][0]["title"], "who am I?");
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
