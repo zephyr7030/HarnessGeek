@@ -80,9 +80,37 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
     ),
 ];
 
-pub const ASK_USER_DESCRIPTION: &str = "Ask the user a question and wait for the answer. Give \
-     short options when the choice is closed; the user can always answer in their own words. Not \
-     available in automation runs.";
+/// The tools the agent subsystem implements, their actions and descriptions; the schemas are
+/// the contract's (`contract::agent_tool_schema`).
+const AGENT_TOOLS: [(&str, &[&str], &str); 4] = [
+    (
+        "ask_user",
+        &["ask"],
+        "Ask the user a question and wait for the answer. Give short options when the choice is \
+         closed; the user can always answer in their own words. Not available in automation runs.",
+    ),
+    (
+        "skill",
+        &["load"],
+        "Load a skill listed in the system prompt: its SKILL.md, or a file it refers to.",
+    ),
+    (
+        "fetch",
+        &["get"],
+        "Fetch a web page or text resource over http(s); HTML comes back as Markdown, cut at 64 KB.",
+    ),
+    (
+        "session",
+        &["list", "read", "create", "rename", "stop"],
+        "Other conversations on this device. list: all of them. read: a conversation's summary \
+         and latest records (yours too, to recover cleared tool output by seq). create: start a \
+         new conversation that runs on its own; you do not get its result. rename. stop: stop \
+         another conversation's run.",
+    ),
+];
+
+/// Text a skill file or fetched page may contribute.
+pub const TEXT_LIMIT_BYTES: usize = 65_536;
 
 /// Every tool definition the model may receive, Runtime tools first.
 pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
@@ -103,19 +131,19 @@ pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
             input_schema: project(name, actions, &tool["inputSchema"])?,
         });
     }
-    specs.push(ToolSpec {
-        name: crate::runner::ASK_USER.to_owned(),
-        description: ASK_USER_DESCRIPTION.to_owned(),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "question": {"type": "string"},
-                "options": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
-            },
-            "required": ["question"],
-            "additionalProperties": false,
-        }),
-    });
+    for (name, actions, description) in AGENT_TOOLS {
+        let schema = contract::agent_tool_schema(name).ok_or_else(|| {
+            DomainError::new(ErrorCode::InternalError, "an agent tool schema is missing")
+        })?;
+        let schema = serde_json::to_value(schema).map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "an agent tool schema is invalid")
+        })?;
+        specs.push(ToolSpec {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema: project(name, actions, &schema)?,
+        });
+    }
     Ok(specs)
 }
 
@@ -495,6 +523,116 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// One `{action, input}` call of an agent tool, typed by the contract. A single-action tool
+/// takes its action when the model leaves it out.
+pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, String> {
+    let mut arguments = call.arguments.clone();
+    if let Some(actions) = AGENT_TOOLS
+        .iter()
+        .find(|(name, ..)| *name == call.name)
+        .map(|(_, actions, _)| *actions)
+        && actions.len() == 1
+        && let Value::Object(object) = &mut arguments
+        && !object.contains_key("action")
+    {
+        object.insert("action".into(), json!(actions[0]));
+    }
+    serde_json::from_value(arguments)
+        .map_err(|error| format!("invalid {} call: {error}", call.name))
+}
+
+/// `skill.load`: the skill's `SKILL.md`, or a file inside its directory.
+pub fn load_skill(
+    skills: &[crate::catalog::Skill],
+    name: &str,
+    file: Option<&str>,
+) -> Result<String, String> {
+    let skill = skills
+        .iter()
+        .find(|skill| skill.name == name)
+        .ok_or_else(|| format!("no available skill is named {name:?}"))?;
+    let relative = file.unwrap_or("SKILL.md");
+    if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
+        return Err("file must be a path inside the skill".into());
+    }
+    let text = std::fs::read_to_string(skill.dir.join(relative))
+        .map_err(|error| format!("cannot read {relative}: {error}"))?;
+    Ok(cut(text, TEXT_LIMIT_BYTES))
+}
+
+/// `fetch.get`: a page as Markdown (HTML) or as text.
+pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    const DOWNLOAD_LIMIT: usize = 4 * 1_048_576;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("the URL must start with http:// or https://".into());
+    }
+    let mut response = client
+        .get(url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|error| format!("fetch failed: {error}"))?;
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let textual = content_type.is_empty()
+        || content_type.starts_with("text/")
+        || content_type.contains("json")
+        || content_type.contains("xml")
+        || content_type.contains("javascript");
+    if !textual {
+        return Err(format!(
+            "{url} is not text ({content_type}); use filesystem download"
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("fetch failed: {error}"))?
+    {
+        body.extend_from_slice(&chunk);
+        if body.len() > DOWNLOAD_LIMIT {
+            body.truncate(DOWNLOAD_LIMIT);
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let html = content_type.contains("html")
+        || (content_type.is_empty() && text.trim_start().starts_with('<'));
+    let text = if html {
+        htmd::convert(&text).map_err(|error| format!("cannot convert the page: {error}"))?
+    } else {
+        text
+    };
+    let heading = if status.is_success() {
+        String::new()
+    } else {
+        format!("HTTP {status}\n\n")
+    };
+    Ok(cut(format!("{heading}{text}"), TEXT_LIMIT_BYTES))
+}
+
+/// `text` cut to at most `limit` bytes on a character boundary, saying so when cut.
+fn cut(text: String, limit: usize) -> String {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!(
+        "{}\n\n[cut at {limit} bytes of {}]",
+        &text[..end],
+        text.len()
+    )
+}
+
 /// The path a `FileTarget` names, when it names one (not a content URI).
 fn target_path(target: &Value) -> Option<String> {
     (target["type"] == "path")
@@ -536,7 +674,10 @@ mod tests {
                 "automation",
                 "task_control",
                 "network",
-                "ask_user"
+                "ask_user",
+                "skill",
+                "fetch",
+                "session"
             ]
         );
         for spec in &specs {

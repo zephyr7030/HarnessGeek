@@ -395,3 +395,107 @@ echo done
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_turn_can_load_a_skill_and_start_another_conversation() {
+    let dir = scratch();
+    std::fs::create_dir_all(dir.join("module/skills/toolkit")).unwrap();
+    std::fs::write(
+        dir.join("module/skills/toolkit/SKILL.md"),
+        "---\nname: toolkit\ndescription: Toolkit usage\n---\nUse rg for search.\n",
+    )
+    .unwrap();
+    let (base_url, bodies) = serve(vec![
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"s1","type":"function","function":{"name":"skill","arguments":"{\"input\":{\"name\":\"toolkit\"}}"}},{"index":1,"id":"s2","type":"function","function":{"name":"session","arguments":"{\"action\":\"create\",\"input\":{\"prompt\":\"check storage\",\"title\":\"Storage\"}}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ],
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+    ]);
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload)
+            .expect("known operation")
+            .unwrap()
+    };
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    );
+    let parent = call("sessions.create", json!({}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": parent, "text": "go"}));
+    // The child starts while the parent runs; wait for both.
+    std::thread::sleep(Duration::from_millis(200));
+    wait_idle(&host);
+    let sessions = call("sessions.list", json!({}))["sessions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(sessions.len(), 2);
+    let child = sessions
+        .iter()
+        .find(|session| session["id"] != parent.as_str())
+        .unwrap();
+    assert_eq!(child["source"], "session");
+    assert_eq!(child["title"], "Storage");
+    let snapshot = call("session.snapshot", json!({"id": parent}));
+    let records = snapshot["records"].as_array().unwrap();
+    let results: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["body"]["kind"] == "tool_result")
+        .collect();
+    assert_eq!(results[0]["body"]["outcome"], "ok");
+    assert!(
+        results[0]["body"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("Use rg for search.")
+    );
+    assert_eq!(results[1]["body"]["output"]["id"], child["id"]);
+    let child_snapshot = call("session.snapshot", json!({"id": child["id"]}));
+    let kinds: Vec<&str> = child_snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["body"]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["user", "assistant", "turn_end"]);
+    // The skill list and the new tools reach the model.
+    let first: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("- toolkit: Toolkit usage")
+    );
+    let names: Vec<&str> = first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"skill") && names.contains(&"session") && names.contains(&"fetch"));
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

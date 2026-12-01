@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod agent_tools;
 mod artifacts;
 mod automation;
 mod common;
@@ -10,6 +11,7 @@ mod results;
 mod tools;
 mod transcript;
 
+pub use agent_tools::*;
 pub use artifacts::*;
 pub use automation::*;
 pub use common::*;

@@ -4,13 +4,15 @@
 
 use crate::catalog::{self, AgentDef, SkillSource};
 use crate::prompt::{self, FixedFacts, TurnFacts};
+use crate::provider::ToolCall;
 use crate::provider::{Part, StreamEvent};
 use crate::runner::{
     self, Control, Events, HttpModel, Session, SessionState, TurnOutcome, TurnSetup, user_record,
 };
+use crate::runner::{BoxFuture, ToolOutput, Tools};
 use crate::settings::{ConfigStore, Providers, Settings};
 use crate::store::{SessionMeta, SessionStore, Transcript};
-use crate::tools::{RuntimePort, RuntimeTools, tool_specs};
+use crate::tools::{self, RuntimePort, RuntimeTools, tool_specs};
 use contract::{ErrorCode, TranscriptRecord, UserSource, UuidV4};
 use domain::DomainError;
 use serde_json::{Value, json};
@@ -310,6 +312,40 @@ impl AgentHost {
         }))
     }
 
+    /// `session.read`: the latest summary and up to the last 50 records before `before_seq`,
+    /// within 64 KB (architecture.md §4.7).
+    fn read_for_model(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
+        const RECORDS: usize = 50;
+        const LIMIT_BYTES: usize = 65_536;
+        let meta = self.sessions.meta(id)?;
+        let live = self.open(id)?;
+        let transcript = lock(&live.transcript);
+        let records = crate::store::effective(transcript.records());
+        let summary = records.iter().rev().find_map(|record| match &record.body {
+            contract::RecordBody::Summary { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let before = before_seq.unwrap_or(u64::MAX);
+        let mut chosen: Vec<Value> = records
+            .iter()
+            .filter(|record| record.seq < before)
+            .rev()
+            .take(RECORDS)
+            .map(|record| json!(record))
+            .collect();
+        chosen.reverse();
+        let mut size: usize = chosen.iter().map(|record| record.to_string().len()).sum();
+        while size > LIMIT_BYTES && !chosen.is_empty() {
+            size -= chosen.remove(0).to_string().len();
+        }
+        Ok(json!({
+            "title": meta.title,
+            "agent": meta.agent,
+            "summary": summary,
+            "records": chosen,
+        }))
+    }
+
     fn stop(&self, id: &UuidV4) -> Result<Value, DomainError> {
         let live = self.open(id)?;
         if let Some(control) = lock(&live.run).clone() {
@@ -490,7 +526,7 @@ impl AgentHost {
     }
 
     async fn run(
-        &self,
+        self: &Arc<Self>,
         id: &UuidV4,
         live: &Live,
         control: &Control,
@@ -520,8 +556,8 @@ impl AgentHost {
         let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
         let skills_roots = self.skill_roots(&agent);
         let (skills, _) = catalog::skills(&skills_roots);
-        let skills: Vec<_> = skills
-            .iter()
+        let skills: Vec<catalog::Skill> = skills
+            .into_iter()
             .filter(|skill| {
                 agent.allows_skill(&skill.name) && !settings.disabled_skills.contains(&skill.name)
             })
@@ -541,7 +577,7 @@ impl AgentHost {
                 vision: spec.vision,
                 toolkit: &TOOLKIT,
             },
-            &skills,
+            &skills.iter().collect::<Vec<_>>(),
             workspace_rules.as_deref(),
         );
         let source = turn_source(lock(&live.transcript).records());
@@ -579,6 +615,13 @@ impl AgentHost {
             blobs: blobs.clone(),
             foreground_wait: Duration::from_secs(settings.foreground_wait_seconds),
         };
+        let tools = TurnTools {
+            host: self,
+            id,
+            source,
+            skills,
+            runtime: runtime_tools,
+        };
         let vision = spec.vision;
         let resolve = move |name: &str| resolve_blob(&blobs, vision, name);
         let events = SessionEvents {
@@ -593,7 +636,7 @@ impl AgentHost {
             events: &events,
             control,
         };
-        runner::run_turn(&session, &setup, &model, &runtime_tools).await
+        runner::run_turn(&session, &setup, &model, &tools).await
     }
 
     fn skill_roots(&self, agent: &AgentDef) -> Vec<(PathBuf, SkillSource)> {
@@ -697,6 +740,89 @@ impl AgentHost {
     fn sessions_changed(&self) {
         let seq = self.global_seq.fetch_add(1, Ordering::AcqRel) + 1;
         self.events.emit(None, seq, "sessions_changed", json!({}));
+    }
+}
+
+/// The tools of one turn: the agent's own (`skill`, `fetch`, `session`) and the Runtime's.
+struct TurnTools<'a> {
+    host: &'a Arc<AgentHost>,
+    id: &'a UuidV4,
+    source: UserSource,
+    skills: Vec<catalog::Skill>,
+    runtime: RuntimeTools,
+}
+
+impl Tools for TurnTools<'_> {
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            let answer = match call.name.as_str() {
+                "skill" => tools::parse_call::<contract::SkillCall>(call).and_then(|parsed| {
+                    let contract::SkillCall::Load(input) = parsed;
+                    tools::load_skill(&self.skills, &input.name, input.file.as_deref())
+                        .map(Value::from)
+                }),
+                "fetch" => match tools::parse_call::<contract::FetchCall>(call) {
+                    Ok(contract::FetchCall::Get(input)) => {
+                        tools::fetch(&self.host.http, &input.url)
+                            .await
+                            .map(Value::from)
+                    }
+                    Err(error) => Err(error),
+                },
+                "session" => tools::parse_call::<contract::SessionCall>(call)
+                    .and_then(|parsed| self.session(parsed)),
+                _ => return self.runtime.call(call).await,
+            };
+            let (outcome, output) = match answer {
+                Ok(output) => (contract::ToolOutcome::Ok, output),
+                Err(error) => (contract::ToolOutcome::Error, Value::from(error)),
+            };
+            ToolOutput {
+                outcome,
+                output,
+                images: Vec::new(),
+                diffs: Vec::new(),
+            }
+        })
+    }
+}
+
+impl TurnTools<'_> {
+    fn session(&self, call: contract::SessionCall) -> Result<Value, String> {
+        let text = |error: DomainError| error.reason.to_owned();
+        match call {
+            contract::SessionCall::List(_) => self.host.list().map_err(text),
+            contract::SessionCall::Read(input) => self
+                .host
+                .read_for_model(&input.id, input.before_seq)
+                .map_err(text),
+            contract::SessionCall::Create(input) => {
+                // A conversation that session.create started cannot start another.
+                if self.source == UserSource::Session {
+                    return Err(
+                        "a conversation started by session.create cannot create another".into(),
+                    );
+                }
+                let id = self
+                    .host
+                    .create(input.agent, None, input.title)
+                    .map_err(text)?;
+                self.host
+                    .start(&id, user_record(input.prompt, UserSource::Session))
+                    .map_err(text)?;
+                Ok(json!({"id": id, "state": "started"}))
+            }
+            contract::SessionCall::Rename(input) => self
+                .host
+                .update_meta(&input.id, |meta| meta.title = input.title)
+                .map_err(text),
+            contract::SessionCall::Stop(input) => {
+                if input.id == *self.id {
+                    return Err("this is your own conversation: end your reply to stop".into());
+                }
+                self.host.stop(&input.id).map_err(text)
+            }
+        }
     }
 }
 
