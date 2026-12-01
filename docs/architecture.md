@@ -136,8 +136,12 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `rewind` | 回退到某个序号：编辑重发、重新生成都用追加回退记录实现，之后的记录作废但不删除 |
 | `turn_end` | 本轮结束状态：完成、停止、出错、中断 |
 
+- 记录类型定义在 contract（App 通过帧读取同样的记录）。
 - 加载时丢弃不完整的末行。
 - 进程中断导致某个 `tool_call` 没有结果时，加载时补一条「已取消」的 `tool_result`，保证发给模型的请求合法。
+  `ask_user` 的调用除外：没有回答的 `ask_user` 表示会话处于 `等待回答`（daemon 空闲退出后也靠它恢复）。
+- `ask_user` 的回答是 `user` 记录（来源为提问回答，带所回答的调用 id）；发给模型时投影为该调用的工具结果，
+  因为两家协议都要求工具调用之后紧跟它的结果。
 - 流式输出中途失败时，已收到的片段以未完成标记落盘、界面可见，但不发给模型。
 - 「重试」从最后一个完成的记录继续，不重放已经执行过的工具调用。
 
@@ -186,7 +190,9 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 ### 4.7 新增工具的约定
 
-- `ask_user`：轮次进入 `等待回答`；按 requirements.md §3.4 发通知；回答以 `user` 记录加入。
+- 工具列表只由智能体定义决定，不随运行来源变化（变化会让提示词缓存失效）：自动化来源调用 `ask_user`、
+  `session.create` 启动的运行再调用 `session.create`，都在调用时返回错误。
+- `ask_user`：轮次进入 `等待回答`；按 requirements.md §3.4 发通知；回答以 `user` 记录加入（§4.2）。
 - `session`：`read` 返回指定会话的摘要或最近 50 条记录（最多 64KB），可读本会话被清理的结果；
   对本会话调用 `compact` 在本轮结束后执行；对本会话调用 `stop` 被拒绝（直接结束本轮即可）。
 - `web_search`：搜索 skill 在 `SKILL.md` 头部声明 `web_search: <脚本相对路径>`，脚本接收查询参数、
@@ -339,5 +345,4 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | D3 | 导入 skill 的格式 | zip 包和单个 `SKILL.md` |
 | D4 | 通知 | daemon 以 root 授予通知权限；App 设置里有通知开关，默认开；只发最少的必要通知（requirements.md §3.4） |
 | D5 | 自动化的屏幕步骤与对话抢屏幕 | 进入同一队列等待（§4.5） |
-| D6 | 前端 APK 发布签名 | 已生成：`%USERPROFILE%\.harnessgeek
-elease-keys\`（`harnessgeek-release.p12`、`keystore-password.txt`），所有者另有离线备份；证书指纹记在 `release-config.properties` 的 `apk_signer_sha256` |
+| D6 | 前端 APK 发布签名 | 已生成：`%USERPROFILE%\.harnessgeek\release-keys\`（`harnessgeek-release.p12`、`keystore-password.txt`），所有者另有离线备份；证书指纹记在 `release-config.properties` 的 `apk_signer_sha256` |
