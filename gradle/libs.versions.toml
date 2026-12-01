@@ -8,7 +8,6 @@ activityCompose = "1.13.0"
 lifecycle = "2.11.0"
 window = "1.5.1"
 core = "1.19.0"
-datastore = "1.2.1"
 coroutines = "1.11.0"
 serialization = "1.11.0"
 shizuku = "13.1.5"
@@ -39,7 +38,6 @@ lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel
 lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycle" }
 window = { module = "androidx.window:window", version.ref = "window" }
 androidx-core = { module = "androidx.core:core", version.ref = "core" }
-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }

@@ -43,7 +43,6 @@ dependencies {
     api(libs.lifecycle.runtime.compose)
     api(libs.lifecycle.viewmodel.compose)
     api(libs.androidx.core)
-    api(libs.datastore.preferences)
     api(libs.kotlinx.coroutines.android)
     api(libs.kotlinx.serialization.json)
 

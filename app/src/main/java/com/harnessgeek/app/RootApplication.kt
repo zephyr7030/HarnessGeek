@@ -5,7 +5,6 @@ import com.harnessgeek.ui.diagnostics.DiagnosticsExporter
 import com.harnessgeek.ui.product.about.LicenseEntry
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.product.automation.AutomationRepository
-import com.harnessgeek.ui.product.settings.AppSettings
 import com.harnessgeek.ui.product.tasks.TaskRepository
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -23,7 +22,6 @@ class RootApplication : Application() {
 
 /** The one process-wide object set of the frontend; the daemon behind [connection] owns all state. */
 class AppGraph(application: Application) {
-    val settings = AppSettings(application)
     val connection = DaemonConnection(
         packageName = application.packageName,
         socketName = "harnessgeek.${application.packageName}.u0.v1",

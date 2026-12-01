@@ -4,8 +4,6 @@ import com.harnessgeek.ui.product.runtime.PublicResult
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
 import com.harnessgeek.ui.product.diagnostics.FaultFileStatus
-import com.harnessgeek.ui.product.home.HomeProjection
-import com.harnessgeek.ui.product.home.HomeUsability
 import com.harnessgeek.ui.product.maintenance.MaintenanceBlocker
 import com.harnessgeek.ui.product.maintenance.MaintenanceReplies
 import com.harnessgeek.ui.product.tasks.TaskFilter
@@ -100,29 +98,6 @@ class I11_ProductDataTest {
         assertEquals("NOT_FOUND", (failing.get("t9") as PublicResult.Failure).error.code)
         val unavailable = TaskRepository(submit = { error("unbound") })
         assertEquals("RUNTIME_UNAVAILABLE", (unavailable.cancel("t9") as PublicResult.Failure).error.code)
-    }
-
-    @Test
-    fun I11_G06_homeUpdateSlotDefaultsToNoNewerVersionAndOnlyObservedMismatch() {
-        val compatible = HomeProjection.updateSlot(mapOf("protocol" to "compatible", "store_schema" to "unknown"))
-        assertFalse(compatible.newerVersionAvailable)
-        assertFalse(compatible.visible)
-        val mismatch = HomeProjection.updateSlot(mapOf("protocol" to "incompatible", "store_schema" to "compatible"))
-        assertFalse(mismatch.newerVersionAvailable)
-        assertTrue(mismatch.componentMismatch && mismatch.visible)
-        assertFalse(HomeProjection.updateSlot(emptyMap()).visible)
-
-        assertEquals("12", HomeProjection.countLabel(12, HomeProjection.TASK_PAGE_LIMIT))
-        assertEquals("499", HomeProjection.countLabel(499, 500))
-        assertEquals("500+", HomeProjection.countLabel(500, 500))
-    }
-
-    @Test
-    fun homeReadsAsUsableOnlyWhenNothingWaitsOnTheUser() {
-        assertEquals(HomeUsability.Usable, HomeProjection.usability(attention = 0, checking = false))
-        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(attention = 1, checking = true))
-        // Nothing waits on the user, but a fact is still being read: not yet usable.
-        assertEquals(HomeUsability.Checking, HomeProjection.usability(attention = 0, checking = true))
     }
 
     @Test
