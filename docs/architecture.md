@@ -1,7 +1,7 @@
 # HarnessGeek 架构（定稿）
 
 状态：**定稿，2026-12-01 由项目所有者确认**；同日按两轮交叉审查补充了实现约定（不改架构和界面布局）。
-之后不再调整；确需改动时，必须由所有者明确提出。§12 列出仍待所有者决定的事项。
+之后不再调整；确需改动时，必须由所有者明确提出。§12 记录所有者对实现取舍的决定。
 需求见 [requirements.md](requirements.md)，智能体行为见 [agent.md](agent.md)，界面布局见 [ui.md](ui.md)。
 本文是实现层面事实的唯一来源：进程、数据、帧、原文格式、工具包、构建、验证项都只写在这里。
 
@@ -78,7 +78,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `persistence` | 保留；原子写入接口公开给 agent 使用 |
 | `daemon` | 保留；去掉 MCP、通道相关的启动和设置；前端链路按 §6 扩展；空闲退出、唤醒锁、启动原因 |
 | `supervisor` | 扩展：唤醒 socket、闹钟 timerfd、启动原因、空闲退出码、到点时间接收；数据根改用 `domain` 的函数 |
-| `app_native` | 只保留 `exec_guard` 可执行文件；删除 JNI、`mcp_listener`、`tunnel` 等不 root 版代码 |
+| `app_native` | 只有两个可执行文件：`exec_guard` 和 `apk-keygen`（依赖 rcgen） |
 | `agent`（新增） | 见 §4 |
 
 发布配置：`strip = "symbols"`、`lto = "fat"`、`codegen-units = 1`（数据见 requirements.md §6）。
@@ -100,13 +100,13 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 
 - 两种协议各自实现，不引入通用 LLM 框架；HTTP 复用已有的 reqwest + rustls。
 - 新增依赖（开工时选定具体 crate、核实许可后固定版本）：HTML 转 Markdown（`fetch`）、YAML 解析（智能体定义和
-  `SKILL.md` 的头部）、文本 diff。
+  `SKILL.md` 的头部）、文本 diff；`app_native` 引入 rcgen（`apk-keygen`）。
 
 ### 4.1 模型与服务商
 
 - 模型引用格式为「服务商名/模型名」，智能体定义和设置都用这个格式。
 - 思考方式取值：无、`thinking.type`（DeepSeek）、`reasoning_effort`（OpenAI 兼容）、`budget_tokens`（Anthropic）。
-- 每次请求需要的上下文窗口和最大输出来源见 §12 D1。
+- 每个模型的上下文窗口和最大输出由用户在服务商设置里填写；缺少任一项的模型不能用于对话。
 - token 用量取上一次响应返回的 usage，加上新增内容的估算。
 - 模型、智能体、思考开关的切换都在下一轮开始时生效。
 - 切换到另一个服务商时，先对会话做一次全量摘要再继续，避免把一家的思考内容交给另一家
@@ -173,7 +173,7 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 - 现有 `visual.lease` 是抢占式加超时，没有排队。`agent::screen` 在其上实现先进先出队列：
   一轮内第一次屏幕操作时排队取得 lease，本轮结束或进入 `等待回答` 时释放，持有期间自动续期。
-- 自动化的屏幕步骤是否参与同一队列见 §12 D5。
+- 自动化的屏幕步骤进入同一队列等待，不再因屏幕被占用而失败。
 
 ### 4.6 diff
 
@@ -184,7 +184,7 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 ### 4.7 新增工具的约定
 
-- `ask_user`：轮次进入 `等待回答`；App 不可见时发通知；回答以 `user` 记录加入。
+- `ask_user`：轮次进入 `等待回答`；按 requirements.md §3.4 发通知；回答以 `user` 记录加入。
 - `session`：`read` 返回指定会话的摘要或最近 50 条记录（最多 64KB），可读本会话被清理的结果；
   对本会话调用 `compact` 在本轮结束后执行；对本会话调用 `stop` 被拒绝（直接结束本轮即可）。
 - `web_search`：搜索 skill 在 `SKILL.md` 头部声明 `web_search: <脚本相对路径>`，脚本接收查询参数、
@@ -197,7 +197,7 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 ```
 bin/          harnessgeekd  harnessgeek-supervisor  harnessgeek-exec-guard
-tools/bin/    busybox 7zz rg jq curl sqlite3 aapt2 zipalign
+tools/bin/    busybox 7zz rg jq curl sqlite3 aapt2 zipalign apk-keygen
               apktool smali baksmali apksigner      ← 包装脚本，经 app_process 运行
 tools/java/   apktool-art.jar（不含内置框架资源） apksigner.dex
 skills/       内置 skill（清单见 agent.md §3.4）
@@ -216,9 +216,9 @@ module.prop  update.json  service.sh  customize.sh  uninstall.sh  THIRD_PARTY_NO
 
 ```
 （沿用）Runtime 的状态存储：自动化、任务、执行记录、故障文件；tmp/ 归 Runtime 的任务和 visual 使用
-config/settings.json      默认模型、摘要模型、上下文阈值、命令前台等待阈值、截图保留天数、停用的 skill
+config/settings.json      默认模型、摘要模型、上下文阈值、命令前台等待阈值、截图保留天数、停用的 skill、通知开关
 config/providers.json     服务商：协议、名称、地址、密钥、模型列表（0600）
-keys/                     APK 签名密钥（首次需要时由 daemon 生成，格式见 §12 D2）
+keys/                     改 APK 用的签名密钥：`apk-keygen` 首次生成的随机 PKCS#8 私钥和证书（apksigner `--key` / `--cert`）
 agents/<名字>.md          用户智能体；与内置同名时覆盖内置，删除覆盖文件即恢复内置
 skills/<名字>/SKILL.md    用户 skill
 tool-home/                Java 类工具的 HOME 和临时目录；apktool 由包装脚本用文件锁串行执行
@@ -257,7 +257,9 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | 反向请求 | WebView 搜索、发通知 |
 
 - 需要反向请求而 App 未运行时，daemon 以 root 用 `am start-foreground-service` 启动 App 的短时前台服务
-  （包含已被强行停止的状态），App 连上后执行；通知权限的授予方式见 §12 D4。
+  （包含已被强行停止的状态），App 连上后执行；Android 要求的前台服务通知为静默、低优先级，任务结束即移除。
+- 通知权限由 daemon 在 App 安装后以 root 执行 `pm grant <包名> android.permission.POST_NOTIFICATIONS` 授予；
+  通知开关存在 `config/settings.json`，关闭时 daemon 不再请求 App 发通知。
 - 版本：daemon 只在启动时检查自身与模块版本；App 发现与 daemon 版本不同时显示「已更新，重启后生效」。
 - App 显示的后台状态：正常、启动中（已唤醒、等待 daemon 连接）、未运行（supervisor 不可达，模块未启用）、异常。
 - 未配置任何服务商时，输入框不可发送，提示前往设置。
@@ -283,6 +285,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | apktool（含 smali、baksmali） | 官方 jar 经 d8 转 dex，去掉内置框架资源，使用系统 `/system/framework/framework-res.apk` | Apache-2.0 / BSD |
 | apksigner | Android SDK build-tools 的 jar 经 d8 转 dex | Apache-2.0 |
 | aapt2、zipalign | arm64 原生版，自行从 AOSP 源码用 NDK 编译 | Apache-2.0 |
+| apk-keygen | 本仓库 `app_native` 的第二个可执行文件，用 rcgen 生成随机私钥和自签证书 | Apache-2.0（本仓库） |
 
 - 不含 fd、aria2：分别由 `rg --files` / `busybox find`、curl / `filesystem.download` 代替。
 - ART 运行参数（实测）：apktool 需 `-Dos.name=Linux -Dsun.arch.data.model=64`，`HOME`、`-Duser.home`、
@@ -325,13 +328,14 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 7. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。
 8. 打开 App 到 daemon 连上的耗时。
 
-## 12. 待所有者决定
+## 12. 所有者决定（2026-12-01）
 
-| 编号 | 事项 | 选项（推荐在前） |
+| 编号 | 事项 | 决定 |
 |---|---|---|
-| D1 | 模型的上下文窗口和最大输出从哪来（Anthropic 每次请求必须带最大输出，压缩阈值需要窗口大小） | A：服务商设置的模型表单增加这两个数字 / B：`agent::settings` 内置常见模型的默认值，未知模型拒绝运行 |
-| D2 | APK 签名密钥怎么生成（工具包里没有 keytool） | A：引入 Rust crate rcgen（基于已有的 ring）生成私钥和证书 / B：自写一个 dex 小工具在 ART 上生成 |
-| D3 | 「导入 skill」支持的格式 | A：zip 包和单个 `SKILL.md` / B：再加 git 仓库 |
-| D4 | 通知权限 | A：daemon 以 root 执行 `pm grant` 授予，不弹窗 / B：App 首次运行时请求 |
-| D5 | 自动化的屏幕步骤与对话抢屏幕时 | A：进入同一队列等待 / B：保持现状，被占用时步骤失败 |
-| D6 | 前端 APK 的发布签名 | 需要所有者为 HarnessGeek 生成新的发布签名密钥并自行保管（不入库） |
+| D1 | 模型的上下文窗口和最大输出从哪来 | 服务商设置的模型表单增加「上下文窗口」「最大输出」两个数字（§4.1） |
+| D2 | 改 APK 用的签名密钥 | 随机生成即可：工具包命令 `apk-keygen`（基于 rcgen）首次需要时生成，`apk-mod` skill 告诉智能体怎么用；界面不涉及（§5.2、§8） |
+| D3 | 导入 skill 的格式 | zip 包和单个 `SKILL.md` |
+| D4 | 通知 | daemon 以 root 授予通知权限；App 设置里有通知开关，默认开；只发最少的必要通知（requirements.md §3.4） |
+| D5 | 自动化的屏幕步骤与对话抢屏幕 | 进入同一队列等待（§4.5） |
+| D6 | 前端 APK 发布签名 | 已生成：`%USERPROFILE%\.harnessgeek
+elease-keys\`（`harnessgeek-release.p12`、`keystore-password.txt`），所有者另有离线备份；证书指纹记在 `release-config.properties` 的 `apk_signer_sha256` |
