@@ -179,6 +179,19 @@ impl AgentHost {
             "session.snapshot" => {
                 id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
             }
+            "session.record" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| DomainError::invalid("seq is missing"))?;
+                let live = self.open(&id)?;
+                let transcript = lock(&live.transcript);
+                transcript
+                    .records()
+                    .iter()
+                    .find(|record| record.seq == seq)
+                    .map(|record| json!(record))
+                    .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no record has that seq"))
+            }),
             // While a run is active a message is an interjection; if that turn has just ended,
             // it opens the next turn (see spawn_run).
             "chat.send" | "chat.interject" => id().and_then(|id| {
@@ -292,7 +305,7 @@ impl AgentHost {
             "meta": meta,
             "seq": transcript.next_seq() - 1,
             "state": self.state_name(&live, records),
-            "records": &records[start..end],
+            "records": records[start..end].iter().map(app_view).collect::<Vec<_>>(),
             "more": start > 0,
         }))
     }
@@ -678,7 +691,7 @@ impl AgentHost {
 
     fn emit_record(&self, id: &UuidV4, record: &TranscriptRecord) {
         self.events
-            .emit(Some(id), record.seq, "record", json!(record));
+            .emit(Some(id), record.seq, "record", app_view(record));
     }
 
     fn sessions_changed(&self) {
@@ -710,6 +723,36 @@ impl Events for SessionEvents<'_> {
     fn record(&self, record: &TranscriptRecord) {
         self.host.emit_record(self.id, record);
     }
+}
+
+/// Tool output longer than this reaches the App as a preview; `session.record` reads it whole.
+const APP_OUTPUT_PREVIEW: usize = 4096;
+
+/// A record as snapshots and events carry it: a diff keeps only its line counts and a long
+/// tool output becomes a preview; the App reads the whole record by seq when it opens one
+/// (architecture.md §4.6, §6).
+fn app_view(record: &TranscriptRecord) -> Value {
+    let mut view = json!(record);
+    let body = &mut view["body"];
+    if body["kind"] == "diff"
+        && let Some(change) = body["change"].as_object_mut()
+    {
+        change.remove("diff");
+    }
+    if body["kind"] == "tool_result" {
+        let output = body["output"].to_string();
+        if output.len() > APP_OUTPUT_PREVIEW {
+            let end = output
+                .char_indices()
+                .map(|(index, _)| index)
+                .take_while(|index| *index <= APP_OUTPUT_PREVIEW)
+                .last()
+                .unwrap_or(0);
+            body["output"] = json!(&output[..end]);
+            body["output_truncated"] = json!(true);
+        }
+    }
+    view
 }
 
 /// A blob as the model gets it: an image it can see, or text standing in for it.

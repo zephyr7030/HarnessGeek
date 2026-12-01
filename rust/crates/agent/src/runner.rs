@@ -48,6 +48,8 @@ pub struct ToolOutput {
     pub output: Value,
     /// Blob names already written under the session's `blobs/`.
     pub images: Vec<String>,
+    /// File changes the call made, recorded after its result (architecture.md §4.6).
+    pub diffs: Vec<(String, contract::FileChange)>,
 }
 
 pub trait Tools: Send + Sync {
@@ -271,6 +273,16 @@ pub async fn run_turn(
                     images: output.images,
                 },
             )?;
+            for (path, change) in output.diffs {
+                session.append(
+                    None,
+                    RecordBody::Diff {
+                        call_id: call.id.clone(),
+                        path,
+                        change,
+                    },
+                )?;
+            }
         }
         if let Some(call_id) = waiting {
             if session.control.stopped() {
@@ -518,6 +530,7 @@ fn cancelled_output() -> ToolOutput {
         outcome: ToolOutcome::Cancelled,
         output: json!("cancelled before it finished"),
         images: Vec::new(),
+        diffs: Vec::new(),
     }
 }
 
@@ -526,6 +539,7 @@ fn error_output(message: &str) -> ToolOutput {
         outcome: ToolOutcome::Error,
         output: json!(message),
         images: Vec::new(),
+        diffs: Vec::new(),
     }
 }
 

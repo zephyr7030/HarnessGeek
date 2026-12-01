@@ -77,6 +77,7 @@ impl Tools for FakeTools {
                 outcome: ToolOutcome::Ok,
                 output: json!(format!("{} ran", call.name)),
                 images: vec![],
+                diffs: vec![],
             }
         })
     }

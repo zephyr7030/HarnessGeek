@@ -4,6 +4,7 @@
 //! `{action, input}` (Anthropic rejects a top-level `oneOf`), the fields the agent fixes are
 //! hidden, and the descriptions are this module's own.
 
+use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, ToolOutput, Tools};
 use contract::{ErrorCode, ToolOutcome};
@@ -11,7 +12,7 @@ use domain::DomainError;
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -251,6 +252,7 @@ impl Tools for RuntimeTools {
                     outcome: ToolOutcome::Error,
                     output: json!(message),
                     images: Vec::new(),
+                    diffs: Vec::new(),
                 },
             }
         })
@@ -296,6 +298,45 @@ impl RuntimeTools {
                 root_commands(&mut input);
                 self.answer(&call.name, action, input).await
             }
+            ("filesystem", "write") => {
+                let path = target_path(&input["target"]);
+                let base64 = input["encoding"] == "base64";
+                let before = path.as_deref().map(|path| {
+                    if base64 {
+                        diff::Before::NoDiff("written as base64".into())
+                    } else {
+                        diff::before(Path::new(path))
+                    }
+                });
+                let mut output = self.answer(&call.name, action, input).await?;
+                if output.outcome == ToolOutcome::Ok
+                    && let (Some(path), Some(before)) = (path, before)
+                {
+                    let change = diff::after(Path::new(&path), before);
+                    output.diffs.push((path, change));
+                }
+                Ok(output)
+            }
+            ("filesystem", "manage") => {
+                let operation = input["operation"].as_str().unwrap_or_default().to_owned();
+                let source =
+                    target_path(&input["source"]).or_else(|| target_path(&input["target"]));
+                let destination = target_path(&input["destination"]);
+                let mut output = self.answer(&call.name, action, input).await?;
+                if output.outcome == ToolOutcome::Ok
+                    && matches!(operation.as_str(), "move" | "copy" | "delete")
+                    && let Some(source) = source
+                {
+                    output.diffs.push((
+                        source,
+                        contract::FileChange::Operation {
+                            operation,
+                            destination,
+                        },
+                    ));
+                }
+                Ok(output)
+            }
             ("visual", "observe" | "view") => {
                 let mut output = self.answer(&call.name, action, input).await?;
                 if output.outcome == ToolOutcome::Ok
@@ -317,11 +358,13 @@ impl RuntimeTools {
                 outcome: ToolOutcome::Ok,
                 output: result,
                 images: Vec::new(),
+                diffs: Vec::new(),
             },
             Err(error) => ToolOutput {
                 outcome: ToolOutcome::Error,
                 output: json!(error),
                 images: Vec::new(),
+                diffs: Vec::new(),
             },
         })
     }
@@ -357,6 +400,7 @@ impl RuntimeTools {
                 outcome: ToolOutcome::Ok,
                 output: started,
                 images: Vec::new(),
+                diffs: Vec::new(),
             });
         };
         let mut guard = CancelOnDrop {
@@ -381,6 +425,7 @@ impl RuntimeTools {
                     },
                     output: task,
                     images: Vec::new(),
+                    diffs: Vec::new(),
                 });
             }
             if Instant::now() >= deadline {
@@ -393,6 +438,7 @@ impl RuntimeTools {
                         "note": "Still running in the background. Check it with task_control get; do not run it again.",
                     }),
                     images: Vec::new(),
+                    diffs: Vec::new(),
                 });
             }
             tokio::time::sleep(TASK_POLL).await;
@@ -447,6 +493,13 @@ impl Drop for CancelOnDrop {
             });
         }
     }
+}
+
+/// The path a `FileTarget` names, when it names one (not a content URI).
+fn target_path(target: &Value) -> Option<String> {
+    (target["type"] == "path")
+        .then(|| target["value"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 /// Command steps inside an automation run as root, as the agent's own commands do.

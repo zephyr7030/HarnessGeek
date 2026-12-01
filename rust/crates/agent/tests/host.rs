@@ -20,6 +20,15 @@ impl RuntimePort for FakeRuntime {
         self.calls.lock().unwrap().push(payload.clone());
         let result = match (payload["tool"].as_str(), payload["action"].as_str()) {
             (Some("command"), Some("run")) => json!({"task_id": "t1", "state": "queued"}),
+            (Some("filesystem"), Some("write")) => {
+                let input = &payload["input"];
+                std::fs::write(
+                    input["target"]["value"].as_str().unwrap(),
+                    input["content"].as_str().unwrap(),
+                )
+                .unwrap();
+                json!({"bytes_written": 1})
+            }
             (Some("task_control"), Some("get")) => {
                 json!({"task_id": "t1", "state": "completed", "result": {"exit_code": 0, "stdout": "uid=0(root)"}})
             }
@@ -298,6 +307,91 @@ fn a_session_without_providers_fails_with_its_reason() {
     let last = snapshot["records"].as_array().unwrap().last().unwrap();
     assert_eq!(last["body"]["kind"], "turn_end");
     assert_eq!(last["body"]["error"], "no model is configured");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_write_is_recorded_as_a_diff() {
+    let dir = scratch();
+    let file = dir.join("backup.sh");
+    std::fs::write(
+        &file,
+        "keep=3
+echo done
+",
+    )
+    .unwrap();
+    let arguments = json!({"action": "write", "input": {"mode": "replace", "target": {"type": "path", "value": file.display().to_string()}, "content": "keep=7
+echo done
+"}}).to_string();
+    let first = format!(
+        r#"{{"choices":[{{"index":0,"delta":{{"tool_calls":[{{"index":0,"id":"w1","type":"function","function":{{"name":"filesystem","arguments":{}}}}}]}},"finish_reason":"tool_calls"}}]}}"#,
+        serde_json::to_string(&arguments).unwrap()
+    );
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let (base_url, _) = serve(vec![
+        vec![first, "[DONE]"],
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"Changed."},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+    ]);
+    let sink = Arc::new(Sink::default());
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        sink.clone(),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload)
+            .expect("known operation")
+            .unwrap()
+    };
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    );
+    let id = call("sessions.create", json!({}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "keep 7 backups"}));
+    wait_idle(&host);
+    let snapshot = call("session.snapshot", json!({"id": id}));
+    let diff = snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["body"]["kind"] == "diff")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        diff["body"]["change"],
+        json!({"type": "text", "added": 1, "removed": 1})
+    );
+    let full = call("session.record", json!({"id": id, "seq": diff["seq"]}));
+    assert!(full["body"]["change"]["diff"].as_str().unwrap().contains(
+        "-keep=3
++keep=7"
+    ));
+    let pushed = sink
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(_, _, event, payload)| event == "record" && payload["body"]["kind"] == "diff")
+        .unwrap()
+        .3
+        .clone();
+    assert!(pushed["body"]["change"].get("diff").is_none());
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

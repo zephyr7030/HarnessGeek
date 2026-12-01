@@ -4,6 +4,7 @@
 
 pub mod catalog;
 pub mod context;
+pub mod diff;
 pub mod host;
 pub mod prompt;
 pub mod provider;
