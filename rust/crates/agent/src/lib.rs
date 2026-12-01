@@ -2,7 +2,9 @@
 //! session storage, diffs, agent and skill loading. It runs inside the daemon, which wires
 //! Runtime tools and the App link to it.
 
+pub mod catalog;
 pub mod context;
+pub mod prompt;
 pub mod provider;
 pub mod runner;
 pub mod settings;
