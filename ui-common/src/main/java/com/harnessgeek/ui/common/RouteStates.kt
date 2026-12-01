@@ -95,7 +95,6 @@ object ReasonText {
     @StringRes
     fun resource(token: String?): Int = when (token) {
         "RUNTIME_UNAVAILABLE" -> R.string.reason_runtime_unavailable
-        "MCP_LISTENER_FAILED" -> R.string.reason_mcp_listener_failed
         "PROTOCOL_MISMATCH" -> R.string.reason_protocol_mismatch
         "STORE_UNAVAILABLE" -> R.string.reason_store_unavailable
         "COMPANION_UNAVAILABLE" -> R.string.reason_companion_unavailable

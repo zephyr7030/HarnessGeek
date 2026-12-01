@@ -76,14 +76,8 @@ import com.harnessgeek.ui.diagnostics.DiagnosticsViewModel
 import com.harnessgeek.ui.home.HomeDestination
 import com.harnessgeek.ui.home.HomeRoute
 import com.harnessgeek.ui.home.HomeViewModel
-import com.harnessgeek.ui.home.agentSummary
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
 import com.harnessgeek.ui.maintenance.MaintenanceViewModel
-import com.harnessgeek.ui.mcp.AgentConnectionRoute
-import com.harnessgeek.ui.mcp.McpRoute
-import com.harnessgeek.ui.mcp.McpViewModel
-import com.harnessgeek.ui.mcp.TunnelRoute
-import com.harnessgeek.ui.mcp.TunnelViewModel
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.product.settings.ThemePreference
 import com.harnessgeek.ui.settings.AboutRoute
@@ -105,9 +99,6 @@ import kotlinx.serialization.Serializable
 @Serializable data object Automations : NavKey
 @Serializable data class AutomationDetail(val automationId: String) : NavKey
 @Serializable data class AutomationEditor(val automationId: String? = null) : NavKey
-@Serializable data object AgentConnections : NavKey
-@Serializable data object MCP : NavKey
-@Serializable data object TunnelSetup : NavKey
 @Serializable data object Diagnostics : NavKey
 @Serializable data object Settings : NavKey
 @Serializable data object Data : NavKey
@@ -240,7 +231,6 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
         entryProvider = entryProvider {
             entry<Main>(metadata = mapOf(FULL_WIDTH_ENTRY to true)) {
                 val home = viewModel { HomeViewModel(graph.connection, graph.tasks) }
-                val homeState by home.state.collectAsStateWithLifecycle()
                 val available = state.clientState is ClientState.Available
                 LaunchedEffect(selectedTab, available) { home.refresh() }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.recheck() }
@@ -266,7 +256,6 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                             when (destination) {
                                 HomeDestination.Diagnostics -> backStack.add(Diagnostics)
                                 HomeDestination.Capabilities -> backStack.add(Capabilities)
-                                HomeDestination.AgentConnections -> backStack.add(AgentConnections)
                                 // The root edition is updated through the root manager; it has no Updates page.
                                 HomeDestination.Updates -> Unit
                             }
@@ -282,7 +271,6 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                             status = SettingsStatus(
                                 pendingSetup = attention.size,
                                 checking = checking,
-                                agent = homeState.agentSummary(),
                                 versionName = graph.versionName,
                                 newerVersionAvailable = null,
                                 offersSetupGuide = false,
@@ -290,7 +278,6 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
                         ) { destination ->
                             when (destination) {
                                 SettingsDestination.Capabilities -> backStack.add(Capabilities)
-                                SettingsDestination.AgentConnections -> backStack.add(AgentConnections)
                                 SettingsDestination.Diagnostics -> backStack.add(Diagnostics)
                                 SettingsDestination.Data -> backStack.add(Data)
                                 SettingsDestination.About -> backStack.add(About)
@@ -318,37 +305,6 @@ private fun NavigationRoot(state: RootUiState, viewModel: RootViewModel, graph: 
             entry<AutomationEditor> { key ->
                 AutomationEditorRoute(
                     viewModel = viewModel { AutomationEditorViewModel(graph.automations, key.automationId) },
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<AgentConnections> {
-                AgentConnectionRoute(
-                    viewModel = viewModel { McpViewModel(graph.connection) },
-                    openMcp = { backStack.add(MCP) },
-                    openTunnel = { backStack.add(TunnelSetup) },
-                ) { backStack.removeLastOrNull() }
-            }
-            // The daemon serves MCP and the tunnel itself, so the frontend needs no notification
-            // permission to keep them alive.
-            entry<MCP> {
-                McpRoute(
-                    viewModel = viewModel { McpViewModel(graph.connection) },
-                    notificationsUnavailable = false,
-                    shouldRequestNotifications = { false },
-                    finishSetup = null,
-                ) { backStack.removeLastOrNull() }
-            }
-            entry<TunnelSetup> {
-                TunnelRoute(
-                    viewModel = viewModel { TunnelViewModel(graph.connection) },
-                    runtimeReady = (state.clientState as? ClientState.Available)
-                        ?.snapshot?.readiness == RuntimeReadiness.Ready,
-                    notificationsUnavailable = false,
-                    shouldRequestNotifications = { false },
-                    done = {
-                        backStack.clear()
-                        backStack.add(Main)
-                    },
-                    finishSetup = null,
                 ) { backStack.removeLastOrNull() }
             }
             entry<Diagnostics> {

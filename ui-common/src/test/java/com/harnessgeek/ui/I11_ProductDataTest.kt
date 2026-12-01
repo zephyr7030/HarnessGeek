@@ -4,9 +4,6 @@ import com.harnessgeek.ui.product.runtime.PublicResult
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
 import com.harnessgeek.ui.product.diagnostics.FaultFileStatus
-import com.harnessgeek.ui.product.home.AgentConnectionSummary
-import com.harnessgeek.ui.product.home.ConnectedAgent
-import com.harnessgeek.ui.product.home.HomeMcpRow
 import com.harnessgeek.ui.product.home.HomeProjection
 import com.harnessgeek.ui.product.home.HomeUsability
 import com.harnessgeek.ui.product.maintenance.MaintenanceBlocker
@@ -121,39 +118,11 @@ class I11_ProductDataTest {
     }
 
     @Test
-    fun the_one_agent_connection_row_names_every_connected_agent() {
-        // Local MCP and the ChatGPT tunnel are peers under the one entry; each connected one is named.
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Running, false, false),
-        )
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Off, true, false),
-        )
-        assertEquals(
-            AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp, ConnectedAgent.ChatGpt), unreadable = false),
-            HomeProjection.agentConnections(HomeMcpRow.Running, true, false),
-        )
-        // Enabled but not running is not a live connection.
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = false), HomeProjection.agentConnections(HomeMcpRow.EnabledNotRunning, false, false))
-        // A failed read hides nothing that was read, and only states unreadable when nothing is known up.
-        assertEquals(AgentConnectionSummary(listOf(ConnectedAgent.ChatGpt), unreadable = false), HomeProjection.agentConnections(HomeMcpRow.Off, true, true))
-        assertEquals(AgentConnectionSummary(emptyList(), unreadable = true), HomeProjection.agentConnections(HomeMcpRow.Off, false, true))
-    }
-
-    @Test
-    fun homeReadsAsUsableOnlyWhenAnAgentCanUseThePhoneNow() {
-        val connected = AgentConnectionSummary(listOf(ConnectedAgent.LocalMcp), unreadable = false)
-        val none = AgentConnectionSummary(emptyList(), unreadable = false)
-        val unread = AgentConnectionSummary(emptyList(), unreadable = true)
-        assertEquals(HomeUsability.Usable, HomeProjection.usability(connected, attention = 0, checking = false))
-        // A running Runtime that no agent reaches is not usable, whatever else is set up.
-        assertEquals(HomeUsability.NoAgentConnected, HomeProjection.usability(none, attention = 3, checking = true))
-        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(connected, attention = 1, checking = true))
+    fun homeReadsAsUsableOnlyWhenNothingWaitsOnTheUser() {
+        assertEquals(HomeUsability.Usable, HomeProjection.usability(attention = 0, checking = false))
+        assertEquals(HomeUsability.NeedsAttention, HomeProjection.usability(attention = 1, checking = true))
         // Nothing waits on the user, but a fact is still being read: not yet usable.
-        assertEquals(HomeUsability.Checking, HomeProjection.usability(connected, attention = 0, checking = true))
-        assertEquals(HomeUsability.Checking, HomeProjection.usability(unread, attention = 0, checking = false))
+        assertEquals(HomeUsability.Checking, HomeProjection.usability(attention = 0, checking = true))
     }
 
     @Test

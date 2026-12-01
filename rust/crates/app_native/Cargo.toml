@@ -12,3 +12,4 @@ path = "src/bin/harnessgeek_exec_guard.rs"
 [dependencies]
 persistence = { path = "../persistence" }
 libc.workspace = true
+serde.workspace = true

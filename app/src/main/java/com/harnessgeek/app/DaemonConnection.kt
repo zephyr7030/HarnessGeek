@@ -94,31 +94,6 @@ class DaemonConnection(
         return reply.toString().encodeToByteArray()
     }
 
-    override suspend fun mcpSettings(): String = request("mcp_settings").toString()
-
-    override suspend fun setMcpEnabled(enabled: Boolean): String =
-        request("mcp_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
-
-    override suspend fun rotateMcpToken(): String = request("mcp_rotate_token").toString()
-
-    override suspend fun revealMcpToken(): String = request("mcp_reveal_token").toString()
-
-    override suspend fun tunnelSettings(): String = request("tunnel_settings").toString()
-
-    override suspend fun configureTunnel(tunnelId: String, apiKey: String): String =
-        request(
-            "tunnel_configure",
-            buildJsonObject {
-                put("tunnel_id", tunnelId)
-                put("api_key", apiKey)
-            },
-        ).toString()
-
-    override suspend fun setTunnelEnabled(enabled: Boolean): String =
-        request("tunnel_set_enabled", buildJsonObject { put("enabled", enabled) }).toString()
-
-    override suspend fun clearTunnel(): String = request("tunnel_clear").toString()
-
     override suspend fun maintenanceState(): String = request("maintenance_state").toString()
 
     override suspend fun diagnosticsSnapshot(): String = request("diagnostics_snapshot").toString()

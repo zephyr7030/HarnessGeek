@@ -77,8 +77,7 @@ pub(crate) struct MagiskHost {
     async_runtime: tokio::runtime::Runtime,
 }
 
-/// The one path from a public request to this host's Core, shared by the frontend and this
-/// daemon's MCP ingress.
+/// The one path from a public request to this host's Core.
 #[derive(Clone)]
 pub(crate) struct HostSubmitter {
     core: MagiskCore,
@@ -86,7 +85,6 @@ pub(crate) struct HostSubmitter {
     admission_open: Arc<AtomicBool>,
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
-    artifacts: RuntimeArtifactPort,
     handle: tokio::runtime::Handle,
 }
 
@@ -138,41 +136,6 @@ impl HostSubmitter {
             .map_err(|_| {
                 DomainError::new(ErrorCode::InternalError, "Magisk Runtime submission ended")
             })?
-    }
-
-    fn answer_artifact_query(
-        &self,
-        payload: &serde_json::Value,
-    ) -> Result<runtime::McpArtifactReply, DomainError> {
-        self.store.validate_lease(&self.lease)?;
-        let now_ms = u64::try_from(Utc::now().timestamp_millis())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-        self.artifacts.answer_mcp_query(payload, now_ms)
-    }
-}
-
-impl runtime::McpHost for HostSubmitter {
-    fn submit<'a>(
-        &'a self,
-        envelope: Vec<u8>,
-    ) -> runtime::PortFuture<'a, Result<Vec<u8>, DomainError>> {
-        let submitter = self.clone();
-        Box::pin(async move {
-            // The Core runs on this host's own reactor, whatever reactor the caller serves on.
-            self.handle
-                .spawn(async move { submitter.submit(envelope).await })
-                .await
-                .map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "Magisk Runtime submission ended")
-                })?
-        })
-    }
-
-    fn artifact_query<'a>(
-        &'a self,
-        query: serde_json::Value,
-    ) -> runtime::PortFuture<'a, Result<runtime::McpArtifactReply, DomainError>> {
-        Box::pin(async move { self.answer_artifact_query(&query) })
     }
 }
 
@@ -486,7 +449,6 @@ impl MagiskHost {
             admission_open: Arc::new(AtomicBool::new(true)),
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
-            artifacts,
             handle: async_runtime.handle().clone(),
         };
         Ok(Self {

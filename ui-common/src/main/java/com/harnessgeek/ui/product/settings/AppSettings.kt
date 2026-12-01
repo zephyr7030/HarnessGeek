@@ -27,13 +27,6 @@ enum class ThemePreference(val wireValue: String) {
     Dark("dark"),
 }
 
-/** How the user intends AI agents to reach HarnessGeek; chosen on first launch, ChatGPT by default. */
-enum class AgentType(val wireValue: String) {
-    LocalMcp("local_mcp"),
-    ChatGpt("chatgpt"),
-    Other("other"),
-}
-
 data class BackgroundConfirmations(val autostart: Boolean = false, val recentsLock: Boolean = false)
 
 class AppSettings(context: Context) {
@@ -49,10 +42,6 @@ class AppSettings(context: Context) {
     val theme: Flow<ThemePreference> = preferences.map { preferences ->
         ThemePreference.entries.firstOrNull { it.wireValue == preferences[THEME] }
             ?: ThemePreference.System
-    }
-
-    val agentType: Flow<AgentType> = preferences.map { preferences ->
-        AgentType.entries.firstOrNull { it.wireValue == preferences[AGENT_TYPE] } ?: AgentType.ChatGpt
     }
 
     /** Null until first setup chooses one; the guide then asks only for that route's steps. */
@@ -84,10 +73,6 @@ class AppSettings(context: Context) {
         dataStore.edit { preferences -> preferences[THEME] = theme.wireValue }
     }
 
-    suspend fun setAgentType(agentType: AgentType) {
-        dataStore.edit { preferences -> preferences[AGENT_TYPE] = agentType.wireValue }
-    }
-
     suspend fun setSetupRoute(route: SetupRoute) {
         dataStore.edit { preferences -> preferences[SETUP_ROUTE] = route.wireValue }
     }
@@ -95,7 +80,6 @@ class AppSettings(context: Context) {
     companion object {
         private val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val THEME = stringPreferencesKey("theme")
-        private val AGENT_TYPE = stringPreferencesKey("agent_type")
         private val SETUP_ROUTE = stringPreferencesKey("setup_route")
         private val AUTOSTART_CONFIRMED = booleanPreferencesKey("autostart_confirmed")
         private val RECENTS_LOCK_CONFIRMED = booleanPreferencesKey("recents_lock_confirmed")

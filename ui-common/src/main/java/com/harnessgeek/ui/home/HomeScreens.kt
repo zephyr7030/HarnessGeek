@@ -1,6 +1,5 @@
 package com.harnessgeek.ui.home
 
-import com.harnessgeek.ui.product.home.AgentConnectionSummary
 import com.harnessgeek.ui.common.GroupCard
 import com.harnessgeek.ui.product.runtime.PublicResult
 import androidx.annotation.DrawableRes
@@ -61,13 +60,8 @@ import com.harnessgeek.ui.client.CapabilityRow
 import com.harnessgeek.ui.client.ClientState
 import com.harnessgeek.ui.client.RuntimeConnection
 import com.harnessgeek.ui.client.RuntimeReadiness
-import com.harnessgeek.ui.product.home.HomeMcpRow
 import com.harnessgeek.ui.product.home.HomeProjection
 import com.harnessgeek.ui.product.home.HomeUsability
-import com.harnessgeek.ui.product.mcp.McpSettingsReplies
-import com.harnessgeek.ui.product.mcp.TunnelSettingsReplies
-import com.harnessgeek.ui.product.mcp.TunnelRuntimeState
-import com.harnessgeek.ui.product.mcp.TunnelSettingsView
 import com.harnessgeek.ui.product.tasks.TaskFilter
 import com.harnessgeek.ui.product.tasks.TaskRepository
 import com.harnessgeek.ui.common.CapabilityListItem
@@ -78,7 +72,6 @@ import com.harnessgeek.ui.common.RouteError
 import com.harnessgeek.ui.common.RouteLoading
 import com.harnessgeek.ui.common.routeContent
 import com.harnessgeek.ui.common.showsRefresh
-import com.harnessgeek.ui.mcp.agentConnectionLabel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -90,28 +83,14 @@ import kotlinx.coroutines.launch
 /** The Home facts read from their owners; the Runtime status comes from the client snapshot. */
 data class HomeProjectionState(
     val activeTaskCount: Int,
-    val mcp: HomeMcpRow,
     /** Running work first, then the most recent Tasks that ended. */
     val tasks: List<TaskSummary> = emptyList(),
 )
-
-/** Which agents are connected, once Home has read its projection; Home and Settings both show it. */
-fun HomeUiState.agentSummary(): AgentConnectionSummary? = projection?.let {
-    HomeProjection.agentConnections(
-        mcp = it.mcp,
-        tunnelRunning = tunnel?.state == TunnelRuntimeState.Running,
-        readFailed = mcpFailed || tunnelFailed,
-    )
-}
 
 data class HomeUiState(
     val projection: HomeProjectionState? = null,
     val loadFailed: Boolean = false,
     val refreshing: Boolean = false,
-    val mcpFailed: Boolean = false,
-    /** The tunnel is the other connection way; the one agent-connection row states whether either is up. */
-    val tunnel: TunnelSettingsView? = null,
-    val tunnelFailed: Boolean = false,
     /** Executions a lost instance left running, when that authority has answered. */
     val strandedExecutions: Int? = null,
     val strandedReadFailed: Boolean = false,
@@ -133,28 +112,21 @@ class HomeViewModel(
         viewModelScope.launch {
             val active = async { tasks.list(TaskFilter.Active, HomeProjection.TASK_PAGE_LIMIT) }
             val ended = async { tasks.list(TaskFilter.Completed, HomeProjection.ENDED_TASK_LIMIT) }
-            val mcp = async { runCatching { client.mcpSettings() }.getOrNull()?.let(McpSettingsReplies::settings) }
-            val tunnel = async { runCatching { client.tunnelSettings() }.getOrNull() }
             val stranded = async { runCatching { client.strandedExecutions() }.getOrNull() }
             val activeTasks = active.await() as? PublicResult.Success
             val endedTasks = ended.await() as? PublicResult.Success
-            val settings = mcp.await()
-            val tunnelSettings = tunnel.await()?.let(TunnelSettingsReplies::settings)
             val strandedExecutions = stranded.await()?.coerceAtLeast(0)
             mutableState.update { current ->
-                val tunnelFacts = current.copy(
-                    tunnel = tunnelSettings ?: current.tunnel,
-                    tunnelFailed = tunnelSettings == null,
+                val facts = current.copy(
                     strandedExecutions = strandedExecutions ?: current.strandedExecutions,
                     strandedReadFailed = strandedExecutions == null,
                 )
-                if (activeTasks == null || endedTasks == null || settings == null) {
-                    tunnelFacts.copy(refreshing = false, loadFailed = current.projection == null)
+                if (activeTasks == null || endedTasks == null) {
+                    facts.copy(refreshing = false, loadFailed = current.projection == null)
                 } else {
-                    tunnelFacts.copy(
+                    facts.copy(
                         projection = HomeProjectionState(
                             activeTaskCount = activeTasks.value.size,
-                            mcp = HomeProjection.mcpRow(settings),
                             tasks = activeTasks.value + endedTasks.value,
                         ),
                         loadFailed = false,
@@ -181,7 +153,7 @@ class HomeViewModel(
     }
 }
 
-enum class HomeDestination { Diagnostics, Capabilities, AgentConnections, Updates }
+enum class HomeDestination { Diagnostics, Capabilities, Updates }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -197,8 +169,8 @@ fun HomeRoute(
     open: (HomeDestination) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    // Connections and the store change without a Home event (a tunnel finishing its first poll, a
-    // daemon failing to start), so the page rereads them while it is visible.
+    // The store changes without a Home event (a daemon failing to start), so the page rereads it
+    // while it is visible.
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -290,14 +262,13 @@ private fun HomeContent(
     val snapshot = (clientState as? ClientState.Available)?.snapshot
     val slot = newerVersionAvailable?.let { HomeProjection.updateSlot(snapshot?.compatibility.orEmpty(), it) }
     val transparent = ListItemDefaults.colors(containerColor = Color.Transparent)
-    val agentState = requireNotNull(state.agentSummary())
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            StatusCard(clientState, HomeProjection.usability(agentState, attention.size, checking)) {
+            StatusCard(clientState, HomeProjection.usability(attention.size, checking)) {
                 open(HomeDestination.Diagnostics)
             }
         }
@@ -324,17 +295,6 @@ private fun HomeContent(
                         modifier = Modifier.clickable { open(HomeDestination.Capabilities) }.testTag("home:capabilities"),
                     )
                 }
-            }
-        }
-        item {
-            GroupCard {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.agent_connection_title)) },
-                    supportingContent = { Text(agentConnectionLabel(agentState)) },
-                    leadingContent = { RowIcon(R.drawable.ic_smart_toy) },
-                    colors = transparent,
-                    modifier = Modifier.clickable { open(HomeDestination.AgentConnections) }.testTag("home:agent"),
-                )
             }
         }
         if (slot?.visible == true) {
@@ -487,8 +447,6 @@ private fun runtimeStatus(clientState: ClientState, usability: HomeUsability): R
     is ClientState.Available -> when (clientState.snapshot.readiness) {
         RuntimeReadiness.Ready -> when (usability) {
             HomeUsability.Usable -> RuntimeStatus(R.string.home_state_usable, R.drawable.ic_status_success, StatusTone.Ready)
-            HomeUsability.NoAgentConnected ->
-                RuntimeStatus(R.string.home_state_no_agent, R.drawable.ic_status_unknown, StatusTone.Pending)
             HomeUsability.NeedsAttention ->
                 RuntimeStatus(R.string.home_attention, R.drawable.ic_status_error, StatusTone.Pending)
             HomeUsability.Checking ->

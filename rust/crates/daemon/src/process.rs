@@ -1,15 +1,13 @@
 //! The root edition's daemon. It owns its canonical store under `/data/adb/harnessgeek`, is the
-//! only Runtime host that store ever has, serves MCP itself and answers the frontend App, which
-//! only shows and changes this daemon's state.
+//! only Runtime host that store ever has and answers the frontend App, which only shows and
+//! changes this daemon's state.
 
 use crate::{
     ModuleIdentity, ModuleObservation,
     frontend::{self, Handler, error_payload},
-    ingress::DaemonIngress,
     magisk_guard_recovery::{ProcFacts, read_boot_id},
-    magisk_host::{HostSubmitter, MagiskHost, VERSION_CODE, fixed_property, observe_module},
+    magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
-    settings::SettingsStore,
     unix_transport::connect_abstract,
 };
 use contract::{ErrorCode, RuntimeHost, UuidV4};
@@ -65,8 +63,6 @@ struct Daemon {
     store: Arc<StateStore>,
     recycle: Arc<Recycle>,
     host: Mutex<HostSlot>,
-    /// Taken after [host] whenever both are held.
-    ingress: Mutex<DaemonIngress<HostSubmitter>>,
     frontend_connected: AtomicBool,
 }
 
@@ -111,15 +107,9 @@ impl Daemon {
             })?;
         let base = identity.state_base();
         let store = Arc::new(initialize_store(&base)?);
-        let port = if identity.module_id == ModuleIdentity::debug().module_id {
-            runtime::MCP_ROOT_DEBUG_PORT
-        } else {
-            runtime::MCP_ROOT_STABLE_PORT
-        };
         Ok(Self {
             identity,
             module_root,
-            ingress: Mutex::new(DaemonIngress::new(SettingsStore::new(base.clone()), port)),
             base,
             sdk_int,
             store,
@@ -141,7 +131,6 @@ impl Daemon {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
                 let host = self.slot().host.take();
-                self.ingress().attach(None);
                 if let Some(host) = host {
                     host.shutdown();
                 }
@@ -210,7 +199,6 @@ impl Daemon {
         })();
         match activated {
             Ok(host) => {
-                self.ingress().attach(Some(host.submitter()));
                 slot.host = Some(host);
                 slot.failure = None;
                 slot.failures = 0;
@@ -257,28 +245,9 @@ impl Daemon {
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
-        let flag = |name: &str| payload.get(name).and_then(Value::as_bool);
-        let text = |name: &str| payload.get(name).and_then(Value::as_str);
         let answered = match operation {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
-            "mcp_settings" => Ok(self.ingress().mcp_settings()),
-            "mcp_set_enabled" => flag("enabled")
-                .map(|enabled| self.ingress().mcp_set_enabled(enabled))
-                .ok_or_else(invalid_payload),
-            "mcp_rotate_token" => Ok(self.ingress().mcp_rotate()),
-            "mcp_reveal_token" => Ok(self.ingress().mcp_reveal()),
-            "tunnel_settings" => Ok(self.ingress().tunnel_settings()),
-            "tunnel_configure" => match (text("tunnel_id"), text("api_key")) {
-                (Some(tunnel_id), Some(api_key)) => {
-                    Ok(self.ingress().tunnel_configure(tunnel_id, api_key))
-                }
-                _ => Err(invalid_payload()),
-            },
-            "tunnel_set_enabled" => flag("enabled")
-                .map(|enabled| self.ingress().tunnel_set_enabled(enabled))
-                .ok_or_else(invalid_payload),
-            "tunnel_clear" => Ok(self.ingress().tunnel_clear()),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),
             "maintenance_state" => self.maintenance_state(),
             "fault_files" => Ok(self.fault_files()),
@@ -411,7 +380,6 @@ impl Daemon {
             if let Some(host) = slot.host.as_ref() {
                 let owner = self.store.read_owner()?;
                 host.record_reset_intent(&reset_intent_for(&owner)?)?;
-                self.ingress().attach(None);
                 if let Some(host) = slot.host.take() {
                     host.shutdown();
                 }
@@ -493,10 +461,6 @@ impl Daemon {
 
     fn slot(&self) -> MutexGuard<'_, HostSlot> {
         self.host.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn ingress(&self) -> MutexGuard<'_, DaemonIngress<HostSubmitter>> {
-        self.ingress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

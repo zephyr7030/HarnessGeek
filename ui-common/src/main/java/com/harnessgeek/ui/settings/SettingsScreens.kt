@@ -1,8 +1,6 @@
 package com.harnessgeek.ui.settings
 
-import com.harnessgeek.ui.mcp.agentConnectionLabel
 import com.harnessgeek.ui.common.GroupCard
-import com.harnessgeek.ui.product.home.AgentConnectionSummary
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
@@ -10,7 +8,6 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Arrangement
-import com.harnessgeek.ui.product.mcp.MCP_PROTOCOL_VERSION
 import android.app.LocaleConfig
 import android.app.LocaleManager
 import android.content.Intent
@@ -69,8 +66,6 @@ import com.harnessgeek.ui.R
 import com.harnessgeek.ui.client.RuntimeConnection
 import com.harnessgeek.ui.product.about.LicenseEntry
 import com.harnessgeek.ui.product.maintenance.MaintenanceReplies
-import com.harnessgeek.ui.product.mcp.McpSettingsReplies
-import com.harnessgeek.ui.product.mcp.TunnelSettingsReplies
 import com.harnessgeek.ui.product.settings.ThemePreference
 import com.harnessgeek.ui.common.RefreshIndicator
 import com.harnessgeek.ui.common.RouteEmpty
@@ -97,7 +92,7 @@ private fun openLink(context: android.content.Context, url: String) {
 /** Where people can support the project; one page for both editions. */
 private const val SUPPORT_URL = "https://ko-fi.com/zephyr7030"
 
-enum class SettingsDestination { Capabilities, AgentConnections, Diagnostics, Updates, Data, About, Welcome }
+enum class SettingsDestination { Capabilities, Diagnostics, Updates, Data, About, Welcome }
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,13 +125,6 @@ fun SettingsRoute(
                         else -> stringResource(R.string.home_all_ready)
                     },
                 ) { open(SettingsDestination.Capabilities) }
-                RowDivider()
-                Link(
-                    R.string.agent_connection_title,
-                    R.drawable.ic_smart_toy,
-                    "settings:agent",
-                    status.agent?.let { agentConnectionLabel(it) } ?: stringResource(R.string.capabilities_checking),
-                ) { open(SettingsDestination.AgentConnections) }
             }
             group(R.string.settings_group_maintenance) {
                 Link(
@@ -310,7 +298,6 @@ private fun <T> ChoiceDialog(
 data class SettingsStatus(
     val pendingSetup: Int,
     val checking: Boolean,
-    val agent: AgentConnectionSummary?,
     val versionName: String,
     /** Null for an edition without an Updates page. */
     val newerVersionAvailable: Boolean?,
@@ -374,8 +361,6 @@ enum class DataAction(
     @StringRes val dialogBody: Int,
     val tag: String,
 ) {
-    ResetMcp(R.string.data_reset_mcp_credentials, R.drawable.ic_key_off, R.string.dialog_reset_mcp_title, R.string.dialog_reset_mcp_body, "reset_mcp_credentials"),
-    ClearChatGpt(R.string.data_clear_chatgpt_credentials, R.drawable.ic_logout, R.string.dialog_clear_chatgpt_title, R.string.dialog_clear_chatgpt_body, "clear_chatgpt_credentials"),
     ResetRuntime(R.string.data_reset_runtime_data, R.drawable.ic_restart, R.string.dialog_reset_runtime_title, R.string.dialog_reset_runtime_body, "reset_runtime_data"),
     DeleteUpdates(R.string.data_delete_downloaded_updates, R.drawable.ic_delete_sweep, R.string.dialog_delete_updates_title, R.string.dialog_delete_updates_body, "delete_downloaded_updates"),
 }
@@ -403,10 +388,6 @@ class DataViewModel(
         mutableState.value = DataUiState(running = action)
         viewModelScope.launch {
             val succeeded = when (action) {
-                DataAction.ResetMcp -> runCatching { client.rotateMcpToken() }.getOrNull()
-                    ?.let(McpSettingsReplies::settings) != null
-                DataAction.ClearChatGpt -> runCatching { client.clearTunnel() }.getOrNull()
-                    ?.let(TunnelSettingsReplies::settings)?.configured == false
                 DataAction.ResetRuntime -> runCatching { client.resetRuntimeData() }.getOrNull()
                     ?.let(MaintenanceReplies::resetSucceeded) == true
                 DataAction.DeleteUpdates -> updateCache != null && withContext(Dispatchers.IO) {
@@ -500,14 +481,6 @@ fun AboutRoute(
                     },
                     leadingContent = { RowIcon(R.drawable.ic_android) },
                     modifier = Modifier.testTag("about:platform"),
-                )
-            }
-            item {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.about_mcp_protocol_version)) },
-                    supportingContent = { Text(MCP_PROTOCOL_VERSION) },
-                    leadingContent = { RowIcon(R.drawable.ic_tag) },
-                    modifier = Modifier.testTag("about:mcp_protocol"),
                 )
             }
             item {

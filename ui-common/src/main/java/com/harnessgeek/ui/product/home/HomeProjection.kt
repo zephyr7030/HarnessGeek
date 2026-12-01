@@ -1,25 +1,10 @@
 package com.harnessgeek.ui.product.home
 
-import com.harnessgeek.ui.product.mcp.McpListenerState
-import com.harnessgeek.ui.product.mcp.McpSettingsView
-
-enum class HomeMcpRow { Off, Running, EnabledNotRunning }
-
-/** An agent a live connection serves; the declaration order is the display order. */
-enum class ConnectedAgent { LocalMcp, ChatGpt }
-
 /**
- * What the one agent-connection entry states: every agent currently connected, or, with none
- * connected, whether that is known or a read failed.
+ * What Home's status card says once the Runtime is ready: usable, unless something still needs the
+ * user or a step is still being determined.
  */
-data class AgentConnectionSummary(val connected: List<ConnectedAgent>, val unreadable: Boolean)
-
-/**
- * What Home's status card says once the Runtime is ready: whether an AI agent can use this phone
- * now. A running Runtime alone is not that, so the card never reads as usable while no agent is
- * connected, while something still needs the user, or while a fact it depends on is unread.
- */
-enum class HomeUsability { Usable, NoAgentConnected, NeedsAttention, Checking }
+enum class HomeUsability { Usable, NeedsAttention, Checking }
 
 /** The `ui.product.v1` Home update slot; UpdateManager owns `newer_version_available`. */
 data class HomeUpdateSlot(
@@ -38,33 +23,10 @@ object HomeProjection {
     fun countLabel(count: Int, pageLimit: Int): String =
         if (count >= pageLimit) "$pageLimit+" else count.toString()
 
-    fun mcpRow(settings: McpSettingsView): HomeMcpRow = when {
-        !settings.enabled -> HomeMcpRow.Off
-        settings.listener == McpListenerState.Running -> HomeMcpRow.Running
-        else -> HomeMcpRow.EnabledNotRunning
-    }
-
-    /**
-     * The one agent-connection entry: Local MCP, the ChatGPT tunnel and later agents are peers
-     * under it, so it names each one that is connected. A failed read hides nothing that was read.
-     */
-    fun agentConnections(mcp: HomeMcpRow, tunnelRunning: Boolean, readFailed: Boolean): AgentConnectionSummary {
-        val connected = buildList {
-            if (mcp == HomeMcpRow.Running) add(ConnectedAgent.LocalMcp)
-            if (tunnelRunning) add(ConnectedAgent.ChatGpt)
-        }
-        return AgentConnectionSummary(connected, unreadable = readFailed && connected.isEmpty())
-    }
-
-    /**
-     * [attention] counts the steps waiting on the user, [checking] whether a step is still being
-     * determined. No connected agent comes first: nothing else matters to a caller that cannot reach
-     * the phone.
-     */
-    fun usability(agents: AgentConnectionSummary, attention: Int, checking: Boolean): HomeUsability = when {
-        agents.connected.isEmpty() && !agents.unreadable -> HomeUsability.NoAgentConnected
+    /** [attention] counts the steps waiting on the user, [checking] whether a step is still being determined. */
+    fun usability(attention: Int, checking: Boolean): HomeUsability = when {
         attention > 0 -> HomeUsability.NeedsAttention
-        agents.unreadable || checking -> HomeUsability.Checking
+        checking -> HomeUsability.Checking
         else -> HomeUsability.Usable
     }
 

@@ -151,7 +151,7 @@ fun DiagnosticsRoute(viewModel: DiagnosticsViewModel, apkVersion: String, back: 
             item { Fact(R.string.diag_component_version, runtimeHost.text("component_version"), "component_version", R.drawable.ic_extension) }
             magisk.text("daemon_version")?.let { item { Fact(R.string.diag_daemon_version, it, "daemon_version", R.drawable.ic_terminal) } }
             magisk.text("module_version")?.let { item { Fact(R.string.diag_module_version, it, "module_version", R.drawable.ic_extension) } }
-            item { Fact(R.string.mcp_protocol_version, runtimeHost.text("protocol_version"), "protocol", R.drawable.ic_tag) }
+            item { Fact(R.string.protocol_version, runtimeHost.text("protocol_version"), "protocol", R.drawable.ic_tag) }
             item { Fact(R.string.diag_store_schema, runtimeHost.text("store_schema_version"), "store_schema", R.drawable.ic_storage) }
             item {
                 val runtime = status.child("runtime")

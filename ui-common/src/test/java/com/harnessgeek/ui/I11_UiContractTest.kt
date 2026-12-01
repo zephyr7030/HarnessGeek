@@ -7,20 +7,12 @@ import com.harnessgeek.ui.common.showsRefresh
 import com.harnessgeek.ui.maintenance.reason
 import com.harnessgeek.ui.product.maintenance.MaintenanceBlocker
 import com.harnessgeek.ui.product.maintenance.MaintenanceState
-import com.harnessgeek.ui.settings.DataAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class I11_UiContractTest {
-    @Test
-    fun data_actions_keep_local_mcp_and_chatgpt_credentials_separate() {
-        assertTrue(DataAction.entries.contains(DataAction.ResetMcp))
-        assertTrue(DataAction.entries.contains(DataAction.ClearChatGpt))
-        assertFalse(DataAction.ResetMcp.tag == DataAction.ClearChatGpt.tag)
-    }
-
     @Test
     fun I11_G01_everyAsyncRouteSharesTheCommonInitialRefreshAndErrorContract() {
         // Initial: no projection loads, and a failed first read becomes the error item.
@@ -41,7 +33,6 @@ class I11_UiContractTest {
     fun I11_G03_knownReasonsUseOnlyCatalogStringsAndOthersRenderStateError() {
         val known = mapOf(
             "RUNTIME_UNAVAILABLE" to R.string.reason_runtime_unavailable,
-            "MCP_LISTENER_FAILED" to R.string.reason_mcp_listener_failed,
             "PROTOCOL_MISMATCH" to R.string.reason_protocol_mismatch,
             "STORE_UNAVAILABLE" to R.string.reason_store_unavailable,
             "COMPANION_UNAVAILABLE" to R.string.reason_companion_unavailable,
