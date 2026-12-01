@@ -105,7 +105,15 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 ### 4.1 模型与服务商
 
 - 模型引用格式为「服务商名/模型名」，智能体定义和设置都用这个格式。
-- 思考方式取值：无、`thinking.type`（DeepSeek）、`reasoning_effort`（OpenAI 兼容）、`budget_tokens`（Anthropic）。
+- 思考方式取值与开关的映射（「关」都不是报错，而是尽量少想）：
+
+  | 取值 | 开 | 关 |
+  |---|---|---|
+  | 无 | 不可开（界面开关置灰） | 不发思考参数 |
+  | `thinking.type`（DeepSeek） | `thinking: {type: enabled}` | `thinking: {type: disabled}` |
+  | `reasoning_effort`（OpenAI 兼容） | `reasoning_effort: high` | `reasoning_effort: low` |
+  | `adaptive`（Anthropic 当前模型） | `thinking: {type: adaptive, display: summarized}` | 不发 `thinking`，`output_config.effort: low` |
+  | `budget_tokens`（Anthropic 旧模型及兼容接口） | `thinking: {type: enabled, budget_tokens: 最大输出的一半，至少 1024}` | 不发 `thinking` |
 - 每个模型的上下文窗口和最大输出由用户在服务商设置里填写；缺少任一项的模型不能用于对话。
 - token 用量取上一次响应返回的 usage，加上新增内容的估算。
 - 模型、智能体、思考开关的切换都在下一轮开始时生效。
@@ -120,6 +128,10 @@ Magisk / KernelSU / APatch 模块 harnessgeek
     命中价格约为未命中的 2%。来源：api-docs.deepseek.com 的 thinking_mode、tool_calls、kv_cache、vision、pricing。
   - Anthropic：每次请求必须带 `max_tokens`；工具的 `input_schema` 顶层不能是 `oneOf`；上下文编辑和服务端压缩
     为测试版功能，HarnessGeek 不依赖，自行清理和摘要。来源：platform.claude.com 的 context-editing、compaction。
+  - Anthropic 思考（2026-12-01 核对 Claude API 参考，缓存于 2026-11-03）：Claude 4.7 及之后的模型（含 5 系列）
+    拒绝 `budget_tokens`（返回 400），只用 `thinking: {type: adaptive}`，深度由 `output_config.effort` 控制；
+    Opus 5.5、Sonnet 5.5 不能关闭思考，`{type: disabled}` 返回 400；思考文本默认不返回，需 `display: summarized`；
+    思考块（含签名）在同一模型上原样回传。提示词缓存在 system 末块和最后一条消息末块上加 `cache_control: {type: ephemeral}`。
 
 ### 4.2 会话原文
 

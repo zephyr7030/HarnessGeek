@@ -1,0 +1,6 @@
+//! The agent subsystem (architecture.md §4): model clients, the turn loop, context assembly,
+//! session storage, diffs, agent and skill loading. It runs inside the daemon, which wires
+//! Runtime tools and the App link to it.
+
+pub mod provider;
+pub mod settings;

@@ -1,6 +1,6 @@
 use contract::{
-    FileChange, LinkFrame, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord,
-    TurnEndStatus, Usage, UserSource, UuidV4,
+    FileChange, LinkFrame, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus,
+    Usage, UserSource, UuidV4,
 };
 use serde_json::{Value, json};
 
@@ -122,7 +122,9 @@ fn transcript_records_keep_their_wire_shape() {
                         text: "plan".into(),
                         signature: Some("sig".into()),
                     },
-                    ThinkingBlock::Redacted { data: "opaque".into() },
+                    ThinkingBlock::Redacted {
+                        data: "opaque".into(),
+                    },
                 ],
                 text: "done".into(),
                 complete: true,

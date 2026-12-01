@@ -38,14 +38,15 @@ if (Test-Path -LiteralPath $uiCommon -PathType Container) {
 }
 
 # Rust crates remain inside the approved dependency DAG.
-$allowedCrates = @('app_native', 'contract', 'daemon', 'domain', 'persistence', 'runtime', 'supervisor')
+$allowedCrates = @('agent', 'app_native', 'contract', 'daemon', 'domain', 'persistence', 'runtime', 'supervisor')
 $allowedEdges = @{
     contract=@()
     domain=@('contract')
     runtime=@('contract', 'domain')
     persistence=@('contract', 'domain', 'runtime')
+    agent=@('contract', 'domain', 'runtime', 'persistence')
     app_native=@('persistence')
-    daemon=@('contract', 'domain', 'runtime', 'persistence')
+    daemon=@('contract', 'domain', 'runtime', 'persistence', 'agent')
     supervisor=@('contract', 'domain', 'persistence')
 }
 $cratesRoot = Join-Path $root 'rust/crates'
