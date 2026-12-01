@@ -1,4 +1,4 @@
-use contract::{GENERATED_ROOT, KOTLIN_FIXTURE_PATH, generated_artifacts};
+use contract::{GENERATED_ROOT, generated_artifacts};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -33,26 +33,6 @@ fn main() -> ExitCode {
             fs::write(&path, artifact.bytes).expect("write generated artifact");
             println!("generated {}", path.display());
         }
-    }
-    let kotlin_bytes = generated_artifacts()
-        .into_iter()
-        .find(|artifact| artifact.relative_path == "kotlin-envelope-fixtures.v1.json")
-        .expect("Kotlin fixture is generated")
-        .bytes;
-    let kotlin_path = repository_root().join(KOTLIN_FIXTURE_PATH);
-    if check {
-        match fs::read(&kotlin_path) {
-            Ok(bytes) if bytes == kotlin_bytes => {}
-            _ => {
-                eprintln!("stale generated artifact: {}", kotlin_path.display());
-                stale = true;
-            }
-        }
-    } else {
-        fs::create_dir_all(kotlin_path.parent().expect("Kotlin fixture has parent"))
-            .expect("create Kotlin fixture directory");
-        fs::write(&kotlin_path, kotlin_bytes).expect("write generated Kotlin fixture");
-        println!("generated {}", kotlin_path.display());
     }
     if stale {
         ExitCode::FAILURE

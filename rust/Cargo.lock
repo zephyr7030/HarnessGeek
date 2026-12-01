@@ -30,25 +30,8 @@ dependencies = [
 name = "app_native"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
- "bytes",
- "chrono",
- "contract",
- "domain",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jni",
  "libc",
  "persistence",
- "reqwest",
- "runtime",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
 ]
 
 [[package]]

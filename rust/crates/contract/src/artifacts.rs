@@ -6,8 +6,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub const GENERATED_ROOT: &str = "tools/fixtures/contract";
-pub const KOTLIN_FIXTURE_PATH: &str =
-    "standalone/src/test/resources/contract/kotlin-envelope-fixtures.v1.json";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GeneratedArtifact {
@@ -337,35 +335,11 @@ pub fn settlement_bounds() -> Value {
     })
 }
 
-pub fn kotlin_envelope_fixtures() -> Value {
-    json!({
-        "schema_version": 1,
-        "fixtures": [
-            {
-                "name": "context_status_request",
-                "json": {"protocol_version":1,"request_id":"018f47f2-26a8-4f26-8a65-728feb0e8461","payload":{"tool":"context","action":"status","input":{"detail":"compact"}}}
-            },
-            {
-                "name": "success_response",
-                "json": {"protocol_version":1,"request_id":"018f47f2-26a8-4f26-8a65-728feb0e8461","outcome":"success","result":{}}
-            },
-            {
-                "name": "error_response",
-                "json": {"protocol_version":1,"request_id":"018f47f2-26a8-4f26-8a65-728feb0e8461","outcome":"error","error":{"code":"INVALID_ARGUMENT","operation":"context.status","retryable":false}}
-            }
-        ]
-    })
-}
-
 pub fn generated_artifacts() -> Vec<GeneratedArtifact> {
     [
         ("contract-schema.v1.json", pretty(&schema_bundle())),
         ("contract-metadata.v1.json", pretty(&contract_metadata())),
         ("settlement-bounds.v1.json", pretty(&settlement_bounds())),
-        (
-            "kotlin-envelope-fixtures.v1.json",
-            pretty(&kotlin_envelope_fixtures()),
-        ),
     ]
     .into_iter()
     .map(|(relative_path, bytes)| GeneratedArtifact {
