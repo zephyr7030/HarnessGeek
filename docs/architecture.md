@@ -8,8 +8,8 @@
 ```
 Magisk / KernelSU / APatch 模块 harnessgeek
 │
-├─ service.sh ──启动──▶ harnessgeek-supervisor（root）
-│                          └─守护──▶ harnessgeekd（root，全部状态的唯一持有者）
+├─ service.sh ──启动──▶ harnessgeek-supervisor（root，唯一常驻进程，只等待唤醒）
+│                          └─按需拉起──▶ harnessgeekd（root，全部状态的唯一持有者，空闲退出）
 │                                     ├─ Runtime：filesystem / command / visual / android /
 │                                     │           automation / task_control / network
 │                                     ├─ Agent 子系统（新增）：模型客户端、智能体循环、上下文、
@@ -23,6 +23,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 ```
 
 - 智能体循环、会话、设置、密钥全部在 daemon；App 被杀不影响任何运行。
+- 空闲时只保留 supervisor 一个最小进程，其他进程全部按需启动（§2.1）。
 - 不开任何网络端口：没有 MCP 端口，没有 ChatGPT 通道。
 - 与 DroidBridge 等工具不互斥：包名、模块 id、数据目录、可执行文件名、socket 名全部不同。
 
@@ -30,11 +31,28 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 
 | 进程 | 身份 | 职责 |
 |---|---|---|
-| `harnessgeek-supervisor` | root | 由 `service.sh` 开机启动；拉起并守护 daemon，把 daemon 的 stderr 有界落盘，异常退出可查原因（沿用） |
-| `harnessgeekd` | root | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展） |
-| framework 辅助进程 | root，经 `app_process` | 读控件树、剪贴板等需要框架 API 的操作（沿用） |
-| 工具进程 | root | 工具包命令；apktool、apksigner 由包装脚本经 `app_process` 在 ART 上运行 |
-| App `com.harnessgeek` | 普通应用 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何状态 |
+| 进程 | 身份 | 生命周期 | 职责 |
+|---|---|---|---|
+| `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；平时只等待唤醒，按需拉起 daemon；把 daemon 的 stderr 有界落盘，异常退出可查原因（沿用并扩展） |
+| `harnessgeekd` | root | 按需 | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展）；空闲后退出 |
+| framework 辅助进程 | root，经 `app_process` | 按需 | 读控件树、剪贴板等需要框架 API 的操作，每次操作启动、完成即退出（沿用） |
+| 工具进程 | root | 按需 | 工具包命令；apktool、apksigner 由包装脚本经 `app_process` 在 ART 上运行 |
+| App `com.harnessgeek` | 普通应用 | 按需 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何状态 |
+
+### 2.1 按需启动
+
+- supervisor 空闲时只等待两类唤醒，不做其他事：
+  - App 唤醒：App 打开时连接 supervisor 的 abstract socket `harnessgeek-wake`，supervisor 只接受持有前端包数据目录的 uid；
+  - 自动化到点：一个 `CLOCK_REALTIME_ALARM` 的 timerfd（可从休眠中唤醒），时间由 daemon 退出前交给它。
+- 被唤醒、开机或 daemon 崩溃后，supervisor 拉起 daemon；daemon 启动后照旧主动连接 App。
+- daemon 空闲退出的条件，同时满足并持续 60 秒：没有 App 连接；没有运行中或等待回答的对话轮次；
+  没有运行中的后台任务和自动化；没有启用事件触发（如 `network.default_changed`）的自动化——事件需要持续监听，
+  启用了这类自动化时 daemon 常驻。
+- 退出前 daemon 把下一个到点时间交给 supervisor，并用约定的退出码表示「空闲退出」，与崩溃区分；
+  空闲退出不计入崩溃退避。
+- 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算，
+  自动化只有一个权威来源。
+- `runtime.ready` 事件保持原语义：只在开机后那次启动触发，按需启动不触发。
 
 ## 3. Rust 工作区
 
@@ -105,6 +123,7 @@ tmp/                      工具运行的临时目录（apktool 的 HOME、java.
 ## 6. App 与 daemon 的链路
 
 沿用现有机制：App 监听 abstract socket，daemon 主动连接；App 只接受 root 对端，daemon 只回应持有前端包数据目录的 uid。
+daemon 未运行时，App 先连接 supervisor 的 `harnessgeek-wake` 唤醒它（§2.1）。
 帧在现有「请求 / 响应（带 id）」之外新增两类：
 
 | 方向 | 帧 | 内容 |
@@ -169,3 +188,4 @@ tmp/                      工具运行的临时目录（apktool 的 HOME、java.
 - App 不在前台时由 daemon 唤起、完成 WebView 搜索和发通知。
 - R8 开启后 App 的运行（反射、序列化的保留规则）。
 - DeepSeek 在旧轮次被摘要整条替换后是否仍接受请求。
+- 打开 App 到 daemon 连上的耗时；休眠中自动化到点能否准时唤醒 supervisor 并拉起 daemon。
