@@ -1,0 +1,542 @@
+//! Tool definitions as the model sees them, and their calls (architecture.md §4.4).
+//!
+//! Runtime tools are projected from the contract's generated definitions: the root becomes
+//! `{action, input}` (Anthropic rejects a top-level `oneOf`), the fields the agent fixes are
+//! hidden, and the descriptions are this module's own.
+
+use crate::provider::{ToolCall, ToolSpec};
+use crate::runner::{BoxFuture, ToolOutput, Tools};
+use contract::{ErrorCode, ToolOutcome};
+use domain::DomainError;
+use serde_json::{Map, Value, json};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Fields the agent fixes: root identity, task mode, and the internal screen lease.
+const HIDDEN_FIELDS: [&str; 3] = ["run_as", "as_task", "lease_id"];
+/// The root deadline, the agent's default for commands (architecture.md §4.4).
+const COMMAND_TIMEOUT_MS: u64 = 3_600_000;
+const TASK_POLL: Duration = Duration::from_millis(500);
+const TERMINAL_TASK_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
+
+/// The Runtime tools offered to the model, their actions and descriptions. `context`,
+/// `filesystem.archive` and `visual.lease` are not offered (agent.md §3.1).
+const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
+    (
+        "filesystem",
+        &["inspect", "read", "write", "manage", "download"],
+        "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: \
+         text or base64; page with offset until truncated is false. write: create, overwrite, \
+         append or replace exact text (prefer replacements for edits; they are shown to the user \
+         as a diff). manage: move, copy, delete, mkdir, chmod. download: fetch a URL to a file \
+         as a background task.",
+    ),
+    (
+        "command",
+        &["run"],
+        "Run a shell command as root (sh, with the toolkit on PATH). Waits for the result up to \
+         the foreground limit; a command still running after that continues as a background task \
+         and its task_id is returned: follow it with task_control, never start it again. No \
+         interactive input.",
+    ),
+    (
+        "visual",
+        &["observe", "view", "interact"],
+        "The screen. observe: UI nodes (text, description, id, bounds) and a screenshot when the \
+         model can see images. view: look at an image file or a region. interact: tap, long \
+         press, swipe, type text or press keys; prefer node_ref targets from the latest \
+         observation over coordinates, and observe again afterwards to confirm.",
+    ),
+    (
+        "android",
+        &["package", "launch", "intent", "clipboard", "notification"],
+        "Packages (list, details), launching apps and activities, sending intents, the clipboard \
+         and posted notifications.",
+    ),
+    (
+        "automation",
+        &["list", "get", "save", "set_enabled", "delete", "run"],
+        "Automations that run without a conversation: triggers (time, interval, calendar rules, \
+         events) and steps (tool calls, conditions, loops, delays). Read the current record and \
+         pass its revision when saving or deleting. run starts one now and returns a task_id.",
+    ),
+    (
+        "task_control",
+        &["list", "get", "cancel"],
+        "Background tasks (long commands, downloads, captures, automation runs): list them, get \
+         one's state, output and result, or cancel it. A cancel is confirmed only by a terminal \
+         state.",
+    ),
+    (
+        "network",
+        &["inspect", "capture", "packet", "diagnose"],
+        "Network interfaces and routes, connectivity diagnosis (DNS, TCP, HTTP), packet capture \
+         as a background task, and packet injection.",
+    ),
+];
+
+pub const ASK_USER_DESCRIPTION: &str = "Ask the user a question and wait for the answer. Give \
+     short options when the choice is closed; the user can always answer in their own words. Not \
+     available in automation runs.";
+
+/// Every tool definition the model may receive, Runtime tools first.
+pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
+    let generated = runtime::tool_definitions()
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "tool definitions are invalid"))?;
+    let generated = generated.as_array().cloned().unwrap_or_default();
+    let mut specs = Vec::new();
+    for (name, actions, description) in RUNTIME_TOOLS {
+        let tool = generated
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| {
+                DomainError::new(ErrorCode::InternalError, "a Runtime tool is missing")
+            })?;
+        specs.push(ToolSpec {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema: project(name, actions, &tool["inputSchema"])?,
+        });
+    }
+    specs.push(ToolSpec {
+        name: crate::runner::ASK_USER.to_owned(),
+        description: ASK_USER_DESCRIPTION.to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "question": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
+            },
+            "required": ["question"],
+            "additionalProperties": false,
+        }),
+    });
+    Ok(specs)
+}
+
+/// One generated `{oneOf: [{action: const, input: $ref}]}` schema as `{action, input}`.
+fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, DomainError> {
+    let invalid = || {
+        DomainError::new(
+            ErrorCode::InternalError,
+            "a generated tool schema is unexpected",
+        )
+    };
+    let mut inputs = Vec::new();
+    for action in actions {
+        let branch = schema["oneOf"]
+            .as_array()
+            .and_then(|branches| {
+                branches.iter().find(|branch| {
+                    branch.pointer("/properties/action/const") == Some(&json!(action))
+                })
+            })
+            .ok_or_else(invalid)?;
+        inputs.push(
+            branch
+                .pointer("/properties/input")
+                .cloned()
+                .ok_or_else(invalid)?,
+        );
+    }
+    let mut definitions = schema["$defs"].as_object().cloned().unwrap_or_default();
+    for definition in definitions.values_mut() {
+        hide_fields(definition);
+    }
+    if tool == "command"
+        && let Some(timeout) = definitions
+            .get_mut("CommandRunInput")
+            .and_then(|definition| definition.pointer_mut("/properties/timeout_ms"))
+    {
+        timeout["description"] = json!(
+            "Hard deadline in milliseconds, 3600000 (one hour) unless set; at the deadline the command and everything it started are stopped."
+        );
+        timeout["default"] = json!(COMMAND_TIMEOUT_MS);
+    }
+    let mut projected = json!({
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": actions},
+            "input": {"anyOf": inputs},
+        },
+        "required": ["action", "input"],
+        "additionalProperties": false,
+    });
+    let used = referenced_definitions(&projected, &definitions);
+    definitions.retain(|name, _| used.contains(name));
+    if !definitions.is_empty() {
+        projected["$defs"] = Value::Object(definitions);
+    }
+    Ok(projected)
+}
+
+fn hide_fields(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Object(properties)) = object.get_mut("properties") {
+                for field in HIDDEN_FIELDS {
+                    properties.remove(field);
+                }
+            }
+            if let Some(Value::Array(required)) = object.get_mut("required") {
+                required.retain(|field| !HIDDEN_FIELDS.iter().any(|hidden| field == hidden));
+            }
+            for child in object.values_mut() {
+                hide_fields(child);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(hide_fields),
+        _ => {}
+    }
+}
+
+/// The definitions reachable from `root` through `#/$defs/` references.
+fn referenced_definitions(root: &Value, definitions: &Map<String, Value>) -> BTreeSet<String> {
+    fn collect(value: &Value, found: &mut Vec<String>) {
+        match value {
+            Value::Object(object) => {
+                if let Some(name) = object
+                    .get("$ref")
+                    .and_then(Value::as_str)
+                    .and_then(|reference| reference.strip_prefix("#/$defs/"))
+                {
+                    found.push(name.to_owned());
+                }
+                object.values().for_each(|child| collect(child, found));
+            }
+            Value::Array(values) => values.iter().for_each(|child| collect(child, found)),
+            _ => {}
+        }
+    }
+    let mut used = BTreeSet::new();
+    let mut pending = Vec::new();
+    collect(root, &mut pending);
+    while let Some(name) = pending.pop() {
+        if used.insert(name.clone())
+            && let Some(definition) = definitions.get(&name)
+        {
+            collect(definition, &mut pending);
+        }
+    }
+    used
+}
+
+/// The daemon's Runtime, as the agent reaches it.
+pub trait RuntimePort: Send + Sync {
+    /// One public request envelope in, its response envelope out. Blocks.
+    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError>;
+    /// The bytes and MIME type of a Runtime image artifact. Blocks.
+    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError>;
+}
+
+/// Runtime tool calls for one session's turn.
+pub struct RuntimeTools {
+    pub port: Arc<dyn RuntimePort>,
+    /// The session's `blobs/`, where screenshots are copied.
+    pub blobs: PathBuf,
+    /// How long a command is waited for before it continues as a background task.
+    pub foreground_wait: Duration,
+}
+
+impl Tools for RuntimeTools {
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput> {
+        Box::pin(async move {
+            match self.dispatch(call).await {
+                Ok(output) => output,
+                Err(message) => ToolOutput {
+                    outcome: ToolOutcome::Error,
+                    output: json!(message),
+                    images: Vec::new(),
+                },
+            }
+        })
+    }
+}
+
+impl RuntimeTools {
+    async fn dispatch(&self, call: &ToolCall) -> Result<ToolOutput, String> {
+        let Some((_, actions, _)) = RUNTIME_TOOLS.iter().find(|(name, ..)| *name == call.name)
+        else {
+            return Err(format!("unknown tool {:?}", call.name));
+        };
+        let Value::Object(arguments) = &call.arguments else {
+            return Err("arguments must be a JSON object {\"action\", \"input\"}".into());
+        };
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !actions.contains(&action) {
+            return Err(format!(
+                "{} has no action {action:?}; use one of {actions:?}",
+                call.name
+            ));
+        }
+        let mut input = arguments.get("input").cloned().unwrap_or_else(|| json!({}));
+        if !input.is_object() {
+            return Err("input must be a JSON object".into());
+        }
+        match (call.name.as_str(), action) {
+            ("command", "run") => {
+                input["run_as"] = json!("root");
+                input["as_task"] = json!(true);
+                if input.get("timeout_ms").is_none_or(Value::is_null) {
+                    input["timeout_ms"] = json!(COMMAND_TIMEOUT_MS);
+                }
+                let started = self.request(&call.name, action, input).await?;
+                self.follow_task(started).await
+            }
+            ("automation", "save") => {
+                root_commands(&mut input);
+                self.answer(&call.name, action, input).await
+            }
+            ("visual", "observe" | "view") => {
+                let mut output = self.answer(&call.name, action, input).await?;
+                if output.outcome == ToolOutcome::Ok
+                    && let Some(image_ref) = output.output["image_ref"].as_str()
+                {
+                    output.images.push(self.copy_image(image_ref).await?);
+                }
+                Ok(output)
+            }
+            _ => self.answer(&call.name, action, input).await,
+        }
+    }
+
+    /// A call whose Runtime answer is the tool output.
+    async fn answer(&self, tool: &str, action: &str, input: Value) -> Result<ToolOutput, String> {
+        let result = self.request(tool, action, input).await;
+        Ok(match result {
+            Ok(result) => ToolOutput {
+                outcome: ToolOutcome::Ok,
+                output: result,
+                images: Vec::new(),
+            },
+            Err(error) => ToolOutput {
+                outcome: ToolOutcome::Error,
+                output: json!(error),
+                images: Vec::new(),
+            },
+        })
+    }
+
+    /// One Runtime request: its result, or the error it reported as text.
+    async fn request(&self, tool: &str, action: &str, input: Value) -> Result<Value, String> {
+        let envelope = json!({
+            "protocol_version": contract::PROTOCOL_VERSION,
+            "request_id": uuid::Uuid::new_v4().hyphenated().to_string(),
+            "payload": {"tool": tool, "action": action, "input": input},
+        });
+        let port = Arc::clone(&self.port);
+        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
+        let response = tokio::task::spawn_blocking(move || port.submit(bytes))
+            .await
+            .map_err(|_| "the Runtime call was abandoned".to_owned())?
+            .map_err(|error| format!("{:?}: {}", error.code, error.reason))?;
+        let response: Value = serde_json::from_slice(&response)
+            .map_err(|_| "the Runtime answer is not JSON".to_owned())?;
+        match response["outcome"].as_str() {
+            Some("success") => Ok(response["result"].clone()),
+            _ => Err(response
+                .get("error")
+                .map_or_else(|| response.to_string(), Value::to_string)),
+        }
+    }
+
+    /// Waits up to the foreground limit for a started task. A turn that is stopped meanwhile
+    /// drops this future, and the guard cancels the task.
+    async fn follow_task(&self, started: Value) -> Result<ToolOutput, String> {
+        let Some(task_id) = started["task_id"].as_str().map(str::to_owned) else {
+            return Ok(ToolOutput {
+                outcome: ToolOutcome::Ok,
+                output: started,
+                images: Vec::new(),
+            });
+        };
+        let mut guard = CancelOnDrop {
+            port: Arc::clone(&self.port),
+            task_id: Some(task_id.clone()),
+        };
+        let deadline = Instant::now() + self.foreground_wait;
+        loop {
+            let task = self
+                .request("task_control", "get", json!({"task_id": task_id}))
+                .await?;
+            let state = task["state"].as_str().unwrap_or_default();
+            if TERMINAL_TASK_STATES.contains(&state) {
+                guard.task_id = None;
+                let succeeded =
+                    state == "completed" && task.pointer("/result/exit_code") == Some(&json!(0));
+                return Ok(ToolOutput {
+                    outcome: if succeeded {
+                        ToolOutcome::Ok
+                    } else {
+                        ToolOutcome::Error
+                    },
+                    output: task,
+                    images: Vec::new(),
+                });
+            }
+            if Instant::now() >= deadline {
+                guard.task_id = None;
+                return Ok(ToolOutput {
+                    outcome: ToolOutcome::Ok,
+                    output: json!({
+                        "task_id": task_id,
+                        "state": state,
+                        "note": "Still running in the background. Check it with task_control get; do not run it again.",
+                    }),
+                    images: Vec::new(),
+                });
+            }
+            tokio::time::sleep(TASK_POLL).await;
+        }
+    }
+
+    async fn copy_image(&self, image_ref: &str) -> Result<String, String> {
+        let port = Arc::clone(&self.port);
+        let blobs = self.blobs.clone();
+        let image_ref = image_ref.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let (bytes, mime) = port
+                .read_image(&image_ref)
+                .map_err(|error| format!("cannot read the screenshot: {}", error.reason))?;
+            let extension = match mime.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                _ => return Err(format!("unsupported screenshot type {mime}")),
+            };
+            let name = format!("{}.{extension}", uuid::Uuid::new_v4().simple());
+            std::fs::write(blobs.join(&name), bytes)
+                .map_err(|error| format!("cannot keep the screenshot: {error}"))?;
+            Ok(name)
+        })
+        .await
+        .map_err(|_| "the screenshot copy was abandoned".to_owned())?
+    }
+}
+
+struct CancelOnDrop {
+    port: Arc<dyn RuntimePort>,
+    task_id: Option<String>,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let Some(task_id) = self.task_id.take() else {
+            return;
+        };
+        let envelope = json!({
+            "protocol_version": contract::PROTOCOL_VERSION,
+            "request_id": uuid::Uuid::new_v4().hyphenated().to_string(),
+            "payload": {"tool": "task_control", "action": "cancel", "input": {"task_id": task_id}},
+        });
+        let port = Arc::clone(&self.port);
+        if let Ok(bytes) = serde_json::to_vec(&envelope) {
+            // The stop that dropped this call has already been recorded; the cancel's outcome
+            // shows in the task list.
+            std::thread::spawn(move || {
+                let _ = port.submit(bytes);
+            });
+        }
+    }
+}
+
+/// Command steps inside an automation run as root, as the agent's own commands do.
+fn root_commands(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if object.get("tool").and_then(Value::as_str) == Some("command")
+                && let Some(Value::Object(input)) = object.get_mut("input")
+            {
+                input.insert("run_as".into(), json!("root"));
+            }
+            object.values_mut().for_each(root_commands);
+        }
+        Value::Array(values) => values.iter_mut().for_each(root_commands),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projected_schemas_have_no_top_level_union_hidden_fields_or_dropped_actions() {
+        let specs = tool_specs().unwrap();
+        let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "filesystem",
+                "command",
+                "visual",
+                "android",
+                "automation",
+                "task_control",
+                "network",
+                "ask_user"
+            ]
+        );
+        for spec in &specs {
+            let schema = &spec.input_schema;
+            assert_eq!(schema["type"], "object");
+            assert!(schema.get("oneOf").is_none() && schema.get("anyOf").is_none());
+            let text = schema.to_string();
+            for hidden in HIDDEN_FIELDS {
+                assert!(
+                    !text.contains(&format!("\"{hidden}\"")),
+                    "{} shows {hidden}",
+                    spec.name
+                );
+            }
+            assert!(
+                !text.contains("archive") && !text.contains("VisualLeaseInput"),
+                "{}",
+                spec.name
+            );
+            // Every reference resolves inside the projected schema.
+            let mut used = Vec::new();
+            let definitions = schema["$defs"].as_object().cloned().unwrap_or_default();
+            for name in referenced_definitions(schema, &Map::new()) {
+                used.push(name.clone());
+                assert!(
+                    definitions.contains_key(&name),
+                    "{} misses {name}",
+                    spec.name
+                );
+            }
+            assert!(
+                definitions
+                    .keys()
+                    .all(|name| referenced_definitions(schema, &definitions).contains(name))
+            );
+            assert!(!spec.description.is_empty());
+        }
+        let command = &specs[1].input_schema;
+        assert_eq!(command["properties"]["action"]["enum"], json!(["run"]));
+        assert_eq!(
+            command["$defs"]["CommandRunInput"]["properties"]["timeout_ms"]["default"],
+            COMMAND_TIMEOUT_MS
+        );
+        assert!(command["$defs"].get("RunAs").is_none());
+    }
+
+    #[test]
+    fn automation_command_steps_run_as_root() {
+        let mut input = json!({"automation": {"action": {"type": "sequence", "children": [
+            {"type": "call", "tool": "command", "action": "run", "input": {"command": "id"}},
+            {"type": "call", "tool": "visual", "action": "observe", "input": {}},
+        ]}}});
+        root_commands(&mut input);
+        let children = &input["automation"]["action"]["children"];
+        assert_eq!(children[0]["input"]["run_as"], "root");
+        assert!(children[1]["input"].get("run_as").is_none());
+    }
+}

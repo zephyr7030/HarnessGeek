@@ -115,3 +115,31 @@ async fn live_text_and_tool_round_trip() {
     assert_eq!(answer.stop, Some(StopReason::EndTurn));
     assert!(answer.text.contains("73"));
 }
+
+#[tokio::test]
+#[ignore = "calls a real model API"]
+async fn live_projected_tools_are_accepted() {
+    let live = live();
+    let tools = agent::tools::tool_specs().unwrap();
+    let messages = vec![Message::User(vec![Part::Text(
+        "List the files in /sdcard/Download with a shell command.".into(),
+    )])];
+    let reply = ask(
+        &live,
+        &messages,
+        &tools,
+        live.spec.thinking != ThinkingStyle::None,
+    )
+    .await;
+    assert_eq!(reply.stop, Some(StopReason::ToolUse));
+    let call = &reply.tool_calls[0];
+    assert_eq!(call.name, "command");
+    assert_eq!(call.arguments["action"], "run");
+    assert!(
+        call.arguments["input"]["command"]
+            .as_str()
+            .unwrap()
+            .contains("/sdcard/Download")
+    );
+    assert!(call.arguments["input"].get("run_as").is_none());
+}

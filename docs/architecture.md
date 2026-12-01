@@ -339,6 +339,9 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
   `https://opencode.ai/inference/go/openai/v1`）：流式文本、思考、工具调用、回传思考内容后的工具结果轮次都正常，
   提示词缓存命中；`thinking.type` 与 `reasoning_effort` 两种思考方式都被接受，DeepSeek 用前者（只有它回传思考内容）。
   缺 `x-opencode-session` 时返回 400。测试见 `rust/crates/agent/tests/live_api.rs`（默认跳过，设环境变量后运行）。
+- 同日：投影后的全部工具定义（§4.4）被 DeepSeek 接受，模型按 `{action, input}` 调用 `command` 且不带 `run_as`；
+  整套工具定义约 14k 输入 token，由前缀缓存承担。Anthropic 一侧未能实测：OpenCode Go 账户关闭了 Claude 模型访问（403），
+  待有 Anthropic 密钥时补测。
 
 ### 11.2 开工时验证（只决定实现细节）
 
@@ -348,7 +351,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
    不允许时由所有者在备选方案中决定。
 2. 闹钟 timerfd 加唤醒锁：休眠中自动化能否准点唤醒并执行完毕。
 3. `am start-foreground-service` 启动被强行停止的 App：能否发通知、完成 WebView 搜索。
-4. 投影后的工具定义两家 API 都接受；DeepSeek 在旧轮次被摘要整条替换后是否接受请求。
+4. 投影后的工具定义 Anthropic 是否接受（DeepSeek 已验证，见 §11.1）；DeepSeek 在旧轮次被摘要整条替换后是否接受请求。
 5. apktool 使用系统 `framework-res.apk` 反编译；`apktool b` 回编配合自编译的 aapt2、zipalign。
 6. R8 开启后 App 的运行（反射、序列化的保留规则）。
 7. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。
