@@ -266,10 +266,12 @@ impl RuntimeTools {
         let Value::Object(arguments) = &call.arguments else {
             return Err("arguments must be a JSON object {\"action\", \"input\"}".into());
         };
-        let action = arguments
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        // A tool with one action needs no name for it; models drop the single-value field.
+        let action = match arguments.get("action").and_then(Value::as_str) {
+            Some(action) => action,
+            None if actions.len() == 1 => actions[0],
+            None => "",
+        };
         if !actions.contains(&action) {
             return Err(format!(
                 "{} has no action {action:?}; use one of {actions:?}",

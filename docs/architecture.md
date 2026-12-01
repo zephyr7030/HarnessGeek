@@ -342,6 +342,9 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 - 同日：投影后的全部工具定义（§4.4）被 DeepSeek 接受，模型按 `{action, input}` 调用 `command` 且不带 `run_as`；
   整套工具定义约 14k 输入 token，由前缀缓存承担。Anthropic 一侧未能实测：OpenCode Go 账户关闭了 Claude 模型访问（403），
   待有 Anthropic 密钥时补测。
+- 同日（测试机 PJE110，调试版模块）：App 链路上用开发探针（`rust/crates/daemon/examples/link_probe.rs`，以调试版 App 的
+  uid 经 `run-as` 运行）驱动 daemon：配置服务商、新建会话、两轮对话都在真机完成——智能体以 root 执行 shell 命令得到
+  正确结果；`visual.observe` 的截图复制进会话 `blobs/`，模型看图描述了屏幕内容；轮次结束后立即发送的下一条消息被接受。
 
 ### 11.2 开工时验证（只决定实现细节）
 

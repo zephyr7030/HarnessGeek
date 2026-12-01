@@ -567,3 +567,44 @@ fn recovery_cancels_open_calls_and_ends_the_turn_interrupted() {
         }
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_given_while_the_batch_runs_continues_the_turn() {
+    let fixture = Arc::new(Fixture::new("check then ask"));
+    let model = Scripted::new(vec![
+        reply("", &[("q", "ask_user"), ("c", "command")]),
+        reply("thanks", &[]),
+    ]);
+    let tools = tools(Duration::from_secs(10));
+    let answerer = {
+        let fixture = Arc::clone(&fixture);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture.control.answer("go ahead".into());
+        })
+    };
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+        .await
+        .unwrap();
+    answerer.await.unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        fixture.kinds(),
+        [
+            "user",
+            "assistant",
+            "tool_call",
+            "tool_call",
+            "tool_result",
+            "user",
+            "assistant",
+            "turn_end"
+        ]
+    );
+    let requests = model.requests.lock().unwrap();
+    let Message::ToolResults(results) = &requests[1][2] else {
+        panic!("{:?}", requests[1])
+    };
+    assert_eq!(results[0].call_id, "q");
+    assert_eq!(results[0].content, [Part::Text("go ahead".into())]);
+}

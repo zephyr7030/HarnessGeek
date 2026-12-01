@@ -179,26 +179,18 @@ impl AgentHost {
             "session.snapshot" => {
                 id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
             }
-            "chat.send" => id().and_then(|id| {
+            // While a run is active a message is an interjection; if that turn has just ended,
+            // it opens the next turn (see spawn_run).
+            "chat.send" | "chat.interject" => id().and_then(|id| {
                 let message =
                     text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
-                self.start(&id, user_record(message, UserSource::User))
-            }),
-            "chat.interject" => id().and_then(|id| {
-                let message =
-                    text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
-                let live = self.open(&id)?;
-                let control = lock(&live.run).clone().ok_or_else(not_running)?;
-                control.interject(message);
-                Ok(json!({"accepted": true}))
+                self.send(&id, message)
             }),
             "chat.stop" => id().and_then(|id| self.stop(&id)),
             "chat.answer" => id().and_then(|id| {
                 let message =
                     text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
-                let live = self.open(&id)?;
-                let answer = runner::answer_record(lock(&live.transcript).records(), message)?;
-                self.start(&id, answer)
+                self.answer(&id, message)
             }),
             "chat.retry" => id().and_then(|id| self.resume(&id)),
             "settings.get" => self.config.settings().map(|settings| json!(settings)),
@@ -336,6 +328,25 @@ impl AgentHost {
         Err(not_running())
     }
 
+    fn send(self: &Arc<Self>, id: &UuidV4, text: String) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        if let Some(control) = lock(&live.run).as_ref() {
+            control.interject(text);
+            return Ok(json!({"accepted": true}));
+        }
+        self.start(id, user_record(text, UserSource::User))
+    }
+
+    fn answer(self: &Arc<Self>, id: &UuidV4, text: String) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        if let Some(control) = lock(&live.run).as_ref() {
+            control.answer(text);
+            return Ok(json!({"accepted": true}));
+        }
+        let answer = runner::answer_record(lock(&live.transcript).records(), text)?;
+        self.start(id, answer)
+    }
+
     /// Appends the record that starts or resumes a turn, then runs it.
     pub fn start(
         self: &Arc<Self>,
@@ -397,10 +408,56 @@ impl AgentHost {
             let permit = Arc::clone(&host.slots).acquire_owned().await;
             *lock(&live.running) = true;
             host.sessions_changed();
-            let outcome = host.run(&id, &live, &control).await;
+            let mut control = control;
+            let outcome = loop {
+                let outcome = host.run(&id, &live, &control).await;
+                // Messages that arrived after the turn's last look become the next turn,
+                // decided under the run lock so that none is lost or refused.
+                let mut run = lock(&live.run);
+                let (messages, answer) = control.take_pending();
+                let mut transcript = lock(&live.transcript);
+                let mut next = Vec::new();
+                if let (Ok(TurnOutcome::Waiting { call_id }), Some(text)) = (&outcome, answer) {
+                    next.push(contract::RecordBody::User {
+                        text,
+                        attachments: Vec::new(),
+                        source: UserSource::Answer,
+                        answers_call: Some(call_id.clone()),
+                    });
+                }
+                if outcome.is_ok()
+                    && next.is_empty()
+                    && runner::session_state(transcript.records()) == SessionState::Idle
+                {
+                    next.extend(
+                        messages
+                            .into_iter()
+                            .map(|text| user_record(text, UserSource::User)),
+                    );
+                }
+                if next.is_empty() {
+                    *run = None;
+                    break outcome;
+                }
+                let mut failure = None;
+                for body in next {
+                    match transcript.append(runner::now_ms(), None, body) {
+                        Ok(record) => host.emit_record(&id, record),
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+                if let Some(error) = failure {
+                    *run = None;
+                    break Err(error);
+                }
+                control = Arc::new(Control::default());
+                *run = Some(Arc::clone(&control));
+            };
             drop(permit);
             *lock(&live.running) = false;
-            *lock(&live.run) = None;
             if let Err(error) = outcome {
                 // A failure outside the turn (configuration, storage) ends it with its reason.
                 let mut transcript = lock(&live.transcript);

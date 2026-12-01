@@ -87,12 +87,14 @@ impl Model for HttpModel {
     }
 }
 
-/// Stop and interjections, from outside the running turn.
+/// Stop, interjections and an early answer, from outside the running turn. What is still
+/// pending when the turn ends is the caller's to take ([Control::take_pending]).
 #[derive(Default)]
 pub struct Control {
     stop: AtomicBool,
     notify: Notify,
     interjections: Mutex<Vec<String>>,
+    answer: Mutex<Option<String>>,
 }
 
 impl Control {
@@ -104,6 +106,19 @@ impl Control {
     /// Joins the turn before its next model request.
     pub fn interject(&self, text: String) {
         lock(&self.interjections).push(text);
+    }
+
+    /// Answers this turn's `ask_user` call, possibly before the turn reaches it.
+    pub fn answer(&self, text: String) {
+        *lock(&self.answer) = Some(text);
+    }
+
+    /// Interjections and the answer the turn did not take before it ended.
+    pub fn take_pending(&self) -> (Vec<String>, Option<String>) {
+        (
+            std::mem::take(&mut *lock(&self.interjections)),
+            lock(&self.answer).take(),
+        )
     }
 
     fn stopped(&self) -> bool {
@@ -262,6 +277,18 @@ pub async fn run_turn(
                 session.append(None, cancelled_result(&call_id))?;
                 session.end(TurnEndStatus::Stopped, None)?;
                 return Ok(TurnOutcome::Stopped);
+            }
+            if let Some(text) = lock(&session.control.answer).take() {
+                session.append(
+                    None,
+                    RecordBody::User {
+                        text,
+                        attachments: Vec::new(),
+                        source: UserSource::Answer,
+                        answers_call: Some(call_id),
+                    },
+                )?;
+                continue;
             }
             return Ok(TurnOutcome::Waiting { call_id });
         }
