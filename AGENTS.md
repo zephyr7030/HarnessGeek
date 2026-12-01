@@ -14,15 +14,19 @@ DroidBridge fixes are not synced automatically.
 - No permission or sensitive-operation confirmation layer. The frontend socket's root/package peer
   checks and root-only secret storage stay.
 - Not mutually exclusive with DroidBridge or similar tools; every runtime-visible name differs
-  (package `com.harnessgeek`, module id `harnessgeek`, data dir `/data/adb/harnessgeek/`).
-- Bundle common open-source tools for the agent: busybox, 7-Zip, ripgrep, fd, jq, curl, aria2,
-  sqlite3, and for APK modification apktool, smali/baksmali, apksigner (as dex run by ART), aapt2
-  and zipalign; GPL binaries need notices and source offers.
+  (package `com.harnessgeek`, module id `harnessgeek`, data root `/data/adb/harnessgeek/harnessgeek/`).
+- Bundle open-source tools for the agent: busybox, 7-Zip, ripgrep, jq, curl, sqlite3, and for APK
+  modification apktool, smali/baksmali, apksigner (as dex run by ART), aapt2 and zipalign; GPL
+  binaries need notices and source offers.
 - Several conversations may run at once; screen operations are queued so only one conversation
   operates the screen at a time.
-- Requirements and the agent plan live in `docs/requirements.md` and `docs/agent.md`; they are drafts
-  until the owner fixes the architecture.
 - Background app operation is planned as a root trusted VirtualDisplay in the backend.
+
+## Final design (owner, 2026-12-01)
+
+`docs/requirements.md`, `docs/agent.md`, `docs/architecture.md` and `docs/ui.md` are final. Build to
+them. Do not change the architecture, the agent's tools and rules, or the UI layout unless the owner
+explicitly asks; the verification items they list decide implementation details only.
 
 ## Rules
 

@@ -1,6 +1,6 @@
 # HarnessGeek 智能体方案
 
-状态：方案讨论稿，从智能体自己的视角回答三个问题：它看到什么、它做什么、它遵守什么规范。
+状态：**定稿，2026-12-01 由项目所有者确认**；之后不再调整，确需改动时须由所有者明确提出。从智能体自己的视角回答三个问题：它看到什么、它做什么、它遵守什么规范。
 产品需求见 [requirements.md](requirements.md)。工具清单以继承自 DroidBridge 的契约
 （`tools/fixtures/contract/contract-metadata.v1.json`）为准；标「新增」的是 HarnessGeek 要加的。
 
@@ -83,7 +83,7 @@
 
 ### 3.3 命令行工具包
 
-执行命令时 PATH 里有：busybox、7zz、rg、fd、jq、curl、aria2c、sqlite3、apktool、smali、baksmali、
+执行命令时 PATH 里有：busybox、7zz、rg、jq、curl、sqlite3、apktool、smali、baksmali、
 apksigner、aapt2、zipalign。Java 类工具由包装脚本通过 `app_process` 运行，智能体当作普通命令调用。
 
 ### 3.4 内置 skill
@@ -128,7 +128,7 @@ apksigner、aapt2、zipalign。Java 类工具由包装脚本通过 `app_process`
 ### 4.3 命令
 
 - 不运行需要交互输入的命令。
-- 优先用工具包里的命令（rg、fd、jq），不要用低效的替代写法。
+- 优先用工具包里的命令（rg 搜索内容和查找文件、jq 处理 JSON），不要用低效的替代写法。
 - 输出很长时只取需要的部分，比如 `rg` 加限制、`head`。
 - 命令转为后台任务后，用 `task_control` 查看进度，不要重复启动同一个命令。
 
@@ -155,7 +155,7 @@ apksigner、aapt2、zipalign。Java 类工具由包装脚本通过 `app_process`
 
 ### 5.1 智能体定义
 
-文件放在 `/data/adb/harnessgeek/agents/<名字>.md`，开头是配置，正文是提示词：
+文件放在数据根的 `agents/<名字>.md`（数据根见 architecture.md §5.2；同名覆盖模块内置），开头是配置，正文是提示词：
 
 ```markdown
 ---
@@ -176,7 +176,7 @@ workspace: /sdcard/Scripts      # 默认工作目录，可省略
 ### 5.2 skill
 
 - 格式沿用 Agent Skills 规范：`<名字>/SKILL.md`，开头有 `name` 和 `description`，可以带脚本和参考文件。
-- 查找位置（同名时靠前的优先）：工作目录的 `.agents/skills`、用户目录 `/data/adb/harnessgeek/skills`、
+- 查找位置（同名时靠前的优先）：工作目录的 `.agents/skills`、数据根的 `skills/`、
   模块内置目录。
 - skill 里的脚本由智能体通过 `command` 执行。
 

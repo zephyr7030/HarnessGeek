@@ -1,6 +1,6 @@
 # HarnessGeek 需求
 
-状态：需求收集中。流程是先把需求提全，再删减调整，定好最终架构后开工。本文只记录需求，不代表实现顺序。
+状态：**需求定稿，2026-12-01 由项目所有者确认**。架构见 [architecture.md](architecture.md)，界面布局见 [ui.md](ui.md)；之后不再调整，确需改动时须由所有者明确提出。
 智能体视角的方案见 [agent.md](agent.md)。
 
 ## 1. 定位
@@ -31,7 +31,7 @@
 ### 3.1 改文本和 Shell 脚本
 
 - 解释器：系统自带 sh，加上打包的 busybox。
-- 文件读、写、精确编辑，搜索内容（ripgrep），查找文件（fd），root 身份执行命令。
+- 文件读、写、精确编辑，搜索内容和查找文件（ripgrep），root 身份执行命令。
 - 对话可以绑定一个工作目录，智能体默认在其中工作。
 - diff 与撤销：一轮里 `filesystem` 工具第一次修改某个文件前，后台先备份原文件；界面显示这些文件的 diff，
   可一键撤销本轮改动。
@@ -49,7 +49,7 @@
 ### 3.3 修改现有 APK
 
 - 流程：反编译、改 smali 或资源、回编、对齐、签名、安装。
-- 工具：apktool、smali/baksmali、apksigner 编译为 dex，由 ART（root 下 `app_process`）运行；aapt2、zipalign 使用 arm64 原生版本。
+- 工具：apktool、smali/baksmali、apksigner 编译为 dex，由 ART（root 下 `app_process`）运行；aapt2、zipalign 使用 arm64 原生版本。apktool 反编译使用系统 `/system/framework/framework-res.apk` 作为框架资源，不内置。
 - 签名：安装时生成 HarnessGeek 自己的签名密钥，也可以换成用户自己的密钥库。
 - 安装：root 执行 `pm install`。
 - 待验证：上述工具在不装 JDK 的情况下能否在真机上跑通；aapt2 和 zipalign 的 arm64 版本来源与许可证。
@@ -79,10 +79,8 @@
 | busybox | 补齐 toybox 缺的命令 | meefik 安卓版 | GPL-2.0 |
 | 7-Zip | 压缩解压 | 官方 linux-arm64 | LGPL-2.1 + unRAR 限制 |
 | ripgrep | 搜索内容 | aarch64 musl 静态版 | Unlicense/MIT |
-| fd | 查找文件 | aarch64 musl 静态版 | MIT/Apache-2.0 |
 | jq | 处理 JSON | 官方 linux-arm64 | MIT |
-| curl | 网络请求 | NDK 从源码编译（使用系统域名解析） | curl 许可 |
-| aria2 | 多线程下载 | 官方 aarch64-linux-android | GPL-2.0 |
+| curl | 网络请求（含下载） | NDK 从源码编译（使用系统域名解析） | curl 许可 |
 | sqlite3 | 读写数据库 | NDK 从源码编译 | 公有领域 |
 | apktool、smali、baksmali、apksigner | 改 APK | 编译为 dex | Apache-2.0 / BSD |
 | aapt2、zipalign | 改 APK | arm64 原生版，待定 | 待核实 |
@@ -162,25 +160,21 @@
 | busybox | 约 1.6MB | 约 0.8MB | 估计 |
 | 7-Zip | 约 2.9MB | 约 1.4MB | 官方 tar.xz 1.3MB |
 | ripgrep | 约 5.5MB | 约 2.0MB | 官方 tar.gz 2.0MB |
-| fd | 约 4MB | 约 1.6MB | 官方 tar.gz 1.6MB |
 | jq | 1.8MB | 约 0.8MB | 官方二进制 1.8MB |
 | curl（NDK 编译，自带 TLS） | 约 2–5MB | 约 1–2MB | 估计；静态 musl 版为 10MB |
-| aria2 | 约 6MB | 约 2.5MB | 官方安卓版 zip 2.5MB |
 | sqlite3 | 约 1.5MB | 约 0.7MB | 估计 |
-| apktool（ART 版 jar） | 5.3MB | 5.3MB | 实测；其中内置的 `android-framework.jar` 占 4.5MB |
+| apktool（ART 版 jar，去掉内置框架资源） | 约 0.8MB | 约 0.8MB | 实测 5.3MB 减去内置 `android-framework.jar` 4.5MB |
 | apksigner（dex） | 0.8MB | 约 0.4MB | 实测 |
 | aapt2、zipalign | 约 5MB | 约 2MB | 估计，来源未定 |
-| 合计 | 约 37–40MB | 约 18–19MB | |
+| 合计 | 约 22–25MB | 约 10–11MB | |
 
-可选瘦身：apktool 改用手机自带的 `/system/framework/framework-res.apk` 作为框架资源，去掉内置的 4.5MB
-（待验证）；fd 可由 `rg --files` 和 busybox `find` 代替，aria2 可由 curl 和 `filesystem.download` 代替。
+定稿已去掉 fd、aria2，apktool 不内置框架资源（使用系统 `framework-res.apk`）。
 
-### 6.4 合计（做完 6.2 两项优化）
+### 6.4 合计（做完 6.2 两项优化，定稿工具包）
 
 | | 模块包 | 安装后占用 |
 |---|---|---|
 | 后台 + App | 约 9MB | 约 16MB |
-| 加完整工具包 | 约 27–28MB | 约 53–56MB |
-| 加工具包并做完 6.3 的瘦身 | 约 20MB | 约 42MB |
+| 加工具包 | 约 19–20MB | 约 38–41MB |
 
 安装后占用不含 App 首次运行后 ART 编译产生的文件和会话数据。
