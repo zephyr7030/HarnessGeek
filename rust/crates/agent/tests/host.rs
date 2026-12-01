@@ -1,0 +1,303 @@
+use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
+use agent::tools::RuntimePort;
+use contract::UuidV4;
+use domain::DomainError;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+struct FakeRuntime {
+    calls: Mutex<Vec<Value>>,
+}
+
+impl RuntimePort for FakeRuntime {
+    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+        let envelope: Value = serde_json::from_slice(&envelope).unwrap();
+        let payload = envelope["payload"].clone();
+        self.calls.lock().unwrap().push(payload.clone());
+        let result = match (payload["tool"].as_str(), payload["action"].as_str()) {
+            (Some("command"), Some("run")) => json!({"task_id": "t1", "state": "queued"}),
+            (Some("task_control"), Some("get")) => {
+                json!({"task_id": "t1", "state": "completed", "result": {"exit_code": 0, "stdout": "uid=0(root)"}})
+            }
+            _ => json!({}),
+        };
+        Ok(serde_json::to_vec(&json!({"outcome": "success", "protocol_version": 1, "request_id": envelope["request_id"], "result": result})).unwrap())
+    }
+
+    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+        unreachable!()
+    }
+}
+
+struct Device;
+
+impl DevicePort for Device {
+    fn fixed(&self) -> DeviceFacts {
+        DeviceFacts {
+            device: "Test phone".into(),
+            android: "17 (SDK 37)".into(),
+            root_manager: "KernelSU".into(),
+            timezone: "UTC".into(),
+        }
+    }
+    fn turn(&self) -> TurnDeviceFacts {
+        TurnDeviceFacts {
+            time: "now".into(),
+            ..TurnDeviceFacts::default()
+        }
+    }
+}
+
+/// Session, sequence number, event name and payload of one emitted event.
+type Emitted = (Option<String>, u64, String, Value);
+
+#[derive(Default)]
+struct Sink {
+    events: Mutex<Vec<Emitted>>,
+}
+
+impl EventPort for Sink {
+    fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
+        self.events.lock().unwrap().push((
+            session.map(|id| id.as_str().to_owned()),
+            seq,
+            event.to_owned(),
+            payload,
+        ));
+    }
+}
+
+/// An OpenAI-compatible server answering each request with the next scripted SSE body and
+/// keeping the request bodies.
+fn serve(replies: Vec<Vec<&'static str>>) -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&bodies);
+    std::thread::spawn(move || {
+        for (reply, stream) in replies.into_iter().zip(listener.incoming()) {
+            let mut stream = stream.unwrap();
+            let mut received = Vec::new();
+            let mut buffer = [0_u8; 65536];
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                received.extend_from_slice(&buffer[..read]);
+                let text = String::from_utf8_lossy(&received).into_owned();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length: usize = text[..end]
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|value| value.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if received.len() >= end + 4 + length {
+                        seen.lock().unwrap().push(text[end + 4..].to_owned());
+                        break;
+                    }
+                }
+            }
+            let body: String = reply
+                .iter()
+                .map(|event| format!("data: {event}\n\n"))
+                .collect();
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    (base, bodies)
+}
+
+fn scratch() -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "harnessgeek-host-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(path.join("module/agents")).unwrap();
+    std::fs::write(
+        path.join("module/agents/geek.md"),
+        "---\nname: geek\nthinking: true\n---\nBe brief.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(path.join("data")).unwrap();
+    path
+}
+
+fn wait_idle(host: &Arc<AgentHost>) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.busy() {
+        assert!(Instant::now() < deadline, "the run did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_message_runs_a_tool_turn_end_to_end() {
+    let (base_url, bodies) = serve(vec![
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"reasoning_content":"check id"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"id\"}}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ],
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"You are root."},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+    ]);
+    let dir = scratch();
+    let runtime = Arc::new(FakeRuntime {
+        calls: Mutex::default(),
+    });
+    let sink = Arc::new(Sink::default());
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        runtime.clone(),
+        Arc::new(Device),
+        sink.clone(),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload)
+            .expect("known operation")
+            .unwrap()
+    };
+
+    assert!(host.handle("chat.unknown", &json!({})).is_none());
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "secret",
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 1000000, "max_output": 8000}],
+        }]}),
+    );
+    let providers = call("providers.get", json!({}));
+    assert_eq!(providers["providers"][0]["api_key_set"], true);
+    assert!(!providers.to_string().contains("secret"));
+    // Saving again without a key keeps the stored one.
+    let mut resend = providers["providers"].clone();
+    resend[0].as_object_mut().unwrap().remove("api_key_set");
+    call("providers.set", json!({"providers": resend}));
+
+    let id = call("sessions.create", json!({}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        call("chat.send", json!({"id": id, "text": "who am I?"}))["accepted"],
+        true
+    );
+    wait_idle(&host);
+
+    let snapshot = call("session.snapshot", json!({"id": id}));
+    let kinds: Vec<&str> = snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["body"]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "user",
+            "assistant",
+            "tool_call",
+            "tool_result",
+            "assistant",
+            "turn_end"
+        ]
+    );
+    assert_eq!(snapshot["state"], "idle");
+    assert_eq!(snapshot["records"][4]["body"]["text"], "You are root.");
+    assert_eq!(snapshot["records"][1]["model"], "ds/flash");
+
+    let calls = runtime.calls.lock().unwrap();
+    assert_eq!(calls[0]["input"]["run_as"], "root");
+    assert_eq!(calls[0]["input"]["as_task"], true);
+    assert_eq!(calls[1]["tool"], "task_control");
+
+    let bodies = bodies.lock().unwrap();
+    let first: Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("You are HarnessGeek")
+    );
+    assert!(
+        first["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Be brief.")
+    );
+    assert!(
+        first["messages"][1]["content"]
+            .to_string()
+            .contains("<environment>")
+    );
+    assert_eq!(first["thinking"]["type"], "enabled");
+    let second: Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(second["messages"][2]["reasoning_content"], "check id");
+
+    let events = sink.events.lock().unwrap();
+    assert!(events.iter().any(
+        |(session, _, event, payload)| session.as_deref() == Some(&id)
+            && event == "delta"
+            && payload["kind"] == "thinking"
+    ));
+    let record_seqs: Vec<u64> = events
+        .iter()
+        .filter(|(_, _, event, _)| event == "record")
+        .map(|(_, seq, ..)| *seq)
+        .collect();
+    assert_eq!(record_seqs, [1, 2, 3, 4, 5, 6]);
+    assert!(
+        events
+            .iter()
+            .any(|(session, _, event, _)| session.is_none() && event == "sessions_changed")
+    );
+    let list = call("sessions.list", json!({}));
+    assert_eq!(list["sessions"][0]["source"], "user");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_session_without_providers_fails_with_its_reason() {
+    let dir = scratch();
+    let sink = Arc::new(Sink::default());
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        sink,
+    )
+    .unwrap();
+    let id = host.handle("sessions.create", &json!({})).unwrap().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    host.handle("chat.send", &json!({"id": id, "text": "hi"}))
+        .unwrap()
+        .unwrap();
+    wait_idle(&host);
+    let snapshot = host
+        .handle("session.snapshot", &json!({"id": id}))
+        .unwrap()
+        .unwrap();
+    let last = snapshot["records"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["body"]["kind"], "turn_end");
+    assert_eq!(last["body"]["error"], "no model is configured");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -1,0 +1,746 @@
+//! The agent subsystem as the daemon runs it: sessions, their runs (at most
+//! [MAX_RUNNING] at once, the rest queued), turn assembly and the App's operations
+//! (architecture.md §4.3, §6). Operations answer at once; results arrive as events.
+
+use crate::catalog::{self, AgentDef, SkillSource};
+use crate::prompt::{self, FixedFacts, TurnFacts};
+use crate::provider::{Part, StreamEvent};
+use crate::runner::{
+    self, Control, Events, HttpModel, Session, SessionState, TurnOutcome, TurnSetup, user_record,
+};
+use crate::settings::{ConfigStore, Providers, Settings};
+use crate::store::{SessionMeta, SessionStore, Transcript};
+use crate::tools::{RuntimePort, RuntimeTools, tool_specs};
+use contract::{ErrorCode, TranscriptRecord, UserSource, UuidV4};
+use domain::DomainError;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+pub const MAX_RUNNING: usize = 4;
+pub const DEFAULT_AGENT: &str = "geek";
+/// One page of a session snapshot.
+const SNAPSHOT_PAGE: usize = 200;
+const TOOLKIT: [&str; 13] = [
+    "busybox",
+    "7zz",
+    "rg",
+    "jq",
+    "curl",
+    "sqlite3",
+    "aapt2",
+    "zipalign",
+    "apk-keygen",
+    "apktool",
+    "smali",
+    "baksmali",
+    "apksigner",
+];
+
+/// Where the App hears about runs. `seq` orders one session's events; global events use the
+/// host's own counter.
+pub trait EventPort: Send + Sync {
+    fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value);
+}
+
+/// Device facts the prompt needs, read by the daemon.
+pub trait DevicePort: Send + Sync {
+    fn fixed(&self) -> DeviceFacts;
+    fn turn(&self) -> TurnDeviceFacts;
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DeviceFacts {
+    pub device: String,
+    pub android: String,
+    pub root_manager: String,
+    pub timezone: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TurnDeviceFacts {
+    pub time: String,
+    pub foreground_app: Option<String>,
+    pub battery: Option<String>,
+    pub free_data: Option<String>,
+    pub network: Option<String>,
+}
+
+struct Live {
+    transcript: Mutex<Transcript>,
+    /// Present while a run is queued or running.
+    run: Mutex<Option<Arc<Control>>>,
+    running: Mutex<bool>,
+}
+
+pub struct AgentHost {
+    base: PathBuf,
+    module_root: PathBuf,
+    version: String,
+    sessions: SessionStore,
+    config: ConfigStore,
+    runtime_port: Arc<dyn RuntimePort>,
+    device: Arc<dyn DevicePort>,
+    events: Arc<dyn EventPort>,
+    http: reqwest::Client,
+    reactor: tokio::runtime::Runtime,
+    slots: Arc<tokio::sync::Semaphore>,
+    live: Mutex<HashMap<String, Arc<Live>>>,
+    global_seq: AtomicU64,
+}
+
+impl AgentHost {
+    pub fn new(
+        base: &Path,
+        module_root: &Path,
+        version: &str,
+        runtime_port: Arc<dyn RuntimePort>,
+        device: Arc<dyn DevicePort>,
+        events: Arc<dyn EventPort>,
+    ) -> Result<Arc<Self>, DomainError> {
+        let reactor = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("harnessgeek-agent")
+            .enable_all()
+            .build()
+            .map_err(|error| {
+                DomainError::os(
+                    ErrorCode::InternalError,
+                    "cannot start the agent reactor",
+                    &error,
+                )
+            })?;
+        let http = crate::provider::http_client().map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "cannot build the HTTP client")
+        })?;
+        Ok(Arc::new(Self {
+            base: base.to_path_buf(),
+            module_root: module_root.to_path_buf(),
+            version: version.to_owned(),
+            sessions: SessionStore::new(base),
+            config: ConfigStore::new(base),
+            runtime_port,
+            device,
+            events,
+            http,
+            reactor,
+            slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
+            live: Mutex::default(),
+            global_seq: AtomicU64::new(0),
+        }))
+    }
+
+    /// Whether a run is queued or running (the daemon's idle check, architecture.md §2.1).
+    pub fn busy(&self) -> bool {
+        lock(&self.live)
+            .values()
+            .any(|live| lock(&live.run).is_some())
+    }
+
+    /// One App request. Unknown operations are `None`, for the daemon's own handler.
+    pub fn handle(
+        self: &Arc<Self>,
+        operation: &str,
+        payload: &Value,
+    ) -> Option<Result<Value, DomainError>> {
+        let text = |key: &str| payload[key].as_str().map(str::to_owned);
+        let id = || session_id(payload);
+        Some(match operation {
+            "sessions.list" => self.list(),
+            "sessions.create" => self
+                .create(text("agent"), text("model"), text("title"))
+                .map(|id| json!({"id": id})),
+            "sessions.rename" => id().and_then(|id| {
+                let title =
+                    text("title").ok_or_else(|| DomainError::invalid("title is missing"))?;
+                self.update_meta(&id, |meta| meta.title = title)
+            }),
+            "sessions.configure" => id().and_then(|id| {
+                self.update_meta(&id, |meta| {
+                    if let Some(agent) = payload["agent"].as_str() {
+                        meta.agent = agent.to_owned();
+                    }
+                    if payload.get("model").is_some() {
+                        meta.model = payload["model"].as_str().map(str::to_owned);
+                    }
+                    if payload.get("thinking").is_some() {
+                        meta.thinking = payload["thinking"].as_bool();
+                    }
+                })
+            }),
+            "sessions.delete" => id().and_then(|id| self.delete(&id)),
+            "session.snapshot" => {
+                id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
+            }
+            "chat.send" => id().and_then(|id| {
+                let message =
+                    text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
+                self.start(&id, user_record(message, UserSource::User))
+            }),
+            "chat.interject" => id().and_then(|id| {
+                let message =
+                    text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
+                let live = self.open(&id)?;
+                let control = lock(&live.run).clone().ok_or_else(not_running)?;
+                control.interject(message);
+                Ok(json!({"accepted": true}))
+            }),
+            "chat.stop" => id().and_then(|id| self.stop(&id)),
+            "chat.answer" => id().and_then(|id| {
+                let message =
+                    text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
+                let live = self.open(&id)?;
+                let answer = runner::answer_record(lock(&live.transcript).records(), message)?;
+                self.start(&id, answer)
+            }),
+            "chat.retry" => id().and_then(|id| self.resume(&id)),
+            "settings.get" => self.config.settings().map(|settings| json!(settings)),
+            "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
+                .map_err(|_| DomainError::invalid("settings are invalid"))
+                .and_then(|settings| self.config.save_settings(&settings))
+                .map(|()| json!({"saved": true})),
+            "providers.get" => self.config.providers().map(|providers| masked(&providers)),
+            "providers.set" => self.set_providers(payload),
+            "agents.list" => Ok(self.agents_view()),
+            "skills.list" => self.skills_view(),
+            _ => return None,
+        })
+    }
+
+    fn list(&self) -> Result<Value, DomainError> {
+        let mut sessions = Vec::new();
+        for (id, meta) in self.sessions.list()? {
+            let live = self.open(&id)?;
+            let transcript = lock(&live.transcript);
+            let updated_ms = transcript
+                .records()
+                .last()
+                .map_or(meta.created_ms, |record| record.at_ms);
+            sessions.push(json!({
+                "id": id,
+                "title": meta.title,
+                "agent": meta.agent,
+                "model": meta.model,
+                "thinking": meta.thinking,
+                "created_ms": meta.created_ms,
+                "updated_ms": updated_ms,
+                "state": self.state_name(&live, transcript.records()),
+                "source": first_source(transcript.records()),
+            }));
+        }
+        sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_ms"].as_i64()));
+        Ok(json!({"sessions": sessions}))
+    }
+
+    pub fn create(
+        &self,
+        agent: Option<String>,
+        model: Option<String>,
+        title: Option<String>,
+    ) -> Result<UuidV4, DomainError> {
+        let meta = SessionMeta {
+            title: title.unwrap_or_default(),
+            agent: agent.unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
+            model,
+            thinking: None,
+            created_ms: runner::now_ms(),
+        };
+        let id = self.sessions.create(&meta)?;
+        self.sessions_changed();
+        Ok(id)
+    }
+
+    fn update_meta(
+        &self,
+        id: &UuidV4,
+        change: impl FnOnce(&mut SessionMeta),
+    ) -> Result<Value, DomainError> {
+        let mut meta = self.sessions.meta(id)?;
+        change(&mut meta);
+        self.sessions.save_meta(id, &meta)?;
+        self.sessions_changed();
+        Ok(json!({"saved": true}))
+    }
+
+    fn delete(&self, id: &UuidV4) -> Result<Value, DomainError> {
+        let mut live = lock(&self.live);
+        if live
+            .get(id.as_str())
+            .is_some_and(|session| lock(&session.run).is_some())
+        {
+            return Err(DomainError::new(
+                ErrorCode::RevisionConflict,
+                "stop the run before deleting the session",
+            ));
+        }
+        live.remove(id.as_str());
+        drop(live);
+        self.sessions.delete(id)?;
+        self.sessions_changed();
+        Ok(json!({"deleted": true}))
+    }
+
+    fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
+        let meta = self.sessions.meta(id)?;
+        let live = self.open(id)?;
+        let transcript = lock(&live.transcript);
+        let records = transcript.records();
+        let end = before_seq.map_or(records.len(), |before| {
+            records.partition_point(|record| record.seq < before)
+        });
+        let start = end.saturating_sub(SNAPSHOT_PAGE);
+        Ok(json!({
+            "meta": meta,
+            "seq": transcript.next_seq() - 1,
+            "state": self.state_name(&live, records),
+            "records": &records[start..end],
+            "more": start > 0,
+        }))
+    }
+
+    fn stop(&self, id: &UuidV4) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        if let Some(control) = lock(&live.run).clone() {
+            control.stop();
+            return Ok(json!({"accepted": true}));
+        }
+        // A turn waiting for an answer has no run: it ends here.
+        let mut transcript = lock(&live.transcript);
+        if let SessionState::Waiting { call_id } = runner::session_state(transcript.records()) {
+            for body in [
+                contract::RecordBody::ToolResult {
+                    call_id,
+                    outcome: contract::ToolOutcome::Cancelled,
+                    output: json!("the user stopped the turn"),
+                    images: Vec::new(),
+                },
+                contract::RecordBody::TurnEnd {
+                    status: contract::TurnEndStatus::Stopped,
+                    error: None,
+                },
+            ] {
+                let record = transcript.append(runner::now_ms(), None, body)?;
+                self.emit_record(id, record);
+            }
+            drop(transcript);
+            self.sessions_changed();
+            return Ok(json!({"accepted": true}));
+        }
+        Err(not_running())
+    }
+
+    /// Appends the record that starts or resumes a turn, then runs it.
+    pub fn start(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        record: contract::RecordBody,
+    ) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        let control = {
+            let mut run = lock(&live.run);
+            if run.is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "a turn is already running; interject instead",
+                ));
+            }
+            let mut transcript = lock(&live.transcript);
+            if let contract::RecordBody::User { source, .. } = &record
+                && *source != UserSource::Answer
+                && runner::session_state(transcript.records()) != SessionState::Idle
+            {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "the session is waiting for an answer",
+                ));
+            }
+            let appended = transcript.append(runner::now_ms(), None, record)?;
+            self.emit_record(id, appended);
+            let control = Arc::new(Control::default());
+            *run = Some(Arc::clone(&control));
+            control
+        };
+        self.spawn_run(id.clone(), live, control);
+        Ok(json!({"accepted": true}))
+    }
+
+    /// Runs the session's turn again from its last complete record (the error's "retry").
+    fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        let control = {
+            let mut run = lock(&live.run);
+            if run.is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "a turn is already running",
+                ));
+            }
+            let control = Arc::new(Control::default());
+            *run = Some(Arc::clone(&control));
+            control
+        };
+        self.spawn_run(id.clone(), live, control);
+        Ok(json!({"accepted": true}))
+    }
+
+    fn spawn_run(self: &Arc<Self>, id: UuidV4, live: Arc<Live>, control: Arc<Control>) {
+        self.sessions_changed();
+        let host = Arc::clone(self);
+        self.reactor.spawn(async move {
+            let permit = Arc::clone(&host.slots).acquire_owned().await;
+            *lock(&live.running) = true;
+            host.sessions_changed();
+            let outcome = host.run(&id, &live, &control).await;
+            drop(permit);
+            *lock(&live.running) = false;
+            *lock(&live.run) = None;
+            if let Err(error) = outcome {
+                // A failure outside the turn (configuration, storage) ends it with its reason.
+                let mut transcript = lock(&live.transcript);
+                if let Ok(record) = transcript.append(
+                    runner::now_ms(),
+                    None,
+                    contract::RecordBody::TurnEnd {
+                        status: contract::TurnEndStatus::Failed,
+                        error: Some(error.reason.to_owned()),
+                    },
+                ) {
+                    host.emit_record(&id, record);
+                }
+            }
+            host.sessions_changed();
+        });
+    }
+
+    async fn run(
+        &self,
+        id: &UuidV4,
+        live: &Live,
+        control: &Control,
+    ) -> Result<TurnOutcome, DomainError> {
+        let meta = self.sessions.meta(id)?;
+        let settings = self.config.settings()?;
+        let providers = self.config.providers()?;
+        let (agents, _) =
+            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        let agent = agents
+            .get(&meta.agent)
+            .or_else(|| agents.get(DEFAULT_AGENT))
+            .cloned()
+            .ok_or_else(|| {
+                DomainError::new(ErrorCode::NotFound, "the session's agent does not exist")
+            })?;
+        let model_ref = meta
+            .model
+            .clone()
+            .or_else(|| agent.model.clone())
+            .or_else(|| settings.default_model.clone())
+            .or_else(|| providers.first())
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no model is configured"))?;
+        let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
+            DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
+        })?;
+        let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
+        let skills_roots = self.skill_roots(&agent);
+        let (skills, _) = catalog::skills(&skills_roots);
+        let skills: Vec<_> = skills
+            .iter()
+            .filter(|skill| {
+                agent.allows_skill(&skill.name) && !settings.disabled_skills.contains(&skill.name)
+            })
+            .collect();
+        let workspace_rules = agent.workspace.as_ref().and_then(|workspace| {
+            std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
+        });
+        let device = self.device.fixed();
+        let system = prompt::system_prompt(
+            &agent,
+            &FixedFacts {
+                device: &device.device,
+                android: &device.android,
+                root_manager: &device.root_manager,
+                harnessgeek_version: &self.version,
+                timezone: &device.timezone,
+                vision: spec.vision,
+                toolkit: &TOOLKIT,
+            },
+            &skills,
+            workspace_rules.as_deref(),
+        );
+        let source = turn_source(lock(&live.transcript).records());
+        let turn = self.device.turn();
+        let tail = prompt::environment_tail(&TurnFacts {
+            source,
+            time: &turn.time,
+            foreground_app: turn.foreground_app.as_deref(),
+            battery: turn.battery.as_deref(),
+            free_data: turn.free_data.as_deref(),
+            network: turn.network.as_deref(),
+        });
+        let tools: Vec<_> = tool_specs()?
+            .into_iter()
+            .filter(|spec| agent.allows_tool(&spec.name))
+            .collect();
+        let setup = TurnSetup {
+            system,
+            tools,
+            thinking: thinking && spec.thinking != crate::settings::ThinkingStyle::None,
+            tail,
+            model_ref,
+            can_ask: source != UserSource::Automation,
+        };
+        let model = HttpModel {
+            client: self.http.clone(),
+            protocol: provider.protocol,
+            base_url: provider.base_url.clone(),
+            api_key: provider.api_key.clone(),
+            spec: spec.clone(),
+        };
+        let blobs = self.sessions.blobs(id);
+        let runtime_tools = RuntimeTools {
+            port: Arc::clone(&self.runtime_port),
+            blobs: blobs.clone(),
+            foreground_wait: Duration::from_secs(settings.foreground_wait_seconds),
+        };
+        let vision = spec.vision;
+        let resolve = move |name: &str| resolve_blob(&blobs, vision, name);
+        let events = SessionEvents {
+            host: self,
+            id,
+            live,
+        };
+        let session = Session {
+            id: id.as_str(),
+            transcript: &live.transcript,
+            resolve: &resolve,
+            events: &events,
+            control,
+        };
+        runner::run_turn(&session, &setup, &model, &runtime_tools).await
+    }
+
+    fn skill_roots(&self, agent: &AgentDef) -> Vec<(PathBuf, SkillSource)> {
+        let mut roots = Vec::new();
+        if let Some(workspace) = &agent.workspace {
+            roots.push((
+                Path::new(workspace).join(".agents/skills"),
+                SkillSource::Workspace,
+            ));
+        }
+        roots.push((self.base.join("skills"), SkillSource::User));
+        roots.push((self.module_root.join("skills"), SkillSource::Builtin));
+        roots
+    }
+
+    fn set_providers(&self, payload: &Value) -> Result<Value, DomainError> {
+        let mut incoming = payload["providers"].clone();
+        // A provider sent without a key keeps the stored one: the App never reads keys back.
+        let stored = self.config.providers()?;
+        for provider in incoming.as_array_mut().into_iter().flatten() {
+            if provider.get("api_key").is_none_or(Value::is_null) {
+                let name = provider["name"].as_str().unwrap_or_default();
+                let key = stored
+                    .0
+                    .iter()
+                    .find(|existing| existing.name == name)
+                    .map(|existing| existing.api_key.clone());
+                provider["api_key"] = json!(key.unwrap_or_default());
+            }
+        }
+        let providers: Providers = serde_json::from_value(incoming)
+            .map_err(|_| DomainError::invalid("providers are invalid"))?;
+        self.config.save_providers(&providers)?;
+        Ok(json!({"saved": true}))
+    }
+
+    fn agents_view(&self) -> Value {
+        let (agents, problems) =
+            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        json!({
+            "agents": agents.values().map(|agent| json!({
+                "name": agent.name, "description": agent.description, "model": agent.model,
+                "thinking": agent.thinking, "builtin": agent.builtin,
+            })).collect::<Vec<_>>(),
+            "problems": problem_view(&problems),
+        })
+    }
+
+    fn skills_view(&self) -> Result<Value, DomainError> {
+        let settings = self.config.settings()?;
+        let (skills, problems) = catalog::skills(&[
+            (self.base.join("skills"), SkillSource::User),
+            (self.module_root.join("skills"), SkillSource::Builtin),
+        ]);
+        Ok(json!({
+            "skills": skills.iter().map(|skill| json!({
+                "name": skill.name, "description": skill.description,
+                "builtin": skill.source == SkillSource::Builtin,
+                "enabled": !settings.disabled_skills.contains(&skill.name),
+            })).collect::<Vec<_>>(),
+            "problems": problem_view(&problems),
+        }))
+    }
+
+    /// The session's live state, loading and recovering its transcript on first use.
+    fn open(&self, id: &UuidV4) -> Result<Arc<Live>, DomainError> {
+        let mut live = lock(&self.live);
+        if let Some(session) = live.get(id.as_str()) {
+            return Ok(Arc::clone(session));
+        }
+        let mut transcript = self.sessions.open_transcript(id)?;
+        runner::recover(&mut transcript)?;
+        let session = Arc::new(Live {
+            transcript: Mutex::new(transcript),
+            run: Mutex::new(None),
+            running: Mutex::new(false),
+        });
+        live.insert(id.as_str().to_owned(), Arc::clone(&session));
+        Ok(session)
+    }
+
+    fn state_name(&self, live: &Live, records: &[TranscriptRecord]) -> &'static str {
+        if lock(&live.run).is_some() {
+            return if *lock(&live.running) {
+                "running"
+            } else {
+                "queued"
+            };
+        }
+        match runner::session_state(records) {
+            SessionState::Waiting { .. } => "waiting",
+            SessionState::Idle | SessionState::Interrupted { .. } => "idle",
+        }
+    }
+
+    fn emit_record(&self, id: &UuidV4, record: &TranscriptRecord) {
+        self.events
+            .emit(Some(id), record.seq, "record", json!(record));
+    }
+
+    fn sessions_changed(&self) {
+        let seq = self.global_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.events.emit(None, seq, "sessions_changed", json!({}));
+    }
+}
+
+struct SessionEvents<'a> {
+    host: &'a AgentHost,
+    id: &'a UuidV4,
+    live: &'a Live,
+}
+
+impl Events for SessionEvents<'_> {
+    fn delta(&self, event: &StreamEvent<'_>) {
+        // A delta belongs to the record it becomes, which takes the next sequence number.
+        let seq = lock(&self.live.transcript).next_seq();
+        let payload = match event {
+            StreamEvent::Thinking(text) => json!({"kind": "thinking", "text": text}),
+            StreamEvent::Text(text) => json!({"kind": "text", "text": text}),
+            StreamEvent::ToolCall { id, name } => {
+                json!({"kind": "tool_call", "call_id": id, "tool": name})
+            }
+        };
+        self.host.events.emit(Some(self.id), seq, "delta", payload);
+    }
+
+    fn record(&self, record: &TranscriptRecord) {
+        self.host.emit_record(self.id, record);
+    }
+}
+
+/// A blob as the model gets it: an image it can see, or text standing in for it.
+fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
+    let path = blobs.join(name);
+    let media_type = match Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("webp") => Some("image/webp"),
+        Some("gif") => Some("image/gif"),
+        _ => None,
+    };
+    match media_type {
+        None => Part::Text(format!("[attached file: {}]", path.display())),
+        Some(_) if !vision => Part::Text(format!(
+            "[image {} not shown: this model cannot see images]",
+            path.display()
+        )),
+        Some(media_type) => match std::fs::read(&path) {
+            Ok(bytes) => Part::Image {
+                media_type: media_type.to_owned(),
+                data_base64: base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &bytes,
+                ),
+            },
+            Err(_) => Part::Text("[screenshot expired; observe again if it is needed]".to_owned()),
+        },
+    }
+}
+
+/// The source of the record that opened the current turn.
+fn turn_source(records: &[TranscriptRecord]) -> UserSource {
+    crate::store::effective(records)
+        .iter()
+        .rev()
+        .find_map(|record| match &record.body {
+            contract::RecordBody::User { source, .. }
+                if matches!(
+                    source,
+                    UserSource::User | UserSource::Automation | UserSource::Session
+                ) =>
+            {
+                Some(*source)
+            }
+            _ => None,
+        })
+        .unwrap_or(UserSource::User)
+}
+
+fn first_source(records: &[TranscriptRecord]) -> Option<UserSource> {
+    records.iter().find_map(|record| match &record.body {
+        contract::RecordBody::User { source, .. } => Some(*source),
+        _ => None,
+    })
+}
+
+fn masked(providers: &Providers) -> Value {
+    json!({"providers": providers.0.iter().map(|provider| json!({
+        "name": provider.name,
+        "protocol": provider.protocol,
+        "base_url": provider.base_url,
+        "api_key_set": !provider.api_key.is_empty(),
+        "models": provider.models,
+    })).collect::<Vec<_>>()})
+}
+
+fn problem_view(problems: &[catalog::Problem]) -> Value {
+    json!(problems
+        .iter()
+        .map(|problem| json!({"path": problem.path.display().to_string(), "reason": problem.reason}))
+        .collect::<Vec<_>>())
+}
+
+fn session_id(payload: &Value) -> Result<UuidV4, DomainError> {
+    payload["id"]
+        .as_str()
+        .and_then(|id| UuidV4::parse(id).ok())
+        .ok_or_else(|| DomainError::invalid("session id is missing or invalid"))
+}
+
+fn not_running() -> DomainError {
+    DomainError::new(ErrorCode::StaleReference, "the session has no running turn")
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
