@@ -125,6 +125,17 @@ impl HostSubmitter {
         .await)
     }
 
+    /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
+    pub(crate) fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
+        let artifacts =
+            persistence::ArtifactStore::new(Arc::clone(&self.store), Arc::clone(&self.lease));
+        let metadata = artifacts.metadata(image_ref)?;
+        let mime = metadata
+            .mime
+            .ok_or_else(|| DomainError::new(ErrorCode::IoError, "the image has no MIME type"))?;
+        Ok((artifacts.open(image_ref)?, mime))
+    }
+
     /// Submits one public envelope from a thread outside this host's reactor.
     pub(crate) fn submit_blocking(&self, encoded: Vec<u8>) -> Result<Vec<u8>, DomainError> {
         let submitter = self.clone();

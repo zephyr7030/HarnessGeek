@@ -551,6 +551,9 @@ mod magisk_host;
 mod recycle;
 
 #[cfg(unix)]
+mod device_facts;
+
+#[cfg(unix)]
 mod automation_wake;
 
 #[cfg(unix)]

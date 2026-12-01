@@ -4,11 +4,16 @@
 
 use crate::{
     ModuleIdentity, ModuleObservation,
-    frontend::{self, Handler, error_payload},
+    device_facts::AndroidDevice,
+    frontend::{self, Handler, Pusher, error_payload},
     magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
     unix_transport::connect_abstract,
+};
+use agent::{
+    host::{AgentHost, EventPort},
+    tools::RuntimePort,
 };
 use contract::{ErrorCode, RuntimeHost, UuidV4};
 use domain::DomainError;
@@ -23,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -64,6 +69,8 @@ struct Daemon {
     recycle: Arc<Recycle>,
     host: Mutex<HostSlot>,
     frontend_connected: AtomicBool,
+    pusher: Arc<Pusher>,
+    agent: OnceLock<Arc<AgentHost>>,
 }
 
 struct HostSlot {
@@ -123,10 +130,21 @@ impl Daemon {
                 refreshed_at: Instant::now(),
             }),
             frontend_connected: AtomicBool::new(false),
+            pusher: Arc::default(),
+            agent: OnceLock::new(),
         })
     }
 
     fn run(self: Arc<Self>) -> Result<(), DomainError> {
+        let agent = AgentHost::new(
+            &self.base,
+            &self.module_root,
+            env!("CARGO_PKG_VERSION"),
+            Arc::new(DaemonRuntime(Arc::downgrade(&self))),
+            Arc::new(AndroidDevice),
+            Arc::new(LinkEvents(Arc::clone(&self.pusher))),
+        )?;
+        let _ = self.agent.set(agent);
         loop {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
@@ -233,7 +251,7 @@ impl Daemon {
                 let daemon = Arc::clone(&daemon);
                 Arc::new(move |operation, payload| daemon.handle(operation, payload))
             };
-            if let Err(error) = frontend::serve(stream, &daemon.identity, handler) {
+            if let Err(error) = frontend::serve(stream, &daemon.identity, handler, &daemon.pusher) {
                 // The only record of a frontend connection that ended or was refused.
                 eprintln!(
                     "harnessgeekd: frontend connection ended: {:?} {}",
@@ -245,6 +263,13 @@ impl Daemon {
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
+        if let Some(answered) = self
+            .agent
+            .get()
+            .and_then(|agent| agent.handle(operation, payload))
+        {
+            return answered.unwrap_or_else(|error| error_payload(&error));
+        }
         let answered = match operation {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
@@ -291,19 +316,8 @@ impl Daemon {
             .get("envelope")
             .filter(|value| value.is_object())
             .ok_or_else(invalid_payload)?;
-        let submitter = self
-            .slot()
-            .host
-            .as_ref()
-            .map(MagiskHost::submitter)
-            .ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "Magisk Runtime is not started",
-                )
-            })?;
         let encoded = serde_json::to_vec(envelope).map_err(|_| invalid_payload())?;
-        let response = submitter.submit_blocking(encoded)?;
+        let response = self.submitter()?.submit_blocking(encoded)?;
         serde_json::from_slice(&response)
             .map_err(|_| io_error("Magisk Runtime response is invalid"))
     }
@@ -459,12 +473,55 @@ impl Daemon {
         }
     }
 
+    /// The started Runtime's submitter: the agent's way into the Runtime tools.
+    fn submitter(&self) -> Result<crate::magisk_host::HostSubmitter, DomainError> {
+        self.slot()
+            .host
+            .as_ref()
+            .map(MagiskHost::submitter)
+            .ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::CapabilityUnavailable,
+                    "Magisk Runtime is not started",
+                )
+            })
+    }
+
     fn slot(&self) -> MutexGuard<'_, HostSlot> {
         self.host.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Creates the daemon's root-only state directory and, on first start, a store this host owns.
+/// The Runtime as the agent reaches it; it follows the host across reactivations.
+struct DaemonRuntime(Weak<Daemon>);
+
+impl DaemonRuntime {
+    fn daemon(&self) -> Result<Arc<Daemon>, DomainError> {
+        self.0
+            .upgrade()
+            .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "the daemon has ended"))
+    }
+}
+
+impl RuntimePort for DaemonRuntime {
+    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+        self.daemon()?.submitter()?.submit_blocking(envelope)
+    }
+
+    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
+        self.daemon()?.submitter()?.read_image(image_ref)
+    }
+}
+
+struct LinkEvents(Arc<Pusher>);
+
+impl EventPort for LinkEvents {
+    fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
+        self.0.push(session, seq, event, payload);
+    }
+}
+
 fn initialize_store(base: &Path) -> Result<StateStore, DomainError> {
     fs::DirBuilder::new()
         .recursive(true)

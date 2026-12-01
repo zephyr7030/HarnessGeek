@@ -18,10 +18,12 @@ contract = { path = "../contract" }
 domain = { path = "../domain" }
 runtime = { path = "../runtime" }
 persistence = { path = "../persistence" }
+agent = { path = "../agent" }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 tokio.workspace = true
 libc.workspace = true
 sha2.workspace = true

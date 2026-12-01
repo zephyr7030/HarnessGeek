@@ -5,7 +5,9 @@
 //!
 //! After one hello each way, every frame is a [LinkFrame]. Requests are served concurrently up to
 //! [MAX_IN_FLIGHT]; beyond that a request is answered `RESOURCE_LIMIT` without running. A frame
-//! the App may not send ends the connection.
+//! the App may not send ends the connection. Events go through a bounded queue per connection;
+//! a full queue ends the connection, and the App takes a new snapshot when it reconnects
+//! (architecture.md §6), so a slow App never holds up a run.
 
 use crate::{
     ModuleIdentity,
@@ -13,7 +15,7 @@ use crate::{
 };
 use contract::{
     DAEMON_ROLE, DaemonHello, ErrorCode, FRONTEND_ROLE, FrontendHello, LINK_PROTOCOL_VERSION,
-    LinkFrame,
+    LinkFrame, UuidV4,
 };
 use domain::DomainError;
 use serde_json::{Value, json};
@@ -21,6 +23,7 @@ use std::{
     fs,
     os::unix::{fs::MetadataExt, net::UnixStream},
     path::Path,
+    sync::mpsc,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -29,6 +32,35 @@ use std::{
 };
 
 pub const MAX_IN_FLIGHT: usize = 8;
+/// Events waiting for the App on one connection.
+pub const EVENT_QUEUE: usize = 4096;
+
+/// The event queue of the connected App, if any.
+#[derive(Default)]
+pub struct Pusher {
+    queue: Mutex<Option<mpsc::SyncSender<LinkFrame>>>,
+}
+
+impl Pusher {
+    /// Queues one event for the connected App. Without an App the event is not kept: the App
+    /// reads state through snapshots when it connects.
+    pub fn push(&self, session_id: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(sender) = queue.as_ref() else {
+            return;
+        };
+        let frame = LinkFrame::Event {
+            session_id: session_id.cloned(),
+            seq,
+            event: event.to_owned(),
+            payload,
+        };
+        if sender.try_send(frame).is_err() {
+            // Full or closed: dropping the sender ends the writer, which ends the connection.
+            *queue = None;
+        }
+    }
+}
 
 /// Answers one request: its operation name and payload in, the response payload out.
 pub type Handler = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
@@ -47,6 +79,7 @@ pub(crate) fn serve(
     mut stream: UnixStream,
     identity: &ModuleIdentity,
     handler: Handler,
+    pusher: &Pusher,
 ) -> Result<(), DomainError> {
     // Any App can bind the abstract name while the frontend is not running, so the peer is
     // authenticated before this daemon tells it anything.
@@ -95,13 +128,39 @@ pub(crate) fn serve(
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|error| {
         DomainError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
     })?));
+    let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
+    *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+    let event_writer = Arc::clone(&writer);
+    let shutdown = stream.try_clone().map_err(|error| {
+        DomainError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
+    })?;
+    thread::spawn(move || {
+        for frame in events {
+            let mut stream = event_writer.lock().unwrap_or_else(PoisonError::into_inner);
+            if send_json(&mut stream, &frame).is_err() {
+                break;
+            }
+        }
+        // The queue overflowed or the connection is gone: end it, so the read loop returns.
+        let _ = shutdown.shutdown(std::net::Shutdown::Both);
+    });
+    let served = serve_requests(&mut stream, &writer, handler);
+    *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    served
+}
+
+fn serve_requests(
+    stream: &mut UnixStream,
+    writer: &Arc<Mutex<UnixStream>>,
+    handler: Handler,
+) -> Result<(), DomainError> {
     let in_flight = Arc::new(AtomicUsize::new(0));
     loop {
         let LinkFrame::Request {
             id,
             operation,
             payload,
-        } = receive_json(&mut stream)?
+        } = receive_json(stream)?
         else {
             return Err(DomainError::new(
                 ErrorCode::ProtocolIncompatible,
@@ -111,7 +170,7 @@ pub(crate) fn serve(
         if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
             in_flight.fetch_sub(1, Ordering::AcqRel);
             respond(
-                &writer,
+                writer,
                 id,
                 error_payload(&DomainError::new(
                     ErrorCode::ResourceLimit,
@@ -121,7 +180,7 @@ pub(crate) fn serve(
             continue;
         }
         let handler = Arc::clone(&handler);
-        let writer = Arc::clone(&writer);
+        let writer = Arc::clone(writer);
         let in_flight = Arc::clone(&in_flight);
         thread::spawn(move || {
             let payload = handler(&operation, &payload);
