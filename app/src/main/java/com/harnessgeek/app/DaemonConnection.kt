@@ -135,6 +135,7 @@ class DaemonConnection(
         pending[id] = answer
         try {
             val frame = buildJsonObject {
+                put("kind", "request")
                 put("id", id)
                 put("operation", operation)
                 put("payload", payload)
@@ -200,10 +201,17 @@ class DaemonConnection(
         val input = DataInputStream(current.socket.inputStream)
         try {
             while (true) {
-                val response = readFrame(input)
-                val id = (response["id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: break
-                val payload = response["payload"] as? JsonObject ?: break
-                pending.remove(id)?.complete(payload)
+                val frame = readFrame(input)
+                // Events are not shown yet; any other kind breaks the link contract.
+                when (frame.text("kind")) {
+                    "response" -> {
+                        val id = frame.text("id")?.toLongOrNull() ?: break
+                        val payload = frame["payload"] as? JsonObject ?: break
+                        pending.remove(id)?.complete(payload)
+                    }
+                    "event" -> Unit
+                    else -> break
+                }
             }
         } catch (_: IOException) {
         } catch (_: IllegalArgumentException) {

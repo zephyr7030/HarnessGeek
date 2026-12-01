@@ -127,7 +127,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 
 | 记录 | 内容 |
 |---|---|
-| `user` | 用户消息、附件引用、来源（用户、插话、提问回答） |
+| `user` | 用户消息、附件引用、来源（用户、插话、提问回答、自动化、`session.create`；本轮的运行来源由开启本轮的记录给出） |
 | `assistant` | 文本、思考内容；各服务商的原样字段（`reasoning_content`、thinking 和签名）；完成标记 |
 | `tool_call` | 工具名、参数、调用 id |
 | `tool_result` | 结果、截图引用、是否出错；中断补齐时为「已取消」 |

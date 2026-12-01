@@ -3,17 +3,19 @@
 //! side authenticates the other by peer credentials: the App accepts only root, and this daemon
 //! answers only the uid that owns the frontend package's data directory.
 //!
-//! After one hello each way, every frame is a request from the App or the response to one, with
-//! the request's `id`. Requests are served concurrently up to [MAX_IN_FLIGHT]; beyond that a
-//! request is answered `RESOURCE_LIMIT` without running.
+//! After one hello each way, every frame is a [LinkFrame]. Requests are served concurrently up to
+//! [MAX_IN_FLIGHT]; beyond that a request is answered `RESOURCE_LIMIT` without running. A frame
+//! the App may not send ends the connection.
 
 use crate::{
     ModuleIdentity,
     unix_transport::{peer_uid, receive_json, send_json},
 };
-use contract::ErrorCode;
+use contract::{
+    DAEMON_ROLE, DaemonHello, ErrorCode, FRONTEND_ROLE, FrontendHello, LINK_PROTOCOL_VERSION,
+    LinkFrame,
+};
 use domain::DomainError;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -26,42 +28,7 @@ use std::{
     thread,
 };
 
-pub const FRONTEND_PROTOCOL_VERSION: u32 = 1;
 pub const MAX_IN_FLIGHT: usize = 8;
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DaemonHello {
-    pub protocol_version: u32,
-    pub role: String,
-    pub module_id: String,
-    pub version_name: String,
-    pub version_code: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FrontendHello {
-    pub protocol_version: u32,
-    pub role: String,
-    pub package: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FrontendRequest {
-    pub id: u64,
-    pub operation: String,
-    #[serde(default)]
-    pub payload: Value,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FrontendResponse {
-    pub id: u64,
-    pub payload: Value,
-}
 
 /// Answers one request: its operation name and payload in, the response payload out.
 pub type Handler = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
@@ -108,16 +75,16 @@ pub(crate) fn serve(
     send_json(
         &mut stream,
         &DaemonHello {
-            protocol_version: FRONTEND_PROTOCOL_VERSION,
-            role: "harnessgeekd".to_owned(),
+            protocol_version: LINK_PROTOCOL_VERSION,
+            role: DAEMON_ROLE.to_owned(),
             module_id: identity.module_id.to_owned(),
             version_name: env!("CARGO_PKG_VERSION").to_owned(),
             version_code: crate::VERSION_CODE,
         },
     )?;
     let hello: FrontendHello = receive_json(&mut stream)?;
-    if hello.protocol_version != FRONTEND_PROTOCOL_VERSION
-        || hello.role != "frontend"
+    if hello.protocol_version != LINK_PROTOCOL_VERSION
+        || hello.role != FRONTEND_ROLE
         || hello.package != identity.frontend_package
     {
         return Err(DomainError::new(
@@ -130,12 +97,22 @@ pub(crate) fn serve(
     })?));
     let in_flight = Arc::new(AtomicUsize::new(0));
     loop {
-        let request: FrontendRequest = receive_json(&mut stream)?;
+        let LinkFrame::Request {
+            id,
+            operation,
+            payload,
+        } = receive_json(&mut stream)?
+        else {
+            return Err(DomainError::new(
+                ErrorCode::ProtocolIncompatible,
+                "the frontend sent a frame other than a request",
+            ));
+        };
         if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT {
             in_flight.fetch_sub(1, Ordering::AcqRel);
             respond(
                 &writer,
-                request.id,
+                id,
                 error_payload(&DomainError::new(
                     ErrorCode::ResourceLimit,
                     "frontend request slots are full",
@@ -147,8 +124,8 @@ pub(crate) fn serve(
         let writer = Arc::clone(&writer);
         let in_flight = Arc::clone(&in_flight);
         thread::spawn(move || {
-            let payload = handler(&request.operation, &request.payload);
-            respond(&writer, request.id, payload);
+            let payload = handler(&operation, &payload);
+            respond(&writer, id, payload);
             in_flight.fetch_sub(1, Ordering::AcqRel);
         });
     }
@@ -158,5 +135,5 @@ pub(crate) fn serve(
 /// observes that end on its own.
 fn respond(writer: &Mutex<UnixStream>, id: u64, payload: Value) {
     let mut stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = send_json(&mut stream, &FrontendResponse { id, payload });
+    let _ = send_json(&mut stream, &LinkFrame::Response { id, payload });
 }

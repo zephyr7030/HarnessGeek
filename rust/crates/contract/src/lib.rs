@@ -5,16 +5,20 @@ mod automation;
 mod common;
 mod envelope;
 mod internal;
+mod link;
 mod results;
 mod tools;
+mod transcript;
 
 pub use artifacts::*;
 pub use automation::*;
 pub use common::*;
 pub use envelope::*;
 pub use internal::*;
+pub use link::*;
 pub use results::*;
 pub use tools::*;
+pub use transcript::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const STORE_SCHEMA_VERSION: u32 = 1;
