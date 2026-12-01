@@ -1,20 +1,22 @@
 # HarnessGeek 架构（定稿）
 
-状态：**定稿，2026-12-01 由项目所有者确认**。之后不再调整；确需改动时，必须由所有者明确提出。
+状态：**定稿，2026-12-01 由项目所有者确认**；同日按两轮交叉审查补充了实现约定（不改架构和界面布局）。
+之后不再调整；确需改动时，必须由所有者明确提出。§12 列出仍待所有者决定的事项。
 需求见 [requirements.md](requirements.md)，智能体行为见 [agent.md](agent.md)，界面布局见 [ui.md](ui.md)。
+本文是实现层面事实的唯一来源：进程、数据、帧、原文格式、工具包、构建、验证项都只写在这里。
 
 ## 1. 总览
 
 ```
 Magisk / KernelSU / APatch 模块 harnessgeek
 │
-├─ service.sh ──启动──▶ harnessgeek-supervisor（root，唯一常驻进程，只等待唤醒）
+├─ service.sh ──启动──▶ harnessgeek-supervisor（root，常驻，只等待唤醒）
 │                          └─按需拉起──▶ harnessgeekd（root，全部状态的唯一持有者，空闲退出）
 │                                     ├─ Runtime：filesystem / command / visual / android /
-│                                     │           automation / task_control / network
+│                                     │           automation / task_control / network / context
 │                                     ├─ Agent 子系统（新增）：模型客户端、智能体循环、上下文、
 │                                     │           会话存储、diff、智能体与 skill 加载
-│                                     ├─ framework 辅助进程（app_process，按 API 33–37 选 jar）
+│                                     ├─ framework 辅助进程（app_process，随 daemon 启停）
 │                                     └─ 工具包进程（tools/bin，Java 工具经 app_process）
 │                                              ▲
 │                              abstract socket │ daemon 主动连接，双方按对端身份认证
@@ -23,169 +25,313 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 ```
 
 - 智能体循环、会话、设置、密钥全部在 daemon；App 被杀不影响任何运行。
-- 空闲时只保留 supervisor 一个最小进程，其他进程全部按需启动（§2.1）。
-- 不开任何网络端口：没有 MCP 端口，没有 ChatGPT 通道。
-- 与 DroidBridge 等工具不互斥：包名、模块 id、数据目录、可执行文件名、socket 名全部不同。
+- 空闲时只保留 supervisor；daemon 在启用了需要持续监听的自动化时常驻（§2.1）。
+- 产品边界（不开端口、与同类工具不互斥、首版不含虚拟屏等）见 requirements.md §2、§3.2；
+  为不互斥，包名、模块 id、数据目录、可执行文件名、socket 名全部与 DroidBridge 不同。
 
 ## 2. 进程
 
-| 进程 | 身份 | 职责 |
-|---|---|---|
 | 进程 | 身份 | 生命周期 | 职责 |
 |---|---|---|---|
-| `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；平时只等待唤醒，按需拉起 daemon；把 daemon 的 stderr 有界落盘，异常退出可查原因（沿用并扩展） |
-| `harnessgeekd` | root | 按需 | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展）；空闲后退出 |
-| framework 辅助进程 | root，经 `app_process` | 按需 | 读控件树、剪贴板等需要框架 API 的操作，每次操作启动、完成即退出（沿用） |
-| 工具进程 | root | 按需 | 工具包命令；apktool、apksigner 由包装脚本经 `app_process` 在 ART 上运行 |
-| App `com.harnessgeek` | 普通应用 | 按需 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何状态 |
+| `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；等待唤醒、按需拉起 daemon；把 daemon 的 stderr 有界落盘（沿用并扩展） |
+| `harnessgeekd` | root | 按需 | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展） |
+| framework 辅助进程 | root，经 `app_process` | 随 daemon | daemon 激活时启动、常驻到 daemon 退出，挂掉则换代重启；读控件树、剪贴板等（沿用） |
+| 工具进程 | root | 按需 | 工具包命令；Java 类工具由包装脚本经 `app_process` 运行 |
+| App `com.harnessgeek` | 普通应用 | 按需 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何业务状态 |
 
 ### 2.1 按需启动
 
-- supervisor 空闲时只等待两类唤醒，不做其他事：
-  - App 唤醒：App 打开时连接 supervisor 的 abstract socket `harnessgeek-wake`，supervisor 只接受持有前端包数据目录的 uid；
-  - 自动化到点：一个 `CLOCK_REALTIME_ALARM` 的 timerfd（可从休眠中唤醒），时间由 daemon 退出前交给它。
-- 被唤醒、开机或 daemon 崩溃后，supervisor 拉起 daemon；daemon 启动后照旧主动连接 App。
-- daemon 空闲退出的条件，同时满足并持续 60 秒：没有 App 连接；没有运行中或等待回答的对话轮次；
-  没有运行中的后台任务和自动化；没有启用事件触发（如 `network.default_changed`）的自动化——事件需要持续监听，
-  启用了这类自动化时 daemon 常驻。
-- 退出前 daemon 把下一个到点时间交给 supervisor，并用约定的退出码表示「空闲退出」，与崩溃区分；
-  空闲退出不计入崩溃退避。
-- 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算，
-  自动化只有一个权威来源。
-- `runtime.ready` 事件保持原语义：只在开机后那次启动触发，按需启动不触发。
+**supervisor**
+- 只等待两类唤醒，不做其他事；任何唤醒源出错都只记录、不退出（它退出后没有东西能重启它）：
+  - App 唤醒：监听 abstract socket `<ModuleIdentity.socket_name>.wake`（正式版、调试版各不相同），
+    只接受持有前端包数据目录的 uid，收到连接即拉起 daemon；
+  - 自动化到点：一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也会唤醒，
+    交给 daemon 重新计算），用 `EPOLLWAKEUP` 注册；从唤醒起持有唤醒源，直到 daemon 启动完成。
+- 拉起 daemon 时传入启动原因：`boot`（开机后第一次）、`wake`、`alarm`、`restart`（崩溃后）。
+- daemon 的 stdout 接为管道，用于接收空闲退出时交来的下一个到点时间。
+
+**daemon 空闲退出**
+- 条件同时满足并持续 60 秒：
+  - App 界面不可见（App 在 `ON_START` / `ON_STOP` 时发可见性请求，见 §6）；
+  - 没有运行中的对话轮次（等待 `ask_user` 回答的轮次不算运行中，状态已落盘）；
+  - 没有运行中的后台任务、自动化执行，没有未完成的反向请求；
+  - 没有启用 `network.default_changed` 触发的自动化（需要持续监听；启用时 daemon 常驻）。
+- 退出前向 stdout 写一行 `next_due_ms=<毫秒时间戳>`（取自调度器最后一次装定的唤醒时间，没有则省略），
+  再以约定的空闲退出码退出；退出码定义在 `domain`，supervisor 与 daemon 共用。空闲退出不计入崩溃退避。
+- 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算。
+
+**唤醒锁**
+- daemon 在不满足空闲条件期间，通过 `/sys/power/wake_lock` 持有命名唤醒锁 `harnessgeek_<module_id>`，
+  保证锁屏后流式请求、命令、任务、自动化不被休眠打断；只剩等待 `ask_user` 回答时释放。
+
+**`runtime.ready` 事件（语义变更）**
+- 现有代码在每个 Runtime 实例激活时触发一次（崩溃重启、重置数据后都会触发）。
+- 改为只在启动原因为 `boot` 的那次激活触发；按需启动和崩溃重启不触发。
 
 ## 3. Rust 工作区
 
 | crate | 处理 |
 |---|---|
-| `contract` | 保留；工具的输入输出 schema 同时作为提供给模型的工具定义来源 |
-| `domain` | 保留 |
-| `runtime` | 保留工具实现、自动化、任务；**删除** `mcp_listener`（MCP 端口）、`tunnel`（ChatGPT 通道）；`mcp` 中与端口协议相关的部分删除，工具 schema 部分保留供 Agent 使用；自动化新增「智能体」步骤 |
-| `persistence` | 保留；新增数据继续用其原子写入 |
-| `daemon` | 保留；去掉 MCP、通道相关的启动和设置；前端链路新增事件推送和反向请求（§6） |
-| `supervisor` | 保留 |
-| `app_native` | 只保留 `exec_guard` 可执行文件；删除不 root 版使用的 JNI 部分 |
+| `contract` | 修改：删除 `filesystem.archive`、`visual.lease` 的对外动作；新增工具 `skill`、`fetch`、`web_search`、`ask_user`、`session` 的 schema；自动化新增「智能体」步骤；§6 的帧格式；`context` 保留（App 和诊断使用，不提供给模型） |
+| `domain` | 保留；新增数据根路径函数（由现 `daemon::ModuleIdentity::state_base` 移入，daemon 与 supervisor 共用）和空闲退出码 |
+| `runtime` | 保留工具实现、自动化、任务；删除 `mcp_listener`、`tunnel`；`mcp` 中端口协议部分删除，工具定义生成和出错提示保留给 Agent；命令新增运行中输出的读取；自动化引擎通过一个 port 调用「智能体」步骤（由 daemon 装配，避免 runtime 依赖 agent） |
+| `persistence` | 保留；原子写入接口公开给 agent 使用 |
+| `daemon` | 保留；去掉 MCP、通道相关的启动和设置；前端链路按 §6 扩展；空闲退出、唤醒锁、启动原因 |
+| `supervisor` | 扩展：唤醒 socket、闹钟 timerfd、启动原因、空闲退出码、到点时间接收；数据根改用 `domain` 的函数 |
+| `app_native` | 只保留 `exec_guard` 可执行文件；删除 JNI、`mcp_listener`、`tunnel` 等不 root 版代码 |
 | `agent`（新增） | 见 §4 |
 
-发布配置：`strip = "symbols"`、`lto = "fat"`、`codegen-units = 1`（实测后台二进制从 23.5MB 降到 12.0MB）。
+发布配置：`strip = "symbols"`、`lto = "fat"`、`codegen-units = 1`（数据见 requirements.md §6）。
 
 ## 4. Agent 子系统（新 crate `agent`）
 
 | 模块 | 职责 |
 |---|---|
-| `provider/openai` | OpenAI Chat Completions：流式 SSE、工具调用、`reasoning_content` 回传（DeepSeek 规则）、`thinking` / `reasoning_effort` 映射 |
-| `provider/anthropic` | Anthropic Messages：流式 SSE、工具调用、extended thinking |
-| `runner` | 一个会话一次只跑一轮；多个会话并行；处理停止、插话、`ask_user` 等待、错误 |
-| `tools` | 模型工具调用 → Runtime 进程内调用；新增工具 `skill`、`fetch`、`web_search`、`ask_user`、`session` |
-| `context` | 拼装上下文（agent.md §2.1）、环境摘要、清理旧工具结果、兜底摘要与手动压缩 |
-| `store` | 会话元数据、JSONL 原文、附件和截图、截图到期清理 |
-| `diff` | `filesystem` 修改文件时计算 diff，记入会话原文；不保存文件副本，不提供撤销 |
-| `catalog` | 加载智能体定义和 skill，监视目录变化 |
-| `settings` | 服务商、模型、阈值等设置；密钥只存数据目录，不进上下文、不出 daemon |
+| `provider/openai` | OpenAI Chat Completions：流式 SSE、工具调用、DeepSeek 的 `reasoning_content` 回传、思考开关映射 |
+| `provider/anthropic` | Anthropic Messages：流式 SSE、工具调用、extended thinking（含签名原样回传） |
+| `runner` | 轮次状态机（§4.3）；一个会话一次只跑一轮，多个会话并行；停止、插话、`ask_user` 等待、错误重试 |
+| `tools` | 工具定义投影（§4.4）与调用：Runtime 工具进程内调用，新增工具在本模块实现 |
+| `context` | 拼装上下文（agent.md §2.1）、环境摘要、清理旧工具结果、兜底摘要与手动压缩（agent.md §6） |
+| `store` | 会话元数据、原文（§4.2）、附件和截图、截图到期清理 |
+| `diff` | `filesystem` 写入前读取旧内容、计算 diff 记入原文（§4.6） |
+| `catalog` | 每轮开始时扫描智能体定义和 skill 目录（不常驻监视） |
+| `screen` | 屏幕操作的先进先出队列（§4.5） |
+| `settings` | 服务商、模型、阈值等设置，所有默认值只在这里定义；密钥只写不读（§5.2） |
 
 - 两种协议各自实现，不引入通用 LLM 框架；HTTP 复用已有的 reqwest + rustls。
-- 屏幕操作通过 Runtime 内部的 `visual.lease` 排队，同一时刻只有一个会话操作屏幕。
-- 新增依赖只有一个 HTML 转 Markdown 的开源 crate（供 `fetch`），开工时选定并核实许可。
+- 新增依赖（开工时选定具体 crate、核实许可后固定版本）：HTML 转 Markdown（`fetch`）、YAML 解析（智能体定义和
+  `SKILL.md` 的头部）、文本 diff。
+
+### 4.1 模型与服务商
+
+- 模型引用格式为「服务商名/模型名」，智能体定义和设置都用这个格式。
+- 思考方式取值：无、`thinking.type`（DeepSeek）、`reasoning_effort`（OpenAI 兼容）、`budget_tokens`（Anthropic）。
+- 每次请求需要的上下文窗口和最大输出来源见 §12 D1。
+- token 用量取上一次响应返回的 usage，加上新增内容的估算。
+- 模型、智能体、思考开关的切换都在下一轮开始时生效。
+- 切换到另一个服务商时，先对会话做一次全量摘要再继续，避免把一家的思考内容交给另一家
+  （Anthropic 的思考块带签名，DeepSeek 带工具时要求回传之前所有轮次的思考内容）。
+- 请求失败（429、5xx、断流）重试 3 次，间隔 2、4、8 秒，有 `Retry-After` 时以它为准；仍失败则本轮以错误结束，
+  界面显示原因和「重试」。
+- 协议要点（2026-11-29 查阅官方文档）：
+  - DeepSeek：模型 `deepseek-flash`（支持看图）、`deepseek-v4-pro`（不支持看图），窗口 1M；思考模式默认开启，
+    OpenAI 格式下用 `thinking: {type: enabled/disabled}`，`reasoning_effort` 取 low/high/max；
+    带工具的请求必须回传之前所有轮次的 `reasoning_content`，否则返回 400；提示词缓存按前缀命中，
+    命中价格约为未命中的 2%。来源：api-docs.deepseek.com 的 thinking_mode、tool_calls、kv_cache、vision、pricing。
+  - Anthropic：每次请求必须带 `max_tokens`；工具的 `input_schema` 顶层不能是 `oneOf`；上下文编辑和服务端压缩
+    为测试版功能，HarnessGeek 不依赖，自行清理和摘要。来源：platform.claude.com 的 context-editing、compaction。
+
+### 4.2 会话原文
+
+`transcript.jsonl` 只追加、不改写，每行一条记录，带递增序号、时间和产生它的服务商与模型。
+
+| 记录 | 内容 |
+|---|---|
+| `user` | 用户消息、附件引用、来源（用户、插话、提问回答） |
+| `assistant` | 文本、思考内容；各服务商的原样字段（`reasoning_content`、thinking 和签名）；完成标记 |
+| `tool_call` | 工具名、参数、调用 id |
+| `tool_result` | 结果、截图引用、是否出错；中断补齐时为「已取消」 |
+| `diff` | 文件路径、diff 或「未生成 diff」的原因 |
+| `summary` | 摘要内容和它替换的记录序号范围 |
+| `rewind` | 回退到某个序号：编辑重发、重新生成都用追加回退记录实现，之后的记录作废但不删除 |
+| `turn_end` | 本轮结束状态：完成、停止、出错、中断 |
+
+- 加载时丢弃不完整的末行。
+- 进程中断导致某个 `tool_call` 没有结果时，加载时补一条「已取消」的 `tool_result`，保证发给模型的请求合法。
+- 流式输出中途失败时，已收到的片段以未完成标记落盘、界面可见，但不发给模型。
+- 「重试」从最后一个完成的记录继续，不重放已经执行过的工具调用。
+
+### 4.3 轮次状态
+
+`空闲 → 请求模型 → 执行工具 → 请求模型 … → 结束`，另有 `等待回答`（`ask_user`）。
+
+- 停止：取消进行中的请求和工具，补齐「已取消」结果，写 `turn_end`。
+- 插话：在当前工具调用结束、下一次请求模型之前，作为 `user`（插话）记录加入。
+- 同时运行的会话最多 4 个，超出时新的运行排队。
+- 运行来源：用户、自动化的「智能体」步骤、`session.create`。只有自动化来源不能使用 `ask_user`。
+- `session.create` 只能由用户或自动化来源的运行调用，由它启动的运行不能再调用，防止递归。
+
+### 4.4 工具定义投影
+
+contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成模型可用的定义：
+
+- 顶层改为 `{type: object, properties: {action: {enum}, input: {anyOf: [...]}}}`，满足 Anthropic 的限制。
+- 去掉模型不该看到的字段：`run_as`（固定为 root）、`lease_id`、`as_task`、`timeout_ms` 的非 root 上限说明。
+- 截图结果：Anthropic 放在 `tool_result` 的内容里；OpenAI 的 `tool` 消息不能带图，另附一条 user 消息放截图。
+- 投影后的定义在开工时用两家真实 API 验证（§11）。
+
+**命令**
+- 智能体的命令一律以任务方式启动；前台等待阈值（设置项，默认 120 秒）内结束则直接返回结果，
+  否则返回任务编号，命令继续运行。
+- 硬截止沿用 contract 的 `timeout_ms`；智能体调用时默认取 root 上限 1 小时。contract 的默认值 30 秒保持不变，
+  自动化的命令步骤行为不变。
+- 运行中的输出通过 Runtime 新增的读取接口实时推送给界面，智能体用 `task_control` 查看。
+- 命令的 PATH 由 daemon 显式设置为 `<模块>/tools/bin` 加系统路径，不继承 root 管理器的环境；
+  busybox 不建立命令链接，以 `busybox <命令>` 调用，系统 toybox 优先。
+
+### 4.5 屏幕队列
+
+- 现有 `visual.lease` 是抢占式加超时，没有排队。`agent::screen` 在其上实现先进先出队列：
+  一轮内第一次屏幕操作时排队取得 lease，本轮结束或进入 `等待回答` 时释放，持有期间自动续期。
+- 自动化的屏幕步骤是否参与同一队列见 §12 D5。
+
+### 4.6 diff
+
+- 只对 `filesystem` 的写入和编辑生成：写入前读取旧内容。
+- 文本文件且不超过 1MB 时生成 diff；二进制、超限或以 base64 写入时记「未生成 diff」及原因。
+- 移动、删除、复制记录为文件操作，不生成 diff。
+- 完整 diff 只存在原文里；推送给 App 的事件只带增删行数，App 打开 diff 页时再按记录序号读取。
+
+### 4.7 新增工具的约定
+
+- `ask_user`：轮次进入 `等待回答`；App 不可见时发通知；回答以 `user` 记录加入。
+- `session`：`read` 返回指定会话的摘要或最近 50 条记录（最多 64KB），可读本会话被清理的结果；
+  对本会话调用 `compact` 在本轮结束后执行；对本会话调用 `stop` 被拒绝（直接结束本轮即可）。
+- `web_search`：搜索 skill 在 `SKILL.md` 头部声明 `web_search: <脚本相对路径>`，脚本接收查询参数、
+  向标准输出写 JSON 数组（`title`、`url`、`snippet`）。启用了多个时按 skill 查找优先级取第一个；
+  一个都没有时走 App 的 WebView 搜索（§6）。
 
 ## 5. 数据与文件
 
-### 5.1 模块目录 `/data/adb/modules/harnessgeek/`（随模块更新替换，只读）
+### 5.1 模块目录 `/data/adb/modules/harnessgeek/`（随模块更新整体替换）
 
 ```
-bin/        harnessgeekd  harnessgeek-supervisor  harnessgeek-exec-guard
-tools/bin/  busybox 7zz rg jq curl sqlite3 aapt2 zipalign
-            apktool smali baksmali apksigner      ← 包装脚本，经 app_process 运行
-tools/java/ apktool-art.jar（不含内置框架资源） apksigner.dex
-skills/     内置 skill：toolkit apk-mod magisk-module automation ui-operation harnessgeek-config
-agents/     内置智能体 geek.md
-framework/  harnessgeek-framework-api33…37.jar
-frontend.apk、module.prop、service.sh、customize.sh、uninstall.sh、THIRD_PARTY_NOTICES.txt
+bin/          harnessgeekd  harnessgeek-supervisor  harnessgeek-exec-guard
+tools/bin/    busybox 7zz rg jq curl sqlite3 aapt2 zipalign
+              apktool smali baksmali apksigner      ← 包装脚本，经 app_process 运行
+tools/java/   apktool-art.jar（不含内置框架资源） apksigner.dex
+skills/       内置 skill（清单见 agent.md §3.4）
+agents/       内置智能体 geek.md
+framework/    harnessgeek-framework-api33…37.jar
+run/          运行时创建：framework 辅助进程的 socket（沿用）
+frontend.apk  frontend.package  frontend.sh  root-provider
+module.prop  update.json  service.sh  customize.sh  uninstall.sh  THIRD_PARTY_NOTICES.txt
 ```
 
-### 5.2 数据根 `/data/adb/harnessgeek/harnessgeek/`（权限 0700，模块更新保留，卸载删除）
+- `customize.sh` 为 `bin/`、`tools/bin/` 设置 0755，其余 0644。
+
+### 5.2 数据根 `/data/adb/harnessgeek/<模块 id>/`（权限 0700，模块更新保留，卸载删除）
+
+路径只由 `domain` 的数据根函数给出；`uninstall.sh` 是唯一的 shell 侧拼接，删除时按模块 id 计算同一路径。
 
 ```
-（沿用）Runtime 的状态存储：自动化、任务、执行记录、故障文件
-config/settings.json      默认模型、摘要模型、阈值、命令超时、截图保留天数
-config/providers.json     服务商：协议、地址、密钥、模型列表（0600）
-keys/sign.p12             安装时生成的 APK 签名密钥
-agents/<名字>.md          用户智能体（同名覆盖内置）
-skills/<名字>/SKILL.md    用户 skill（智能体默认目录下的 .agents/skills 优先于此，此处优先于内置）
+（沿用）Runtime 的状态存储：自动化、任务、执行记录、故障文件；tmp/ 归 Runtime 的任务和 visual 使用
+config/settings.json      默认模型、摘要模型、上下文阈值、命令前台等待阈值、截图保留天数、停用的 skill
+config/providers.json     服务商：协议、名称、地址、密钥、模型列表（0600）
+keys/                     APK 签名密钥（首次需要时由 daemon 生成，格式见 §12 D2）
+agents/<名字>.md          用户智能体；与内置同名时覆盖内置，删除覆盖文件即恢复内置
+skills/<名字>/SKILL.md    用户 skill
+tool-home/                Java 类工具的 HOME 和临时目录；apktool 由包装脚本用文件锁串行执行
 sessions/<会话 id>/
     meta.json             标题、智能体、模型、状态、来源、时间
-    transcript.jsonl      原文，逐条追加
-    blobs/                截图、附件（截图按保留天数清理）
-tmp/                      工具运行的临时目录（apktool 的 HOME、java.io.tmpdir）
+    transcript.jsonl      原文（§4.2）
+    blobs/                截图、附件（截图到期删除，上下文中以文字占位代替）
 ```
 
-调试版模块 `harnessgeek_debug` 使用 `/data/adb/harnessgeek/harnessgeek_debug/`，互不影响。
+- 密钥只写不读：App 只能设置或清除，读回时只得到掩码；诊断导出不含密钥。
+- skill 查找优先级：智能体默认目录下的 `.agents/skills` > 数据根 `skills/` > 模块内置 `skills/`。
 
 ## 6. App 与 daemon 的链路
 
 沿用现有机制：App 监听 abstract socket，daemon 主动连接；App 只接受 root 对端，daemon 只回应持有前端包数据目录的 uid。
-daemon 未运行时，App 先连接 supervisor 的 `harnessgeek-wake` 唤醒它（§2.1）。
-帧在现有「请求 / 响应（带 id）」之外新增两类：
+daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 
-| 方向 | 帧 | 内容 |
+**帧格式**（定义在 contract）
+
+| `kind` | 方向 | 说明 |
 |---|---|---|
-| App → daemon | 请求 | 会话（列表、新建、改名、删除、压缩）、发送消息、插话、停止、回答提问、重新生成、编辑重发、导出；设置、服务商、智能体、skill、自动化、任务、诊断 |
-| daemon → App | 事件（新增） | 文本和思考的增量、工具调用开始和结束、文件 diff、运行状态、提问、任务进度、会话列表变化 |
-| daemon → App | 反向请求（新增） | WebView 搜索、发通知 |
+| `request` / `response` | App → daemon / 回应 | App 分配 id |
+| `event` | daemon → App | 带 `(session_id, seq)`；会话列表、任务等全局事件用 `session_id = null` |
+| `reverse_request` / `reverse_response` | daemon → App / 回应 | daemon 分配 id，与 App 的 id 空间分开 |
 
-- App 不在运行时，daemon 以 root 用 `am` 唤起 App 的组件后再连接，用于 WebView 搜索和发通知。
-- App 重新连上时先取当前状态快照，再接收增量事件，不依赖本地缓存。
+- 快照返回当前 `seq`，App 丢弃 `seq` 不大于快照的事件。
+- 每个连接一个有界发送队列，满了就断开，App 重连后重新取快照；推送不会阻塞智能体循环。
+- 会话快照分页；工具结果和 diff 在展开时单独读取；单帧上限沿用 4MB。
+- 「发送、插话、回答」只返回「已受理」，结果通过事件到达。
+- 附件、导入的 skill 文件由 App 读取后分块上传（单个附件上限 20MB）；图片在 App 侧缩放到长边不超过 1568 像素。
+
+| 方向 | 内容 |
+|---|---|
+| 请求 | 可见性；会话（列表、新建、改名、删除、压缩、快照、读取记录）；发送、插话、停止、回答、重新生成、编辑重发、导出；设置、服务商、智能体、skill（含导入）、自动化、任务、诊断；`context.status`（后台状态） |
+| 事件 | 文本和思考增量、工具调用开始和结束、diff 摘要、轮次状态、提问、任务进度和输出、会话列表变化 |
+| 反向请求 | WebView 搜索、发通知 |
+
+- 需要反向请求而 App 未运行时，daemon 以 root 用 `am start-foreground-service` 启动 App 的短时前台服务
+  （包含已被强行停止的状态），App 连上后执行；通知权限的授予方式见 §12 D4。
+- 版本：daemon 只在启动时检查自身与模块版本；App 发现与 daemon 版本不同时显示「已更新，重启后生效」。
+- App 显示的后台状态：正常、启动中（已唤醒、等待 daemon 连接）、未运行（supervisor 不可达，模块未启用）、异常。
+- 未配置任何服务商时，输入框不可发送，提示前往设置。
 
 ## 7. 智能体运行流程
 
-1. App 发送消息 → daemon 追加到会话原文 → 拼装上下文（agent.md §2.1、§6 清理规则）。
-2. 调用模型流式接口；文本、思考增量即时推送给 App。
-3. 模型发起工具调用 → `agent::tools` 进程内调用 Runtime（屏幕操作先取 lease）；结果追加原文、推送给 App。
-4. 重复 2–3，直到模型给出最终回复；每一步落盘，进程重启后会话可查看，未完成的轮次标记为中断。
-5. 一轮结束后检查上下文用量，需要时执行清理或兜底摘要。
+1. App 发送消息 → daemon 追加原文 → 拼装上下文（agent.md §2.1）。
+2. 每次请求模型前检查上下文用量，需要时清理旧工具结果或做兜底摘要（agent.md §6）。
+3. 调用模型流式接口；文本、思考增量即时推送给 App。
+4. 模型发起工具调用 → `agent::tools` 执行（屏幕操作经 §4.5 队列）；结果追加原文、推送给 App。
+5. 重复 2–4，直到模型给出最终回复，写 `turn_end`。
 
-运行来源：用户在 App 里发起；自动化的「智能体」步骤发起（无人值守，不能提问）；智能体用 `session.create` 发起。
+## 8. 工具包
 
-## 8. 工具包（定稿）
+| 工具 | 来源 | 许可 |
+|---|---|---|
+| busybox | meefik 安卓版 | GPL-2.0 |
+| 7-Zip（7zz） | 官方 linux-arm64 | LGPL-2.1 + unRAR 限制 |
+| ripgrep | 官方 aarch64 musl 静态版 | Unlicense / MIT |
+| jq | 官方 linux-arm64 | MIT |
+| curl | NDK 从源码编译，链接系统 C 库，使用系统域名解析 | curl 许可 |
+| sqlite3 | NDK 从源码编译 | 公有领域 |
+| apktool（含 smali、baksmali） | 官方 jar 经 d8 转 dex，去掉内置框架资源，使用系统 `/system/framework/framework-res.apk` | Apache-2.0 / BSD |
+| apksigner | Android SDK build-tools 的 jar 经 d8 转 dex | Apache-2.0 |
+| aapt2、zipalign | arm64 原生版，自行从 AOSP 源码用 NDK 编译 | Apache-2.0 |
 
-| 工具 | 来源 |
-|---|---|
-| busybox | meefik 安卓版 |
-| 7-Zip（7zz） | 官方 linux-arm64 |
-| ripgrep | 官方 aarch64 musl 静态版 |
-| jq | 官方 linux-arm64 |
-| curl | NDK 从源码编译，链接系统 C 库，使用系统域名解析 |
-| sqlite3 | NDK 从源码编译 |
-| apktool（含 smali、baksmali） | 官方 jar 经 d8 转 dex，去掉内置框架资源，使用系统 `/system/framework/framework-res.apk` |
-| apksigner | Android SDK build-tools 的 jar 经 d8 转 dex |
-| aapt2、zipalign | arm64 原生版，优先自行从 AOSP 源码用 NDK 编译 |
-
-- 不含 fd、aria2：分别由 `rg --files` / busybox `find`、curl / `filesystem.download` 代替。
-- 所有第三方二进制在构建脚本中固定版本和 SHA-256；GPL 组件（busybox）在 `THIRD_PARTY_NOTICES.txt` 写明来源和源码获取方式。
+- 不含 fd、aria2：分别由 `rg --files` / `busybox find`、curl / `filesystem.download` 代替。
 - ART 运行参数（实测）：apktool 需 `-Dos.name=Linux -Dsun.arch.data.model=64`，`HOME`、`-Duser.home`、
-  `-Djava.io.tmpdir` 指向 `tmp/`；apksigner 使用 PKCS12 密钥库时加 `--ks-type PKCS12`。
+  `-Djava.io.tmpdir` 指向 `tool-home/`；apksigner 使用 PKCS12 密钥库时需 `--ks-type PKCS12`。
 
 ## 9. 构建与发布
 
-- Gradle：`:app`（开启 R8 和资源压缩）、`:ui-common`；`assembleStableMagiskModule` 产出模块 zip。
-- Rust：`cargo ndk -t arm64-v8a --platform 33`，只支持 arm64-v8a。
-- 支持 Android 13–17（沿用 framework 辅助 jar 覆盖的 API 33–37）。
+- Gradle：`:app`（开启 R8 和资源压缩）、`:ui-common`；`assembleStableMagiskModule` 产出不含前端的模块 zip，
+  发布工具对前端 APK 签名后加入 zip（发布工具需重建，DroidBridge 的未复制过来）。
+- Rust：`cargo ndk -t arm64-v8a --platform 33`，只支持 arm64-v8a；支持 Android 13–17（API 33–37）。
 - 发布到公开仓库 `zephyr7030/HarnessGeek` 的 GitHub Releases；`module.prop` 的 `updateJson` 指向仓库内 `magisk/update.json`。
-- 体积目标：模块包约 20MB，安装后约 42MB（见 requirements.md §6）。
+- 体积数据见 requirements.md §6。
 
 ## 10. 从继承代码中删除
 
-- MCP 端口（`mcp_listener`）、ChatGPT 通道（`tunnel`）及其设置、界面、文档（`AGENT-SETUP.md`）。
-- 不 root 版专用代码：`app_native` 的 JNI 部分、契约里不 root 版的 Kotlin 夹具路径。
-- 工具 `context`、`filesystem.archive`；`visual.lease` 不再暴露给模型。
+- MCP 端口（`mcp_listener`）、ChatGPT 通道（`tunnel`）及其设置、界面、`AGENT-SETUP.md`。
+- 不 root 版代码：`app_native` 中除 `exec_guard` 以外的部分、契约里不 root 版的 Kotlin 夹具路径、架构检查脚本中只针对不 root 版的规则。
+- 契约中的 `filesystem.archive`、`visual.lease` 对外动作（lease 机制保留给 §4.5 内部使用）。
 - 现有 root 前端的全部页面，按 ui.md 重做；`ui-common` 中可复用的组件保留。
-- 架构检查脚本中只针对不 root 版的规则。
 
-## 11. 开工时的验证项
+## 11. 验证
 
-不改变架构，只决定实现细节：
+### 11.1 已验证（2026-11-29，测试机 PJE110，Android 17，KernelSU，SELinux enforcing）
 
-- `apktool b` 回编与自编译的 aapt2、zipalign；apktool 使用系统 `framework-res.apk` 反编译。
-- App 不在前台时由 daemon 唤起、完成 WebView 搜索和发通知。
-- R8 开启后 App 的运行（反射、序列化的保留规则）。
-- DeepSeek 在旧轮次被摘要整条替换后是否仍接受请求。
-- 打开 App 到 daemon 连上的耗时；休眠中自动化到点能否准时唤醒 supervisor 并拉起 daemon。
+- apktool 3.0.3 经 d8 转 dex 后由 `app_process` 运行，16MB APK 反编译约 5 秒（当时使用内置框架资源）。
+- apksigner 经 d8 转 dex 后校验、签名正常，重签后 v2、v3 校验通过。
+- musl 静态 curl 因没有 `/etc/resolv.conf` 无法解析域名，因此改为 NDK 编译。
+
+### 11.2 开工时验证（只决定实现细节）
+
+按依赖顺序：
+
+1. App（`untrusted_app`）连接 root 进程 abstract socket 是否被 SELinux 允许——Magisk、KernelSU、APatch 各测一次；
+   不允许时由所有者在备选方案中决定。
+2. 闹钟 timerfd 加唤醒锁：休眠中自动化能否准点唤醒并执行完毕。
+3. `am start-foreground-service` 启动被强行停止的 App：能否发通知、完成 WebView 搜索。
+4. 投影后的工具定义两家 API 都接受；DeepSeek 在旧轮次被摘要整条替换后是否接受请求。
+5. apktool 使用系统 `framework-res.apk` 反编译；`apktool b` 回编配合自编译的 aapt2、zipalign。
+6. R8 开启后 App 的运行（反射、序列化的保留规则）。
+7. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。
+8. 打开 App 到 daemon 连上的耗时。
+
+## 12. 待所有者决定
+
+| 编号 | 事项 | 选项（推荐在前） |
+|---|---|---|
+| D1 | 模型的上下文窗口和最大输出从哪来（Anthropic 每次请求必须带最大输出，压缩阈值需要窗口大小） | A：服务商设置的模型表单增加这两个数字 / B：`agent::settings` 内置常见模型的默认值，未知模型拒绝运行 |
+| D2 | APK 签名密钥怎么生成（工具包里没有 keytool） | A：引入 Rust crate rcgen（基于已有的 ring）生成私钥和证书 / B：自写一个 dex 小工具在 ART 上生成 |
+| D3 | 「导入 skill」支持的格式 | A：zip 包和单个 `SKILL.md` / B：再加 git 仓库 |
+| D4 | 通知权限 | A：daemon 以 root 执行 `pm grant` 授予，不弹窗 / B：App 首次运行时请求 |
+| D5 | 自动化的屏幕步骤与对话抢屏幕时 | A：进入同一队列等待 / B：保持现状，被占用时步骤失败 |
+| D6 | 前端 APK 的发布签名 | 需要所有者为 HarnessGeek 生成新的发布签名密钥并自行保管（不入库） |

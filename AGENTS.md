@@ -1,13 +1,13 @@
 # HarnessGeek
 
-只给 root 用户用的手机端 AI 智能体，以 Magisk / KernelSU / APatch 模块安装。后端复制自 DroidBridge
-（私有仓库 `f52fbe7`，0.5.9），之后在本仓库独立演进，DroidBridge 的修复不会自动同步。
+产品定位见 `docs/requirements.md` §1。后端复制自 DroidBridge（私有仓库 `f52fbe7`，0.5.9），在本仓库独立演进，
+DroidBridge 的修复不会自动同步。
 
 ## 定稿文档
 
 `docs/requirements.md`、`docs/agent.md`、`docs/architecture.md`、`docs/ui.md` 已由所有者于 2026-12-01 定稿，
 施工以它们为准。架构、智能体的工具和规范、界面布局，除非所有者明确提出，否则不改；文档里的验证项只决定实现细节。
-各项事实以对应文档为唯一来源，本文件不重复。
+各项事实以对应文档为唯一来源，本文件不重复；仍待所有者决定的事项集中在 architecture.md §12，涉及它们的部分在决定前不施工。
 
 ## 施工规范
 
@@ -26,7 +26,7 @@
 2. 派生值在使用时从源头计算，不另存为变量、字段或文件；一个源变量不允许衍生出多个各自保存的变量。
    确因性能需要缓存时，缓存必须和源头的代次绑定，源头变化即失效，并在代码里写明失效条件。
 3. 常量、默认值、上下限只定义一处，其他地方引用：版本号来自 `gradle.properties`；工具 schema 来自 `contract`；
-   设置项默认值只在 `agent::settings` 定义；数据目录路径只由 daemon 的一个函数给出。
+   设置项默认值只在 `agent::settings` 定义；数据根路径只由 `domain` 的一个函数给出（`uninstall.sh` 是唯一例外，见 architecture.md §5.2）。
 4. 状态只归 daemon。App 不持久化业务状态，只显示 daemon 给出的快照和增量；App 的界面状态（展开、滚动位置）不回写 daemon。
 5. 文档同理：一处写事实，其他地方引用，不复制；改了行为，同一提交里改对应文档的那一处。
 
