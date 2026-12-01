@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pixel orca of ui.md §6: one rectangle per run of pixels, centred in the launcher safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FF000000" android:pathData="M56,43h3v1h-3zM56,44h3v1h-3zM55,45h4v1h-4zM55,46h4v1h-4zM54,47h5v1h-5zM54,48h6v1h-6zM37,49h3v1h-3zM52,49h10v1h-10zM38,50h3v1h-3zM48,50h18v1h-18zM38,51h3v1h-3zM46,51h16v1h-16zM66,51h2v1h-2zM39,52h3v1h-3zM44,52h17v1h-17zM67,52h2v1h-2zM39,53h22v1h-22zM67,53h3v1h-3zM40,54h22v1h-22zM66,54h5v1h-5zM40,55h31v1h-31zM39,56h30v1h-30zM70,56h1v1h-1zM39,57h3v1h-3zM44,57h15v1h-15zM69,57h1v1h-1zM38,58h3v1h-3zM45,58h4v1h-4zM54,58h5v1h-5zM38,59h3v1h-3zM46,59h5v1h-5zM54,59h5v1h-5zM67,59h1v1h-1zM37,60h3v1h-3zM48,60h4v1h-4zM54,60h4v1h-4zM65,60h1v1h-1zM52,61h10v1h-10zM53,62h5v1h-5zM53,63h4v1h-4zM53,64h4v1h-4z" />
+</vector>
