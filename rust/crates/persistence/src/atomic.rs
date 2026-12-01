@@ -609,7 +609,7 @@ pub fn decode_canonical_state(bytes: &[u8]) -> Result<CanonicalState, DomainErro
     Ok(state)
 }
 
-pub(crate) fn atomic_replace_json<T: Serialize>(
+pub fn atomic_replace_json<T: Serialize>(
     base: &Path,
     name: &str,
     value: &T,
@@ -672,7 +672,7 @@ fn open_lock_file(path: &Path) -> Result<(), DomainError> {
 
 /// Creates each missing directory from the canonical `base` down to `directory`, each one
 /// readable by its writer alone.
-pub(crate) fn create_canonical_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
+pub fn create_canonical_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
     let relative = directory.strip_prefix(base).map_err(|_| {
         DomainError::new(
             ErrorCode::InternalError,

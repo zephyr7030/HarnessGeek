@@ -13,11 +13,14 @@ name = "agent"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "domain",
+ "persistence",
  "reqwest",
  "runtime",
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

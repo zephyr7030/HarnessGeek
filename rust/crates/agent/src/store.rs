@@ -1,0 +1,374 @@
+//! Session storage (architecture.md §4.2, §5.2): `sessions/<id>/meta.json`, the append-only
+//! `transcript.jsonl` and `blobs/`.
+
+use contract::{ErrorCode, RecordBody, TranscriptRecord, UuidV4};
+use domain::DomainError;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+const META: &str = "meta.json";
+const TRANSCRIPT: &str = "transcript.jsonl";
+const BLOBS: &str = "blobs";
+
+/// What a session keeps besides its transcript. Run state, last activity and source are
+/// derived from the transcript, never stored here.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionMeta {
+    pub title: String,
+    pub agent: String,
+    /// `provider/model` chosen for this session; absent: the agent's or the global default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The thinking switch chosen for this session; absent: the agent's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<bool>,
+    pub created_ms: i64,
+}
+
+pub struct SessionStore {
+    base: PathBuf,
+    sessions: PathBuf,
+}
+
+impl SessionStore {
+    /// `base` is the data root from `domain`; `sessions/` is created under it on first use.
+    pub fn new(base: &Path) -> Self {
+        Self {
+            base: base.to_path_buf(),
+            sessions: base.join("sessions"),
+        }
+    }
+
+    pub fn create(&self, meta: &SessionMeta) -> Result<UuidV4, DomainError> {
+        let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "session id is invalid"))?;
+        let directory = self.directory(&id);
+        persistence::create_canonical_directory(&self.base, &directory.join(BLOBS))?;
+        persistence::atomic_replace_json(&directory, META, meta)?;
+        Ok(id)
+    }
+
+    pub fn meta(&self, id: &UuidV4) -> Result<SessionMeta, DomainError> {
+        persistence::read_json(&self.directory(id).join(META))
+    }
+
+    pub fn save_meta(&self, id: &UuidV4, meta: &SessionMeta) -> Result<(), DomainError> {
+        let directory = self.directory(id);
+        if !directory.join(META).is_file() {
+            return Err(DomainError::new(
+                ErrorCode::NotFound,
+                "session does not exist",
+            ));
+        }
+        persistence::atomic_replace_json(&directory, META, meta)
+    }
+
+    /// Every session whose metadata reads. A directory that is not a session is skipped.
+    pub fn list(&self) -> Result<Vec<(UuidV4, SessionMeta)>, DomainError> {
+        let entries = match fs::read_dir(&self.sessions) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io_error("cannot list sessions", &error)),
+        };
+        let mut sessions = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| io_error("cannot list sessions", &error))?;
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| UuidV4::parse(name).ok())
+            else {
+                continue;
+            };
+            if let Ok(meta) = self.meta(&id) {
+                sessions.push((id, meta));
+            }
+        }
+        Ok(sessions)
+    }
+
+    pub fn delete(&self, id: &UuidV4) -> Result<(), DomainError> {
+        fs::remove_dir_all(self.directory(id))
+            .map_err(|error| io_error("cannot delete session", &error))
+    }
+
+    pub fn open_transcript(&self, id: &UuidV4) -> Result<Transcript, DomainError> {
+        let directory = self.directory(id);
+        if !directory.join(META).is_file() {
+            return Err(DomainError::new(
+                ErrorCode::NotFound,
+                "session does not exist",
+            ));
+        }
+        Transcript::open(&directory.join(TRANSCRIPT))
+    }
+
+    pub fn blobs(&self, id: &UuidV4) -> PathBuf {
+        self.directory(id).join(BLOBS)
+    }
+
+    fn directory(&self, id: &UuidV4) -> PathBuf {
+        self.sessions.join(id.as_str())
+    }
+}
+
+/// One open transcript: every record in memory, appends go straight to the file.
+pub struct Transcript {
+    file: File,
+    records: Vec<TranscriptRecord>,
+}
+
+impl Transcript {
+    /// Loads the file. A torn last line (no newline or not a record) is cut off so the next
+    /// append starts on a line of its own; a bad line before it is corruption.
+    pub fn open(path: &Path) -> Result<Self, DomainError> {
+        let mut options = OpenOptions::new();
+        // Not append mode: a torn tail must be truncatable. Writes stay at the end because this
+        // transcript is the file's only writer.
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(path)
+            .map_err(|error| io_error("cannot open transcript", &error))?;
+        let mut records: Vec<TranscriptRecord> = Vec::new();
+        let mut good_length = 0_u64;
+        let mut reader = BufReader::new(&file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader
+                .read_until(b'\n', &mut line)
+                .map_err(|error| io_error("cannot read transcript", &error))?;
+            if read == 0 {
+                break;
+            }
+            let complete = line.last() == Some(&b'\n');
+            let parsed = serde_json::from_slice::<TranscriptRecord>(&line)
+                .ok()
+                .filter(|record| record.seq > records.last().map_or(0, |last| last.seq));
+            match parsed {
+                Some(record) if complete => {
+                    records.push(record);
+                    good_length += read as u64;
+                }
+                _ => {
+                    // Only the last line may be torn.
+                    let mut rest = Vec::new();
+                    reader
+                        .read_until(b'\n', &mut rest)
+                        .map_err(|error| io_error("cannot read transcript", &error))?;
+                    if !rest.is_empty() {
+                        return Err(DomainError::new(
+                            ErrorCode::IoError,
+                            "transcript has a corrupt record",
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+        drop(reader);
+        let length = file
+            .seek(SeekFrom::End(0))
+            .map_err(|error| io_error("cannot read transcript", &error))?;
+        if length != good_length {
+            file.set_len(good_length)
+                .and_then(|()| file.sync_all())
+                .and_then(|()| file.seek(SeekFrom::End(0)).map(drop))
+                .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
+        }
+        Ok(Self { file, records })
+    }
+
+    pub fn records(&self) -> &[TranscriptRecord] {
+        &self.records
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.records.last().map_or(1, |last| last.seq + 1)
+    }
+
+    /// Appends one record durably and returns it.
+    pub fn append(
+        &mut self,
+        at_ms: i64,
+        model: Option<String>,
+        body: RecordBody,
+    ) -> Result<&TranscriptRecord, DomainError> {
+        let record = TranscriptRecord {
+            seq: self.next_seq(),
+            at_ms,
+            model,
+            body,
+        };
+        let mut line = serde_json::to_vec(&record).map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "record serialization failed")
+        })?;
+        line.push(b'\n');
+        self.file
+            .write_all(&line)
+            .and_then(|()| self.file.sync_data())
+            .map_err(|error| io_error("cannot append to transcript", &error))?;
+        self.records.push(record);
+        Ok(self.records.last().expect("just pushed"))
+    }
+}
+
+/// The records that still count: each `rewind` voids the records after its target.
+pub fn effective(records: &[TranscriptRecord]) -> Vec<&TranscriptRecord> {
+    let mut kept: Vec<&TranscriptRecord> = Vec::new();
+    for record in records {
+        if let RecordBody::Rewind { to_seq } = record.body {
+            kept.retain(|earlier| earlier.seq <= to_seq);
+        } else {
+            kept.push(record);
+        }
+    }
+    kept
+}
+
+fn io_error(reason: &'static str, error: &std::io::Error) -> DomainError {
+    DomainError::os(ErrorCode::IoError, reason, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::{TurnEndStatus, UserSource};
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "harnessgeek-store-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn user(text: &str) -> RecordBody {
+        RecordBody::User {
+            text: text.into(),
+            attachments: vec![],
+            source: UserSource::User,
+            answers_call: None,
+        }
+    }
+
+    #[test]
+    fn sessions_round_trip_and_list() {
+        let base = scratch("sessions");
+        let store = SessionStore::new(&base);
+        assert!(store.list().unwrap().is_empty());
+        let meta = SessionMeta {
+            title: "t".into(),
+            agent: "geek".into(),
+            model: Some("deepseek/deepseek-flash".into()),
+            thinking: None,
+            created_ms: 1,
+        };
+        let id = store.create(&meta).unwrap();
+        assert!(store.blobs(&id).is_dir());
+        fs::create_dir_all(base.join("sessions/not-a-session")).unwrap();
+        assert_eq!(store.list().unwrap(), vec![(id.clone(), meta.clone())]);
+        let renamed = SessionMeta {
+            title: "renamed".into(),
+            ..meta
+        };
+        store.save_meta(&id, &renamed).unwrap();
+        assert_eq!(store.meta(&id).unwrap(), renamed);
+        let mut transcript = store.open_transcript(&id).unwrap();
+        assert_eq!(transcript.append(5, None, user("hi")).unwrap().seq, 1);
+        store.delete(&id).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn transcript_appends_reload_and_cut_a_torn_tail() {
+        let base = scratch("transcript");
+        let path = base.join(TRANSCRIPT);
+        let mut transcript = Transcript::open(&path).unwrap();
+        transcript.append(1, None, user("a")).unwrap();
+        transcript
+            .append(
+                2,
+                Some("p/m".into()),
+                RecordBody::TurnEnd {
+                    status: TurnEndStatus::Completed,
+                    error: None,
+                },
+            )
+            .unwrap();
+        drop(transcript);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"{\"seq\":3,\"at_ms\":3,\"bo").unwrap();
+        drop(file);
+        let mut transcript = Transcript::open(&path).unwrap();
+        assert_eq!(transcript.records().len(), 2);
+        assert_eq!(transcript.records()[1].model.as_deref(), Some("p/m"));
+        assert_eq!(transcript.append(4, None, user("b")).unwrap().seq, 3);
+        drop(transcript);
+        let reloaded = Transcript::open(&path).unwrap();
+        assert_eq!(reloaded.records().len(), 3);
+        assert_eq!(reloaded.next_seq(), 4);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_middle_record_is_an_error() {
+        let base = scratch("corrupt");
+        let path = base.join(TRANSCRIPT);
+        let mut transcript = Transcript::open(&path).unwrap();
+        transcript.append(1, None, user("a")).unwrap();
+        drop(transcript);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"garbage\n").unwrap();
+        drop(file);
+        let mut transcript = Transcript::open(&path).unwrap();
+        transcript.append(2, None, user("b")).unwrap();
+        drop(transcript);
+        // "garbage" was the torn tail at the first reopen and was cut, so this file is clean.
+        assert_eq!(Transcript::open(&path).unwrap().records().len(), 2);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(
+            b"garbage\n{\"seq\":9,\"at_ms\":9,\"body\":{\"kind\":\"rewind\",\"to_seq\":1}}\n",
+        )
+        .unwrap();
+        drop(file);
+        assert_eq!(
+            Transcript::open(&path).err().unwrap().reason,
+            "transcript has a corrupt record"
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn rewinds_void_later_records() {
+        let record = |seq, body| TranscriptRecord {
+            seq,
+            at_ms: 0,
+            model: None,
+            body,
+        };
+        let records = [
+            record(1, user("a")),
+            record(2, user("b")),
+            record(3, RecordBody::Rewind { to_seq: 1 }),
+            record(4, user("c")),
+        ];
+        let seqs: Vec<u64> = effective(&records)
+            .iter()
+            .map(|record| record.seq)
+            .collect();
+        assert_eq!(seqs, [1, 4]);
+    }
+}
