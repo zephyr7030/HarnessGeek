@@ -17,11 +17,20 @@ const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
 /// - An incomplete assistant record (a failed stream) is never sent.
 /// - An `ask_user` answer is that call's tool result.
 /// - Every tool call must have its result; a missing one is an error, never filled in here.
+/// - Tool results up to `cleared_through` are replaced by a placeholder naming the record, and
+///   only the newest screenshot is sent (agent.md §6).
 pub fn messages(
     records: &[TranscriptRecord],
     resolve: &dyn Fn(&str) -> Part,
+    cleared_through: u64,
 ) -> Result<Vec<Message>, DomainError> {
     let records = effective(records);
+    let newest_image = records
+        .iter()
+        .rev()
+        .find(|record| matches!(&record.body, RecordBody::ToolResult { images, .. } if !images.is_empty()))
+        .map_or(0, |record| record.seq);
+    let mut tool_names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
     let summary = records.iter().rev().find_map(|record| match &record.body {
         RecordBody::Summary { text, last_seq, .. } => Some((text, *last_seq)),
         _ => None,
@@ -77,6 +86,7 @@ pub fn messages(
                 tool,
                 arguments,
             } => {
+                tool_names.insert(call_id, tool);
                 let assistant = builder.assistant.as_mut().ok_or_else(|| {
                     DomainError::new(
                         ErrorCode::InternalError,
@@ -95,8 +105,26 @@ pub fn messages(
                 output,
                 images,
             } => {
-                let mut content = vec![Part::Text(output_text(output))];
-                content.extend(images.iter().map(|name| resolve(name)));
+                let content = if record.seq <= cleared_through {
+                    vec![Part::Text(format!(
+                        "[cleared: output of {}, record #{}; session read can recover it]",
+                        tool_names
+                            .get(call_id.as_str())
+                            .copied()
+                            .unwrap_or("a tool"),
+                        record.seq
+                    ))]
+                } else {
+                    let mut content = vec![Part::Text(output_text(output))];
+                    if record.seq == newest_image {
+                        content.extend(images.iter().map(|name| resolve(name)));
+                    } else if !images.is_empty() {
+                        content.push(Part::Text(
+                            "[an earlier screenshot, no longer shown]".into(),
+                        ));
+                    }
+                    content
+                };
                 builder.results.push(ToolResult {
                     call_id: call_id.clone(),
                     content,
@@ -258,7 +286,7 @@ mod tests {
                 error: None,
             },
         ]);
-        let messages = messages(&records, &resolve).unwrap();
+        let messages = messages(&records, &resolve, 0).unwrap();
         assert_eq!(messages.len(), 5);
         let Message::ToolResults(results) = &messages[2] else {
             panic!("{:?}", messages[2])
@@ -307,7 +335,7 @@ mod tests {
                 answers_call: None,
             },
         ]);
-        let messages = messages(&records, &resolve).unwrap();
+        let messages = messages(&records, &resolve, 0).unwrap();
         assert_eq!(
             messages,
             [
@@ -338,8 +366,82 @@ mod tests {
             user("next", UserSource::User),
         ]);
         assert_eq!(
-            messages(&records, &resolve).unwrap_err().reason,
+            messages(&records, &resolve, 0).unwrap_err().reason,
             "a tool call has no result"
+        );
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    use contract::ToolOutcome;
+    use serde_json::json;
+
+    #[test]
+    fn cleared_results_and_older_screenshots_become_placeholders() {
+        let mut seq = 0;
+        let mut record = |body| {
+            seq += 1;
+            TranscriptRecord {
+                seq,
+                at_ms: 0,
+                model: None,
+                body,
+            }
+        };
+        let call = |id: &str, tool: &str| RecordBody::ToolCall {
+            call_id: id.into(),
+            tool: tool.into(),
+            arguments: json!({}),
+        };
+        let result = |id: &str, images: &[&str]| RecordBody::ToolResult {
+            call_id: id.into(),
+            outcome: ToolOutcome::Ok,
+            output: json!(format!("out {id}")),
+            images: images.iter().map(|name| name.to_string()).collect(),
+        };
+        let records = vec![
+            record(RecordBody::User {
+                text: "go".into(),
+                attachments: vec![],
+                source: contract::UserSource::User,
+                answers_call: None,
+            }),
+            record(RecordBody::Assistant {
+                thinking: vec![],
+                text: String::new(),
+                complete: true,
+                thinking_ms: None,
+                usage: None,
+            }),
+            record(call("a", "command")),
+            record(call("b", "visual")),
+            record(call("c", "visual")),
+            record(result("a", &[])),
+            record(result("b", &["old.jpg"])),
+            record(result("c", &["new.jpg"])),
+        ];
+        let messages = messages(&records, &|name| Part::Text(format!("<{name}>")), 6).unwrap();
+        let Message::ToolResults(results) = &messages[2] else {
+            panic!()
+        };
+        assert_eq!(
+            results[0].content,
+            [Part::Text(
+                "[cleared: output of command, record #6; session read can recover it]".into()
+            )]
+        );
+        assert_eq!(
+            results[1].content,
+            [
+                Part::Text("out b".into()),
+                Part::Text("[an earlier screenshot, no longer shown]".into())
+            ]
+        );
+        assert_eq!(
+            results[2].content,
+            [Part::Text("out c".into()), Part::Text("<new.jpg>".into())]
         );
     }
 }

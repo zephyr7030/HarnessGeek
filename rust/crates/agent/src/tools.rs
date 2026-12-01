@@ -101,11 +101,12 @@ const AGENT_TOOLS: [(&str, &[&str], &str); 4] = [
     ),
     (
         "session",
-        &["list", "read", "create", "rename", "stop"],
+        &["list", "read", "create", "rename", "compact", "stop"],
         "Other conversations on this device. list: all of them. read: a conversation's summary \
          and latest records (yours too, to recover cleared tool output by seq). create: start a \
-         new conversation that runs on its own; you do not get its result. rename. stop: stop \
-         another conversation's run.",
+         new conversation that runs on its own; you do not get its result. rename. compact: \
+         summarize a conversation (your own one after this turn ends). stop: stop another \
+         conversation's run.",
     ),
 ];
 

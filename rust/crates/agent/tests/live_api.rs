@@ -143,3 +143,35 @@ async fn live_projected_tools_are_accepted() {
     );
     assert!(call.arguments["input"].get("run_as").is_none());
 }
+
+/// After a summary, or after thinking was off, earlier assistant tool turns carry no
+/// reasoning_content; DeepSeek requires it for tool turns of the current exchange only.
+#[tokio::test]
+#[ignore = "calls a real model API"]
+async fn live_history_without_reasoning_is_accepted() {
+    use agent::provider::ToolCall;
+    let live = live();
+    let tools = agent::tools::tool_specs().unwrap();
+    let messages = vec![
+        Message::User(vec![Part::Text(
+            "Summary of the earlier conversation:\nThe user asked for the Android version; it is 17.".into(),
+        )]),
+        Message::User(vec![Part::Text("Check the kernel version.".into())]),
+        Message::Assistant {
+            thinking: vec![],
+            text: String::new(),
+            tool_calls: vec![ToolCall {
+                id: "call_1".into(),
+                name: "command".into(),
+                arguments: json!({"action": "run", "input": {"command": "uname -r"}}),
+            }],
+        },
+        Message::ToolResults(vec![ToolResult {
+            call_id: "call_1".into(),
+            content: vec![Part::Text("{\"stdout\": \"6.6.30-android15\"}".into())],
+            is_error: false,
+        }]),
+    ];
+    let reply = ask(&live, &messages, &tools, true).await;
+    assert!(reply.text.contains("6.6.30") || !reply.tool_calls.is_empty());
+}

@@ -345,6 +345,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 - 同日（测试机 PJE110，调试版模块）：App 链路上用开发探针（`rust/crates/daemon/examples/link_probe.rs`，以调试版 App 的
   uid 经 `run-as` 运行）驱动 daemon：配置服务商、新建会话、两轮对话都在真机完成——智能体以 root 执行 shell 命令得到
   正确结果；`visual.observe` 的截图复制进会话 `blobs/`，模型看图描述了屏幕内容；轮次结束后立即发送的下一条消息被接受。
+- 同日：DeepSeek 接受旧轮次已被摘要替换、之前的助手工具调用不带 `reasoning_content` 的请求（`live_history_without_reasoning_is_accepted`）。
 
 ### 11.2 开工时验证（只决定实现细节）
 
@@ -354,7 +355,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
    不允许时由所有者在备选方案中决定。
 2. 闹钟 timerfd 加唤醒锁：休眠中自动化能否准点唤醒并执行完毕。
 3. `am start-foreground-service` 启动被强行停止的 App：能否发通知、完成 WebView 搜索。
-4. 投影后的工具定义 Anthropic 是否接受（DeepSeek 已验证，见 §11.1）；DeepSeek 在旧轮次被摘要整条替换后是否接受请求。
+4. 投影后的工具定义 Anthropic 是否接受（DeepSeek 一侧已验证，见 §11.1）。
 5. apktool 使用系统 `framework-res.apk` 反编译；`apktool b` 回编配合自编译的 aapt2、zipalign。
 6. R8 开启后 App 的运行（反射、序列化的保留规则）。
 7. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。

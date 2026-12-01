@@ -210,6 +210,10 @@ fn setup(can_ask: bool) -> TurnSetup {
         tail: "[env]".into(),
         model_ref: "p/m".into(),
         can_ask,
+        thresholds: agent::compact::Thresholds::new(
+            &agent::settings::Settings::default(),
+            1_000_000,
+        ),
     }
 }
 
@@ -228,7 +232,7 @@ async fn a_tool_turn_runs_to_its_answer() {
         reply("done", &[]),
     ]);
     let tools = tools(Duration::ZERO);
-    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     assert_eq!(outcome, TurnOutcome::Completed);
@@ -279,6 +283,7 @@ async fn retryable_failures_retry_and_keep_partial_output_incomplete() {
         &fixture.session(),
         &setup(true),
         &model,
+        &model,
         &tools(Duration::ZERO),
     )
     .await
@@ -309,6 +314,7 @@ async fn a_fatal_failure_ends_the_turn_failed() {
         &fixture.session(),
         &setup(true),
         &model,
+        &model,
         &tools(Duration::ZERO),
     )
     .await
@@ -332,6 +338,7 @@ async fn retries_run_out_after_three() {
         &fixture.session(),
         &setup(true),
         &model,
+        &model,
         &tools(Duration::ZERO),
     )
     .await
@@ -348,7 +355,7 @@ async fn ask_user_waits_and_the_answer_resumes_the_turn() {
         reply("cleaned", &[]),
     ]);
     let tools = tools(Duration::ZERO);
-    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     assert_eq!(
@@ -376,7 +383,7 @@ async fn ask_user_waits_and_the_answer_resumes_the_turn() {
         let answer = answer_record(transcript.records(), "yes".into()).unwrap();
         transcript.append(1, None, answer).unwrap();
     }
-    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     assert_eq!(outcome, TurnOutcome::Completed);
@@ -401,6 +408,7 @@ async fn automation_runs_cannot_ask() {
     let outcome = run_turn(
         &fixture.session(),
         &setup(false),
+        &model,
         &model,
         &tools(Duration::ZERO),
     )
@@ -429,7 +437,7 @@ async fn stop_cancels_the_running_tool_and_ends_the_turn() {
             fixture.control.stop();
         })
     };
-    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     stopper.await.unwrap();
@@ -472,6 +480,7 @@ async fn stop_during_streaming_records_the_partial_reply() {
         &fixture.session(),
         &setup(true),
         &model,
+        &model,
         &tools(Duration::ZERO),
     )
     .await
@@ -497,7 +506,7 @@ async fn an_interjection_joins_before_the_next_request() {
             fixture.control.interject("also X".into());
         })
     };
-    run_turn(&fixture.session(), &setup(true), &model, &tools)
+    run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     interjector.await.unwrap();
@@ -584,7 +593,7 @@ async fn an_answer_given_while_the_batch_runs_continues_the_turn() {
             fixture.control.answer("go ahead".into());
         })
     };
-    let outcome = run_turn(&fixture.session(), &setup(true), &model, &tools)
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
         .await
         .unwrap();
     answerer.await.unwrap();

@@ -3,6 +3,7 @@
 //! (architecture.md §4.3, §6). Operations answer at once; results arrive as events.
 
 use crate::catalog::{self, AgentDef, SkillSource};
+use crate::compact;
 use crate::prompt::{self, FixedFacts, TurnFacts};
 use crate::provider::ToolCall;
 use crate::provider::{Part, StreamEvent};
@@ -208,6 +209,7 @@ impl AgentHost {
                 self.answer(&id, message)
             }),
             "chat.retry" => id().and_then(|id| self.resume(&id)),
+            "sessions.compact" => id().and_then(|id| self.compact(&id)),
             "settings.get" => self.config.settings().map(|settings| json!(settings)),
             "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
                 .map_err(|_| DomainError::invalid("settings are invalid"))
@@ -460,6 +462,11 @@ impl AgentHost {
             let mut control = control;
             let outcome = loop {
                 let outcome = host.run(&id, &live, &control).await;
+                if control.take_compact_after()
+                    && let Err(error) = host.compact_now(&id, &live).await
+                {
+                    host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                }
                 // Messages that arrived after the turn's last look become the next turn,
                 // decided under the run lock so that none is lost or refused.
                 let mut run = lock(&live.run);
@@ -553,6 +560,15 @@ impl AgentHost {
         let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
+        let model = self.http_model(provider, spec);
+        let summary_model = self.summary_model(&settings, &providers, &model);
+        let thresholds = compact::Thresholds::new(&settings, spec.context_window);
+        // Another provider must not receive this one's reasoning: summarize everything before
+        // the turn first (architecture.md §4.1).
+        if provider_switched(lock(&live.transcript).records(), &provider.name) {
+            self.summarize(id, live, &summary_model, thresholds.summary_trigger, true)
+                .await?;
+        }
         let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
         let skills_roots = self.skill_roots(&agent);
         let (skills, _) = catalog::skills(&skills_roots);
@@ -601,13 +617,7 @@ impl AgentHost {
             tail,
             model_ref,
             can_ask: source != UserSource::Automation,
-        };
-        let model = HttpModel {
-            client: self.http.clone(),
-            protocol: provider.protocol,
-            base_url: provider.base_url.clone(),
-            api_key: provider.api_key.clone(),
-            spec: spec.clone(),
+            thresholds,
         };
         let blobs = self.sessions.blobs(id);
         let runtime_tools = RuntimeTools {
@@ -618,6 +628,7 @@ impl AgentHost {
         let tools = TurnTools {
             host: self,
             id,
+            control,
             source,
             skills,
             runtime: runtime_tools,
@@ -636,7 +647,163 @@ impl AgentHost {
             events: &events,
             control,
         };
-        runner::run_turn(&session, &setup, &model, &tools).await
+        runner::run_turn(&session, &setup, &model, &summary_model, &tools).await
+    }
+
+    fn http_model(
+        &self,
+        provider: &crate::settings::ProviderConfig,
+        spec: &crate::settings::ModelSpec,
+    ) -> HttpModel {
+        HttpModel {
+            client: self.http.clone(),
+            protocol: provider.protocol,
+            base_url: provider.base_url.clone(),
+            api_key: provider.api_key.clone(),
+            spec: spec.clone(),
+        }
+    }
+
+    /// The model that writes summaries: the configured summary model, else the session's.
+    fn summary_model(
+        &self,
+        settings: &Settings,
+        providers: &Providers,
+        session_model: &HttpModel,
+    ) -> HttpModel {
+        settings
+            .summary_model
+            .as_deref()
+            .and_then(|reference| providers.resolve(reference))
+            .map_or_else(
+                || session_model.clone(),
+                |(provider, spec)| self.http_model(provider, spec),
+            )
+    }
+
+    /// A full summary of the session: everything, or everything before the turn that is
+    /// starting (`before_turn`), appended as one `summary` record.
+    async fn summarize(
+        &self,
+        id: &UuidV4,
+        live: &Live,
+        model: &HttpModel,
+        part_tokens: u64,
+        before_turn: bool,
+    ) -> Result<(), DomainError> {
+        let range = {
+            let transcript = lock(&live.transcript);
+            let records = transcript.records();
+            let effective = crate::store::effective(records);
+            let first = effective.first().map(|record| record.seq);
+            let last = if before_turn {
+                effective
+                    .iter()
+                    .rposition(|record| {
+                        matches!(
+                            record.body,
+                            contract::RecordBody::User {
+                                source: UserSource::User
+                                    | UserSource::Automation
+                                    | UserSource::Session,
+                                ..
+                            }
+                        )
+                    })
+                    .and_then(|index| index.checked_sub(1))
+                    .map(|index| effective[index].seq)
+            } else {
+                effective.last().map(|record| record.seq)
+            };
+            match (first, last) {
+                (Some(first), Some(last)) if first <= last => {
+                    Some((first, last, compact::render(records, first, last)))
+                }
+                _ => None,
+            }
+        };
+        let Some((first_seq, last_seq, text)) = range else {
+            return Ok(());
+        };
+        let summary = compact::summarize(model, id.as_str(), &text, part_tokens)
+            .await
+            .map_err(|_| DomainError::new(ErrorCode::IoError, "the summary request failed"))?;
+        let mut transcript = lock(&live.transcript);
+        let record = transcript.append(
+            runner::now_ms(),
+            None,
+            contract::RecordBody::Summary {
+                text: summary,
+                first_seq,
+                last_seq,
+            },
+        )?;
+        self.emit_record(id, record);
+        Ok(())
+    }
+
+    /// The App's manual compaction: a full summary, run like a turn so that messages sent
+    /// meanwhile wait for it and then start the next turn.
+    fn compact(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        {
+            let mut run = lock(&live.run);
+            if run.is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "wait for the turn to end",
+                ));
+            }
+            *run = Some(Arc::new(Control::default()));
+        }
+        self.sessions_changed();
+        let host = Arc::clone(self);
+        let id = id.clone();
+        self.reactor.spawn(async move {
+            let done = host.compact_now(&id, &live).await;
+            let pending = {
+                let mut run = lock(&live.run);
+                let control = run.take();
+                control
+                    .map(|control| control.take_pending().0)
+                    .unwrap_or_default()
+            };
+            if let Err(error) = done {
+                host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+            }
+            host.sessions_changed();
+            for text in pending {
+                let _ = host.send(&id, text);
+            }
+        });
+        Ok(json!({"accepted": true}))
+    }
+
+    async fn compact_now(&self, id: &UuidV4, live: &Live) -> Result<(), DomainError> {
+        let meta = self.sessions.meta(id)?;
+        let settings = self.config.settings()?;
+        let providers = self.config.providers()?;
+        let (agents, _) =
+            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        let reference = meta
+            .model
+            .clone()
+            .or_else(|| {
+                agents
+                    .get(&meta.agent)
+                    .and_then(|agent| agent.model.clone())
+            })
+            .or_else(|| settings.default_model.clone())
+            .or_else(|| providers.first())
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no model is configured"))?;
+        let (provider, spec) = providers.resolve(&reference).ok_or_else(|| {
+            DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
+        })?;
+        let model = self.http_model(provider, spec);
+        let summary_model = self.summary_model(&settings, &providers, &model);
+        let thresholds = compact::Thresholds::new(&settings, spec.context_window);
+        self.summarize(id, live, &summary_model, thresholds.summary_trigger, false)
+            .await
     }
 
     fn skill_roots(&self, agent: &AgentDef) -> Vec<(PathBuf, SkillSource)> {
@@ -738,8 +905,12 @@ impl AgentHost {
     }
 
     fn sessions_changed(&self) {
+        self.emit_global("sessions_changed", json!({}));
+    }
+
+    fn emit_global(&self, event: &str, payload: Value) {
         let seq = self.global_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.emit(None, seq, "sessions_changed", json!({}));
+        self.events.emit(None, seq, event, payload);
     }
 }
 
@@ -747,6 +918,7 @@ impl AgentHost {
 struct TurnTools<'a> {
     host: &'a Arc<AgentHost>,
     id: &'a UuidV4,
+    control: &'a Control,
     source: UserSource,
     skills: Vec<catalog::Skill>,
     runtime: RuntimeTools,
@@ -816,6 +988,13 @@ impl TurnTools<'_> {
                 .host
                 .update_meta(&input.id, |meta| meta.title = input.title)
                 .map_err(text),
+            contract::SessionCall::Compact(input) => {
+                if input.id == *self.id {
+                    self.control.compact_after();
+                    return Ok(json!({"state": "this conversation is summarized after this turn"}));
+                }
+                self.host.compact(&input.id).map_err(text)
+            }
             contract::SessionCall::Stop(input) => {
                 if input.id == *self.id {
                     return Err("this is your own conversation: end your reply to stop".into());
@@ -911,6 +1090,18 @@ fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
             Err(_) => Part::Text("[screenshot expired; observe again if it is needed]".to_owned()),
         },
     }
+}
+
+/// Whether the latest model output since the latest summary came from another provider.
+fn provider_switched(records: &[TranscriptRecord], provider: &str) -> bool {
+    let records = crate::store::effective(records);
+    records
+        .iter()
+        .rev()
+        .take_while(|record| !matches!(record.body, contract::RecordBody::Summary { .. }))
+        .find_map(|record| record.model.as_deref())
+        .and_then(|model| model.split_once('/'))
+        .is_some_and(|(previous, _)| previous != provider)
 }
 
 /// The source of the record that opened the current turn.

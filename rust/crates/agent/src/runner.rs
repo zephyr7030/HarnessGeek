@@ -2,13 +2,13 @@
 //! until it answers; stop, interjections, `ask_user` waits and retries. Concurrency across
 //! sessions is the caller's.
 
-use crate::context;
 use crate::provider::{
     self, ChatRequest, Completion, ErrorKind, Message, Part, ProviderError, StopReason,
     StreamEvent, ToolCall, ToolSpec,
 };
 use crate::settings::{Endpoint, ModelSpec, Protocol};
 use crate::store::{Transcript, effective};
+use crate::{compact, context};
 use contract::{
     ErrorCode, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource,
 };
@@ -63,6 +63,7 @@ pub trait Events: Send + Sync {
 }
 
 /// A model reached over HTTP.
+#[derive(Clone)]
 pub struct HttpModel {
     pub client: reqwest::Client,
     pub protocol: Protocol,
@@ -97,6 +98,7 @@ pub struct Control {
     notify: Notify,
     interjections: Mutex<Vec<String>>,
     answer: Mutex<Option<String>>,
+    compact_after: AtomicBool,
 }
 
 impl Control {
@@ -113,6 +115,16 @@ impl Control {
     /// Answers this turn's `ask_user` call, possibly before the turn reaches it.
     pub fn answer(&self, text: String) {
         *lock(&self.answer) = Some(text);
+    }
+
+    /// Asks for a full summary once this turn has ended (`session.compact` on itself).
+    pub fn compact_after(&self) {
+        self.compact_after.store(true, Ordering::Release);
+    }
+
+    /// Whether a summary was asked for, clearing the request.
+    pub fn take_compact_after(&self) -> bool {
+        self.compact_after.swap(false, Ordering::AcqRel)
     }
 
     /// Interjections and the answer the turn did not take before it ended.
@@ -150,6 +162,7 @@ pub struct TurnSetup {
     pub model_ref: String,
     /// False for automation runs (architecture.md §4.7).
     pub can_ask: bool,
+    pub thresholds: compact::Thresholds,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -187,6 +200,7 @@ pub async fn run_turn(
     session: &Session<'_>,
     setup: &TurnSetup,
     model: &dyn Model,
+    summary_model: &dyn Model,
     tools: &dyn Tools,
 ) -> Result<TurnOutcome, DomainError> {
     let model_ref = Some(setup.model_ref.as_str());
@@ -199,7 +213,19 @@ pub async fn run_turn(
             session.end(TurnEndStatus::Stopped, None)?;
             return Ok(TurnOutcome::Stopped);
         }
-        let mut messages = context::messages(lock(session.transcript).records(), session.resolve)?;
+        let cleared = match compact_if_needed(session, setup, summary_model).await? {
+            Ok(cleared) => cleared,
+            Err(message) => {
+                session.end(TurnEndStatus::Failed, Some(message.clone()))?;
+                return Ok(TurnOutcome::Failed(message));
+            }
+        };
+        if session.control.stopped() {
+            session.end(TurnEndStatus::Stopped, None)?;
+            return Ok(TurnOutcome::Stopped);
+        }
+        let mut messages =
+            context::messages(lock(session.transcript).records(), session.resolve, cleared)?;
         attach_tail(&mut messages, &setup.tail);
         let completion = match request_model(session, setup, model, &messages).await? {
             Requested::Done(completion) => completion,
@@ -304,6 +330,52 @@ pub async fn run_turn(
             }
             return Ok(TurnOutcome::Waiting { call_id });
         }
+    }
+}
+
+/// The cleared-results watermark for the next request, after a fallback summary when the
+/// context is still over its trigger (agent.md §6). The inner error is a failed summary.
+async fn compact_if_needed(
+    session: &Session<'_>,
+    setup: &TurnSetup,
+    summary_model: &dyn Model,
+) -> Result<Result<u64, String>, DomainError> {
+    let thresholds = &setup.thresholds;
+    let (cleared, pending) = {
+        let transcript = lock(session.transcript);
+        let records = transcript.records();
+        let cleared = compact::cleared_through(records, thresholds);
+        let over =
+            compact::estimated_input(records, &setup.system, cleared) >= thresholds.summary_trigger;
+        let pending = over
+            .then(|| compact::fallback_boundary(records, thresholds.summary_keep))
+            .flatten()
+            .map(|(first, last)| (first, last, compact::render(records, first, last)));
+        (cleared, pending)
+    };
+    let Some((first_seq, last_seq, text)) = pending else {
+        return Ok(Ok(cleared));
+    };
+    let summary = tokio::select! {
+        summary = compact::summarize(summary_model, session.id, &text, thresholds.summary_trigger) => summary,
+        () = session.control.wait_stop() => return Ok(Ok(cleared)),
+    };
+    match summary {
+        Ok(text) => {
+            session.append(
+                None,
+                RecordBody::Summary {
+                    text,
+                    first_seq,
+                    last_seq,
+                },
+            )?;
+            Ok(Ok(compact::cleared_through(
+                lock(session.transcript).records(),
+                thresholds,
+            )))
+        }
+        Err(message) => Ok(Err(message)),
     }
 }
 

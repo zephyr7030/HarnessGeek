@@ -499,3 +499,115 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn manual_compaction_and_a_provider_switch_summarize_the_history() {
+    let reply = |text: &'static str| -> Vec<&'static str> {
+        let event: &'static str = Box::leak(format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"{text}"}},"finish_reason":"stop"}}]}}"#).into_boxed_str());
+        vec![event, "[DONE]"]
+    };
+    let (base_url, bodies) = serve(vec![
+        reply("first answer"),
+        reply("SUMMARY ONE"),
+        reply("second answer"),
+        reply("SUMMARY TWO"),
+        reply("third answer"),
+    ]);
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload)
+            .expect("known operation")
+            .unwrap()
+    };
+    let model = json!([{"name": "m", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]);
+    call(
+        "providers.set",
+        json!({"providers": [
+            {"name": "a", "protocol": "openai", "base_url": base_url, "api_key": "k", "models": model},
+            {"name": "b", "protocol": "openai", "base_url": base_url, "api_key": "k", "models": model},
+        ]}),
+    );
+    let id = call("sessions.create", json!({}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "remember 42"}));
+    wait_idle(&host);
+    call("sessions.compact", json!({"id": id}));
+    std::thread::sleep(Duration::from_millis(50));
+    wait_idle(&host);
+    call("chat.send", json!({"id": id, "text": "what number?"}));
+    wait_idle(&host);
+    // Switching provider summarizes everything before the new turn.
+    call("sessions.configure", json!({"id": id, "model": "b/m"}));
+    call("chat.send", json!({"id": id, "text": "and now?"}));
+    wait_idle(&host);
+
+    let bodies = bodies.lock().unwrap();
+    let summary_request: Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert!(
+        summary_request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("Summarize the conversation")
+    );
+    assert!(
+        summary_request["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("User: remember 42")
+    );
+    assert!(summary_request.get("tools").is_none());
+    let after_compaction: Value = serde_json::from_str(&bodies[2]).unwrap();
+    let messages = after_compaction["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert!(
+        messages[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("SUMMARY ONE")
+    );
+    assert!(messages[2]["content"].to_string().contains("what number?"));
+    let switch_summary: Value = serde_json::from_str(&bodies[3]).unwrap();
+    let rendered = switch_summary["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        rendered.contains("Earlier summary:\nSUMMARY ONE") && rendered.contains("what number?")
+    );
+    assert!(!rendered.contains("and now?"));
+    let after_switch: Value = serde_json::from_str(&bodies[4]).unwrap();
+    let messages = after_switch["messages"].as_array().unwrap();
+    assert!(
+        messages[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("SUMMARY TWO")
+    );
+    assert!(
+        messages.last().unwrap()["content"]
+            .to_string()
+            .contains("and now?")
+    );
+    let snapshot = call("session.snapshot", json!({"id": id}));
+    assert_eq!(
+        snapshot["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|record| record["body"]["kind"] == "summary")
+            .count(),
+        2
+    );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -6,7 +6,12 @@ use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "action",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum AskUserCall {
     Ask(AskUserInput),
 }
@@ -22,7 +27,12 @@ pub struct AskUserInput {
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "action",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum SkillCall {
     Load(SkillLoadInput),
 }
@@ -37,7 +47,12 @@ pub struct SkillLoadInput {
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "action",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum FetchCall {
     Get(FetchGetInput),
 }
@@ -50,12 +65,18 @@ pub struct FetchGetInput {
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "action",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum SessionCall {
     List(SessionListInput),
     Read(SessionReadInput),
     Create(SessionCreateInput),
     Rename(SessionRenameInput),
+    Compact(SessionTargetInput),
     Stop(SessionTargetInput),
 }
 
