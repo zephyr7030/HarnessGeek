@@ -346,13 +346,16 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
   uid 经 `run-as` 运行）驱动 daemon：配置服务商、新建会话、两轮对话都在真机完成——智能体以 root 执行 shell 命令得到
   正确结果；`visual.observe` 的截图复制进会话 `blobs/`，模型看图描述了屏幕内容；轮次结束后立即发送的下一条消息被接受。
 - 同日：DeepSeek 接受旧轮次已被摘要替换、之前的助手工具调用不带 `reasoning_content` 的请求（`live_history_without_reasoning_is_accepted`）。
+- 2026-12-02（测试机 PJE110，KernelSU）：按 ui.md 重做的调试版 App 作为 `untrusted_app` 监听 abstract socket，root daemon
+  连接成功；在 App 里完成多轮对话：工具调用行、思考折叠、`filesystem` 写入与编辑的增删行数和 diff 页、`ask_user`
+  提问卡片作答后继续、Markdown 渲染、新消息跟随到底部、首条消息作为默认标题、服务商不填密钥保存后原密钥保留。
 
 ### 11.2 开工时验证（只决定实现细节）
 
 按依赖顺序：
 
 1. App（`untrusted_app`）连接 root 进程 abstract socket 是否被 SELinux 允许——Magisk、KernelSU、APatch 各测一次；
-   不允许时由所有者在备选方案中决定。
+   不允许时由所有者在备选方案中决定。KernelSU 已通过（§11.1），Magisk、APatch 待测。
 2. 闹钟 timerfd 加唤醒锁：休眠中自动化能否准点唤醒并执行完毕。
 3. `am start-foreground-service` 启动被强行停止的 App：能否发通知、完成 WebView 搜索。
 4. 投影后的工具定义 Anthropic 是否接受（DeepSeek 一侧已验证，见 §11.1）。
