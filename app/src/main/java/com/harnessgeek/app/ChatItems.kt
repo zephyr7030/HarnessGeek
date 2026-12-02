@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
@@ -374,24 +376,39 @@ private fun CodeBox(label: String, text: String) {
     }
 }
 
+/**
+ * A question from the model: its text, then its options as a list to pick from, the last row
+ * for an answer of one's own. Once answered, the list stays with the answer checked.
+ */
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
     var other by remember { mutableStateOf(false) }
-    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val open = item.answer == null && !item.cancelled
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.AutoMirrored.Outlined.HelpOutline, null, Modifier.padding(top = 2.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
             Text(item.question, style = MaterialTheme.typography.bodyLarge)
-            when {
-                item.answer != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Check, null, Modifier.size(18.dp), tint = AddedColor)
-                    Spacer(Modifier.width(6.dp))
-                    Text(item.answer, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                item.cancelled -> Text(stringResource(R.string.chat_ask_cancelled), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item.options.forEach { option -> OutlinedButton(onClick = { answer(option) }) { Text(option) } }
-                    OutlinedButton(onClick = { other = true }) { Text(stringResource(R.string.chat_ask_other)) }
-                }
+        }
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+        item.options.forEachIndexed { index, option ->
+            AskOption("${index + 1}.", option, chosen = item.answer == option, enabled = open) { answer(option) }
+            HorizontalDivider()
+        }
+        when {
+            item.cancelled -> Text(
+                stringResource(R.string.chat_ask_cancelled),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+            item.answer != null && item.answer !in item.options -> {
+                AskOption("", item.answer, chosen = true, enabled = false) {}
+                HorizontalDivider()
+            }
+            open -> {
+                AskOption("", stringResource(R.string.chat_ask_other), chosen = false, enabled = true) { other = true }
+                HorizontalDivider()
             }
         }
     }
@@ -409,6 +426,25 @@ private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
             },
             dismissButton = { TextButton(onClick = { other = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
+    }
+}
+
+/** One row of a question's list: its number, its text, and a check once it is the answer. */
+@Composable
+private fun AskOption(number: String, text: String, chosen: Boolean, enabled: Boolean, choose: () -> Unit) {
+    val color = if (enabled || chosen) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = choose).padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (number.isNotEmpty()) {
+            Text(number, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(28.dp))
+        }
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = color, modifier = Modifier.weight(1f))
+        when {
+            chosen -> Icon(Icons.Outlined.Check, stringResource(R.string.chat_ask_chosen), Modifier.size(18.dp), tint = AddedColor)
+            enabled -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

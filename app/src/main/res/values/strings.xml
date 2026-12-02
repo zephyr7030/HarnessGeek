@@ -14,6 +14,7 @@
     <string name="chat_agent">Agent</string>
     <string name="chat_arguments">Arguments</string>
     <string name="chat_ask_cancelled">Not answered: the turn was stopped</string>
+    <string name="chat_ask_chosen">Chosen</string>
     <string name="chat_ask_other">Other…</string>
     <string name="chat_attach">Attach</string>
     <string name="chat_automated">Automation</string>

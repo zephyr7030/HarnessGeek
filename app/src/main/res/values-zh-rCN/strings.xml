@@ -13,6 +13,7 @@
     <string name="chat_agent">智能体</string>
     <string name="chat_arguments">参数</string>
     <string name="chat_ask_cancelled">未回答：本轮已停止</string>
+    <string name="chat_ask_chosen">已选</string>
     <string name="chat_ask_other">其他…</string>
     <string name="chat_attach">附件</string>
     <string name="chat_automated">自动化</string>
