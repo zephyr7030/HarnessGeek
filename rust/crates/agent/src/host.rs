@@ -278,6 +278,11 @@ impl AgentHost {
             "providers.get" => self.config.providers().map(|providers| masked(&providers)),
             "providers.set" => self.set_providers(payload),
             "agents.list" => Ok(self.agents_view()),
+            "storage.usage" => self.storage_usage(),
+            "storage.clear" => payload["kind"]
+                .as_str()
+                .ok_or_else(|| DomainError::invalid("kind is required"))
+                .and_then(|kind| self.storage_clear(kind)),
             "skills.list" => self.skills_view(),
             _ => return None,
         })
@@ -354,6 +359,79 @@ impl AgentHost {
         self.sessions.delete(id)?;
         self.sessions_changed();
         Ok(json!({"deleted": true}))
+    }
+
+    /// What HarnessGeek keeps on the phone, by kind (ui.md §4 运行): screenshots and attachments
+    /// in the sessions, the conversations themselves, and the Runtime's own cache, which expires
+    /// by itself within a day and is shown only.
+    fn storage_usage(&self) -> Result<Value, DomainError> {
+        let mut screenshots = Usage::default();
+        let mut attachments = Usage::default();
+        let mut conversations = Usage::default();
+        for (id, _) in self.sessions.list()? {
+            let blobs = self.sessions.blobs(&id);
+            for (name, size) in files_in(&blobs) {
+                if name.starts_with(UPLOAD_PREFIX) {
+                    attachments.add(size);
+                } else {
+                    screenshots.add(size);
+                }
+            }
+            let directory = blobs.parent().map(Path::to_path_buf).unwrap_or_default();
+            conversations.files += 1;
+            conversations.bytes += files_in(&directory).map(|(_, size)| size).sum::<u64>();
+        }
+        let cache = tree_usage(&self.base.join("artifacts"));
+        Ok(json!({
+            "screenshots": screenshots,
+            "attachments": attachments,
+            "conversations": conversations,
+            "runtime_cache": cache,
+        }))
+    }
+
+    /// Clears one kind from every session that is not running; a running session keeps its files.
+    fn storage_clear(&self, kind: &str) -> Result<Value, DomainError> {
+        let running = |id: &UuidV4| {
+            lock(&self.live)
+                .get(id.as_str())
+                .is_some_and(|session| lock(&session.run).is_some())
+        };
+        let mut removed = Usage::default();
+        let mut skipped = 0;
+        for (id, _) in self.sessions.list()? {
+            if running(&id) {
+                skipped += 1;
+                continue;
+            }
+            match kind {
+                "screenshots" | "attachments" => {
+                    let blobs = self.sessions.blobs(&id);
+                    for (name, size) in files_in(&blobs) {
+                        if name.starts_with(UPLOAD_PREFIX) == (kind == "attachments")
+                            && std::fs::remove_file(blobs.join(&name)).is_ok()
+                        {
+                            removed.add(size);
+                        }
+                    }
+                }
+                "conversations" => {
+                    let directory = self.sessions.blobs(&id);
+                    let size = directory
+                        .parent()
+                        .map_or(Usage::default(), tree_usage)
+                        .bytes;
+                    // A run may have started since the check: it keeps its session.
+                    if self.delete(&id).is_ok() {
+                        removed.add(size);
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                _ => return Err(DomainError::invalid("unknown storage kind")),
+            }
+        }
+        Ok(json!({"removed": removed, "skipped_running": skipped}))
     }
 
     fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
@@ -1466,6 +1544,48 @@ fn safe_file_name(name: &str) -> String {
     } else {
         kept
     }
+}
+
+/// Bytes and file count of one kind of stored file.
+#[derive(Default, serde::Serialize)]
+struct Usage {
+    bytes: u64,
+    files: u64,
+}
+
+impl Usage {
+    fn add(&mut self, size: u64) {
+        self.bytes += size;
+        self.files += 1;
+    }
+}
+
+/// The regular files directly in `directory`, with their sizes; none when it is missing.
+fn files_in(directory: &Path) -> impl Iterator<Item = (String, u64)> {
+    std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((entry.file_name().to_string_lossy().into_owned(), metadata.len()))
+        })
+}
+
+/// Everything under `directory`, recursively.
+fn tree_usage(directory: &Path) -> Usage {
+    let mut usage = Usage::default();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
+            match entry.metadata() {
+                Ok(metadata) if metadata.is_dir() => pending.push(entry.path()),
+                Ok(metadata) => usage.add(metadata.len()),
+                Err(_) => {}
+            }
+        }
+    }
+    usage
 }
 
 fn is_upload_name(name: &str) -> bool {

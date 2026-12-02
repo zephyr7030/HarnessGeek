@@ -809,6 +809,19 @@ fn an_uploaded_attachment_goes_with_the_message() {
     );
     let body = bodies.lock().unwrap()[0].clone();
     assert!(body.contains("[attached file: "), "{body}");
+
+    // Storage: a screenshot beside the attachment, counted and cleared by kind.
+    std::fs::write(path.with_file_name("shot.png"), b"png!").unwrap();
+    let usage = call("storage.usage", json!({})).unwrap();
+    assert_eq!(usage["attachments"], json!({"bytes": 11, "files": 1}));
+    assert_eq!(usage["screenshots"], json!({"bytes": 4, "files": 1}));
+    assert_eq!(usage["conversations"]["files"], 1);
+    let cleared = call("storage.clear", json!({"kind": "screenshots"})).unwrap();
+    assert_eq!(cleared["removed"], json!({"bytes": 4, "files": 1}));
+    assert!(path.exists() && !path.with_file_name("shot.png").exists());
+    assert!(call("storage.clear", json!({"kind": "everything"})).is_err());
+    call("storage.clear", json!({"kind": "conversations"})).unwrap();
+    assert_eq!(call("sessions.list", json!({})).unwrap()["sessions"], json!([]));
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

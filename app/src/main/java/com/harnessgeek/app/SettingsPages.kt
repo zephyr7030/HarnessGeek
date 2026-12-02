@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import android.text.format.Formatter
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
@@ -86,6 +87,8 @@ data class SettingsState(
     val providers: List<ProviderInfo> = emptyList(),
     val agents: List<AgentInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
+    /** `storage.usage`: bytes and files of each kind HarnessGeek keeps. */
+    val storage: JsonObject? = null,
 )
 
 /** A provider as its editor holds it; an empty key keeps the stored one (architecture.md §5.2). */
@@ -129,6 +132,27 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                         )
                     },
                 )
+            }
+        }
+    }
+
+    fun loadStorage() {
+        viewModelScope.launch {
+            attempt {
+                val usage = connection.call("storage.usage")
+                mutableState.update { it.copy(storage = usage) }
+            }
+        }
+    }
+
+    /** Clears one kind; [report] gets the bytes removed and the running conversations skipped. */
+    fun clearStorage(kind: String, report: (Long, Int) -> String) {
+        viewModelScope.launch {
+            attempt {
+                val result = connection.call("storage.clear", buildJsonObject { put("kind", kind) })
+                val removed = result.obj("removed")?.long("bytes") ?: 0
+                mutableMessages.trySend(report(removed, result.long("skipped_running")?.toInt() ?: 0))
+                mutableState.update { it.copy(storage = connection.call("storage.usage")) }
             }
         }
     }
@@ -605,6 +629,72 @@ fun NumbersPage(viewModel: SettingsViewModel, page: SettingsPage, back: () -> Un
                     supporting = state.defaults?.long(key)?.let { stringResource(R.string.settings_default_value, it) },
                 ) { values[index] = it }
             }
+            if (page == SettingsPage.Run) StorageSection(viewModel, state.storage)
         }
+    }
+}
+
+/** What HarnessGeek keeps on the phone, each kind with its size and a way to clear it. */
+@Composable
+private fun StorageSection(viewModel: SettingsViewModel, usage: JsonObject?) {
+    LaunchedEffect(Unit) { viewModel.loadStorage() }
+    val context = LocalContext.current
+    val size = { bytes: Long -> Formatter.formatShortFileSize(context, bytes) }
+    var confirming by remember { mutableStateOf<Pair<String, String>?>(null) }
+    Text(
+        stringResource(R.string.storage_title),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    listOf(
+        "screenshots" to R.string.storage_screenshots,
+        "attachments" to R.string.storage_attachments,
+        "conversations" to R.string.storage_conversations,
+        "runtime_cache" to R.string.storage_runtime_cache,
+    ).forEach { (kind, label) ->
+        val entry = usage?.obj(kind)
+        val bytes = entry?.long("bytes") ?: 0
+        val files = entry?.long("files")?.toInt() ?: 0
+        val name = stringResource(label)
+        ListItem(
+            headlineContent = { Text(name) },
+            supportingContent = {
+                Text(
+                    when {
+                        entry == null -> "…"
+                        kind == "conversations" -> stringResource(R.string.storage_conversation_count, size(bytes), files)
+                        kind == "runtime_cache" -> stringResource(R.string.storage_runtime_cache_note, size(bytes))
+                        else -> stringResource(R.string.storage_file_count, size(bytes), files)
+                    },
+                )
+            },
+            trailingContent = {
+                // The Runtime's cache expires by itself; its files may belong to a running task.
+                if (kind != "runtime_cache") {
+                    TextButton(onClick = { confirming = kind to name }, enabled = files > 0) {
+                        Text(stringResource(R.string.storage_clear))
+                    }
+                }
+            },
+        )
+    }
+    val cleared = stringResource(R.string.storage_cleared)
+    val clearedSkipping = stringResource(R.string.storage_cleared_skipping)
+    confirming?.let { (kind, name) ->
+        AlertDialog(
+            onDismissRequest = { confirming = null },
+            title = { Text(stringResource(R.string.storage_clear_title, name)) },
+            text = { Text(stringResource(R.string.storage_clear_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = null
+                    viewModel.clearStorage(kind) { removed, skipped ->
+                        if (skipped > 0) clearedSkipping.format(size(removed), skipped) else cleared.format(size(removed))
+                    }
+                }) { Text(stringResource(R.string.storage_clear)) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
     }
 }
