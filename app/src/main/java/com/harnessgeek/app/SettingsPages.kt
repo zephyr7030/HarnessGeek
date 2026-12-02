@@ -255,6 +255,8 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                                     add(
                                         buildJsonObject {
                                             put("name", provider.name)
+                                            // The daemon moves references of a renamed provider to its new name.
+                                            provider.original?.takeIf { it != provider.name }?.let { put("renamed_from", it) }
                                             put("protocol", provider.protocol)
                                             put("base_url", provider.baseUrl)
                                             if (provider.apiKey.isNotEmpty()) put("api_key", provider.apiKey)
@@ -445,8 +447,8 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     var fetching by remember { mutableStateOf(false) }
     var fetchFailure by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
-    // A renamed provider is a new one to the daemon, which keeps keys by name.
-    val needsKey = existing == null || !existing.apiKeySet || existing.name != name.trim()
+    // A renamed provider keeps its stored key: the daemon is told the name it had.
+    val needsKey = existing == null || !existing.apiKeySet
     val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() } && (!needsKey || apiKey.isNotEmpty())
     Page(
         existing?.name ?: stringResource(R.string.settings_provider_add),

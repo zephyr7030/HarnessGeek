@@ -174,6 +174,60 @@ fn the_list_reads_closed_sessions_and_survives_a_broken_one() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn renaming_or_removing_a_provider_moves_or_clears_its_references() {
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
+    let provider = |name: &str| {
+        json!({"name": name, "protocol": "openai", "base_url": "http://x", "models": [
+            {"name": "m", "vision": false, "thinking": "none", "context_window": 1000, "max_output": 100},
+        ]})
+    };
+    let mut first = provider("a");
+    first["api_key"] = json!("secret");
+    call("providers.set", json!({"providers": [first]}));
+    let mut settings = call("settings.get", json!({}))["settings"].clone();
+    settings["default_model"] = json!("a/m");
+    call("settings.set", json!({"settings": settings}));
+    let id = call("sessions.create", json!({"model": "a/m"}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let session_model = || call("sessions.list", json!({}))["sessions"][0]["model"].clone();
+
+    let mut renamed = provider("b");
+    renamed["renamed_from"] = json!("a");
+    call("providers.set", json!({"providers": [renamed]}));
+    assert_eq!(
+        call("settings.get", json!({}))["settings"]["default_model"],
+        "b/m"
+    );
+    assert_eq!(session_model(), "b/m");
+    // The key stored under the old name stays with the provider.
+    assert_eq!(
+        call("providers.get", json!({}))["providers"][0]["api_key_set"],
+        true
+    );
+
+    call("providers.set", json!({"providers": []}));
+    assert!(call("settings.get", json!({}))["settings"]["default_model"].is_null());
+    assert!(session_model().is_null());
+    let _ = id;
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn scratch() -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "harnessgeek-host-{}",

@@ -1287,13 +1287,23 @@ impl AgentHost {
         let mut incoming = payload["providers"].clone();
         // A provider sent without a key keeps the stored one: the App never reads keys back.
         let stored = self.config.providers()?;
+        let mut renames = HashMap::new();
         for provider in incoming.as_array_mut().into_iter().flatten() {
+            let renamed_from = provider
+                .as_object_mut()
+                .and_then(|fields| fields.remove("renamed_from"))
+                .and_then(|from| from.as_str().map(str::to_owned));
+            let name = provider["name"].as_str().unwrap_or_default().to_owned();
+            // A renamed provider keeps the key it had under its old name.
+            let stored_as = renamed_from.clone().unwrap_or_else(|| name.clone());
+            if let Some(from) = renamed_from.filter(|from| *from != name) {
+                renames.insert(from, name);
+            }
             if provider.get("api_key").is_none_or(Value::is_null) {
-                let name = provider["name"].as_str().unwrap_or_default();
                 let key = stored
                     .0
                     .iter()
-                    .find(|existing| existing.name == name)
+                    .find(|existing| existing.name == stored_as)
                     .map(|existing| existing.api_key.clone());
                 provider["api_key"] = json!(key.unwrap_or_default());
             }
@@ -1301,7 +1311,41 @@ impl AgentHost {
         let providers: Providers = serde_json::from_value(incoming)
             .map_err(|_| DomainError::invalid("providers are invalid"))?;
         self.config.save_providers(&providers)?;
+        self.repair_model_references(&providers, &renames)?;
         Ok(json!({"saved": true}))
+    }
+
+    /// After the providers change, a `provider/model` reference follows a renamed provider and
+    /// is cleared when its model is gone, so the default and every session fall back to the
+    /// next choice instead of failing on a name that no longer exists.
+    fn repair_model_references(
+        &self,
+        providers: &Providers,
+        renames: &HashMap<String, String>,
+    ) -> Result<(), DomainError> {
+        let repaired = |reference: &Option<String>| -> Option<String> {
+            let (provider, model) = reference.as_deref()?.split_once('/')?;
+            let provider = renames.get(provider).map_or(provider, String::as_str);
+            let candidate = format!("{provider}/{model}");
+            providers.resolve(&candidate).is_some().then_some(candidate)
+        };
+        let mut settings = self.config.settings()?;
+        let default_model = repaired(&settings.default_model);
+        let summary_model = repaired(&settings.summary_model);
+        if default_model != settings.default_model || summary_model != settings.summary_model {
+            settings.default_model = default_model;
+            settings.summary_model = summary_model;
+            self.config.save_settings(&settings)?;
+        }
+        for (id, mut meta) in self.sessions.list()? {
+            let model = repaired(&meta.model);
+            if model != meta.model {
+                meta.model = model;
+                self.sessions.save_meta(&id, &meta)?;
+            }
+        }
+        self.sessions_changed();
+        Ok(())
     }
 
     /// The models a provider offers, read from its list endpoint with the key given, or else the
