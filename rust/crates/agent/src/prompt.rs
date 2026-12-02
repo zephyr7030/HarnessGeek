@@ -133,7 +133,10 @@ pub fn environment_tail(facts: &TurnFacts<'_>) -> String {
     let source = match facts.source {
         UserSource::Automation => "an automation (ask_user is unavailable)",
         UserSource::Session => "another conversation (session.create)",
-        UserSource::User | UserSource::Interjection | UserSource::Answer => "the user",
+        UserSource::User
+        | UserSource::Interjection
+        | UserSource::Answer
+        | UserSource::Continuation => "the user",
     };
     let unknown = "unknown";
     format!(

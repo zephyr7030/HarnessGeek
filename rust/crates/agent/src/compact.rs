@@ -217,22 +217,40 @@ pub async fn summarize(
     ask(model, session_id, &summaries.join("\n\n---\n\n")).await
 }
 
+/// Retries of a summary request, made only when the service surely never ran it.
+const ASK_RETRY_LIMIT: u32 = 3;
+const ASK_RETRY_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn ask(model: &dyn Model, session_id: &str, text: &str) -> Result<String, String> {
     let messages = [Message::User(vec![Part::Text(text.to_owned())])];
     let mut ignore = |_: crate::provider::StreamEvent<'_>| {};
-    let completion = model
-        .complete(
-            ChatRequest {
-                session_id,
-                system: SUMMARY_PROMPT,
-                messages: &messages,
-                tools: &[],
-                thinking: false,
-            },
-            &mut ignore,
-        )
-        .await
-        .map_err(|error| format!("the summary request failed: {}", error.message))?;
+    let mut attempt = 0;
+    let completion = loop {
+        let result = model
+            .complete(
+                ChatRequest {
+                    session_id,
+                    system: SUMMARY_PROMPT,
+                    messages: &messages,
+                    tools: &[],
+                    thinking: false,
+                },
+                &mut ignore,
+            )
+            .await;
+        match result {
+            Ok(completion) => break completion,
+            Err(error) if error.never_ran && attempt < ASK_RETRY_LIMIT => {
+                let wait = error
+                    .retry_after
+                    .unwrap_or(std::time::Duration::from_secs(2 << attempt))
+                    .min(ASK_RETRY_WAIT_CAP);
+                attempt += 1;
+                tokio::time::sleep(wait).await;
+            }
+            Err(error) => return Err(format!("the summary request failed: {}", error.message)),
+        }
+    };
     if completion.text.trim().is_empty() {
         return Err("the summary came back empty".into());
     }

@@ -330,6 +330,7 @@ mod tests {
             RecordBody::TurnEnd {
                 status: TurnEndStatus::Completed,
                 error: None,
+                cause: None,
             },
         ]);
         let messages = messages(&records, &resolve, 0).unwrap();

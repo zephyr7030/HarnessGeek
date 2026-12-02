@@ -1,8 +1,8 @@
 //! Anthropic Messages.
 
 use super::{
-    ChatRequest, Completion, ErrorKind, Flow, Message, Part, ProtocolStream, ProviderError,
-    StopReason, StreamEvent, ToolCall, parse_arguments,
+    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
+    StreamEvent, ToolCall, parse_arguments,
 };
 use crate::settings::{Endpoint, ThinkingStyle};
 use contract::{ThinkingBlock, Usage};
@@ -292,17 +292,11 @@ impl ProtocolStream for Stream {
                 let error = &event["error"];
                 let kind = error["type"].as_str().unwrap_or_default();
                 let message = error["message"].as_str().unwrap_or(kind);
-                let retryable =
-                    matches!(kind, "overloaded_error" | "api_error" | "rate_limit_error");
-                return Err(ProviderError {
-                    kind: if retryable {
-                        ErrorKind::Retryable { retry_after: None }
-                    } else {
-                        ErrorKind::Fatal
-                    },
-                    message: format!("model stream error: {message}"),
-                    partial: Box::default(),
-                });
+                return Err(ProviderError::new(
+                    super::error::classify(None, kind, message),
+                    format!("model stream error: {message}"),
+                    Completion::default(),
+                ));
             }
             _ => {}
         }
@@ -497,7 +491,7 @@ mod tests {
             )
             .err()
             .unwrap();
-        assert!(matches!(error.kind, ErrorKind::Retryable { .. }));
+        assert!(error.retryable);
         let error = stream
             .accept(
                 r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#,
@@ -505,6 +499,6 @@ mod tests {
             )
             .err()
             .unwrap();
-        assert_eq!(error.kind, ErrorKind::Fatal);
+        assert!(!error.retryable);
     }
 }

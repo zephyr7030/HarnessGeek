@@ -3,8 +3,8 @@
 //! sessions is the caller's.
 
 use crate::provider::{
-    self, ChatRequest, Completion, ErrorKind, Message, Part, ProviderError, StopReason,
-    StreamEvent, ToolCall, ToolSpec,
+    self, ChatRequest, Completion, Failure, Message, Part, ProviderError, StopReason, StreamEvent,
+    ToolCall, ToolSpec,
 };
 use crate::settings::{Endpoint, ModelSpec, Protocol};
 use crate::store::{Transcript, effective};
@@ -28,12 +28,81 @@ use tokio::sync::Notify;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub const ASK_USER: &str = "ask_user";
-/// Waits before the retries of a failed model request (architecture.md §4.1).
-const RETRY_DELAYS: [Duration; 3] = [
-    Duration::from_secs(2),
-    Duration::from_secs(4),
-    Duration::from_secs(8),
-];
+/// Retries of a failed model request (architecture.md §4.1), after opencode's schedule: the
+/// wait doubles from two seconds up to a cap, shortened by up to a fifth at random.
+const RETRY_LIMIT: u32 = 10;
+const TIMEOUT_RETRY_LIMIT: u32 = 3;
+const RETRY_FIRST_WAIT: Duration = Duration::from_secs(2);
+const RETRY_WAIT_CAP: Duration = Duration::from_secs(10);
+/// The longest `Retry-After` honoured.
+const RETRY_AFTER_CAP: Duration = Duration::from_secs(15 * 60);
+/// Without any network the request waits on its own budget, since a phone loses signal often.
+const OFFLINE_WAIT_CAP: Duration = Duration::from_secs(30);
+const OFFLINE_BUDGET: Duration = Duration::from_secs(10 * 60);
+/// Replies cut by the output limit that one turn continues on its own.
+const CONTINUATION_LIMIT: u32 = 3;
+const CONTINUE_AFTER_OUTPUT_LIMIT: &str = "Your last reply hit the output token limit and was cut off. \
+Continue exactly where it stopped, without repeating what you already wrote. \
+Break the remaining work into smaller pieces.";
+
+/// How many more times a failed model request may run, and after what wait.
+#[derive(Default)]
+pub struct RetryBudget {
+    attempts: u32,
+    timeouts: u32,
+    offline_attempts: u32,
+    offline_waited: Duration,
+}
+
+impl RetryBudget {
+    /// The wait before the next attempt, or None when this failure ends the request.
+    pub fn next(&mut self, error: &ProviderError) -> Option<Duration> {
+        if !error.retryable {
+            return None;
+        }
+        if error.failure == Failure::Unreachable {
+            let wait = backoff(self.offline_attempts, OFFLINE_WAIT_CAP);
+            if self.offline_waited + wait > OFFLINE_BUDGET {
+                return None;
+            }
+            self.offline_attempts += 1;
+            self.offline_waited += wait;
+            return Some(wait);
+        }
+        if error.failure == Failure::Timeout {
+            if self.timeouts >= TIMEOUT_RETRY_LIMIT {
+                return None;
+            }
+            self.timeouts += 1;
+        }
+        if self.attempts >= RETRY_LIMIT {
+            return None;
+        }
+        let mut wait = jitter(backoff(self.attempts, RETRY_WAIT_CAP));
+        if let Some(after) = error.retry_after {
+            wait = wait.max(after.min(RETRY_AFTER_CAP));
+        }
+        self.attempts += 1;
+        Some(wait)
+    }
+
+    /// Attempts made so far, counting both budgets.
+    pub fn attempts(&self) -> u32 {
+        self.attempts + self.offline_attempts
+    }
+}
+
+fn backoff(attempt: u32, cap: Duration) -> Duration {
+    RETRY_FIRST_WAIT
+        .saturating_mul(1 << attempt.min(16))
+        .min(cap)
+}
+
+/// Up to a fifth off, so sessions that failed together do not retry together.
+fn jitter(wait: Duration) -> Duration {
+    let random = uuid::Uuid::new_v4().as_u128() % 1000;
+    wait.mul_f64(1.0 - random as f64 / 5000.0)
+}
 
 pub trait Model: Send + Sync {
     fn complete<'a>(
@@ -60,6 +129,8 @@ pub trait Tools: Send + Sync {
 pub trait Events: Send + Sync {
     fn delta(&self, event: &StreamEvent<'_>);
     fn record(&self, record: &TranscriptRecord);
+    /// A model request failed and runs again after `delay`; what it streamed is dropped.
+    fn retry(&self, _attempt: u32, _delay: Duration, _error: &ProviderError) {}
 }
 
 /// A model reached over HTTP.
@@ -190,7 +261,24 @@ impl Session<'_> {
     }
 
     fn end(&self, status: TurnEndStatus, error: Option<String>) -> Result<(), DomainError> {
-        self.append(None, RecordBody::TurnEnd { status, error })
+        self.end_with(status, error, None)
+    }
+
+    fn end_with(
+        &self,
+        status: TurnEndStatus,
+        error: Option<String>,
+        cause: Option<Failure>,
+    ) -> Result<(), DomainError> {
+        let cause = cause.map(|failure| failure.code().to_owned());
+        self.append(
+            None,
+            RecordBody::TurnEnd {
+                status,
+                error,
+                cause,
+            },
+        )
     }
 }
 
@@ -204,6 +292,10 @@ pub async fn run_turn(
     tools: &dyn Tools,
 ) -> Result<TurnOutcome, DomainError> {
     let model_ref = Some(setup.model_ref.as_str());
+    // A request the model refused as too long gets one fallback summary and one more try.
+    let mut summarize_now = false;
+    let mut overflow_retried = false;
+    let mut continuations = 0;
     loop {
         let interjections = std::mem::take(&mut *lock(&session.control.interjections));
         for text in interjections {
@@ -213,7 +305,8 @@ pub async fn run_turn(
             session.end(TurnEndStatus::Stopped, None)?;
             return Ok(TurnOutcome::Stopped);
         }
-        let cleared = match compact_if_needed(session, setup, summary_model).await? {
+        let force = std::mem::take(&mut summarize_now);
+        let cleared = match compact_if_needed(session, setup, summary_model, force).await? {
             Ok(cleared) => cleared,
             Err(message) => {
                 session.end(TurnEndStatus::Failed, Some(message.clone()))?;
@@ -233,11 +326,23 @@ pub async fn run_turn(
                 session.end(TurnEndStatus::Stopped, None)?;
                 return Ok(TurnOutcome::Stopped);
             }
-            Requested::Failed(message) => {
-                session.end(TurnEndStatus::Failed, Some(message.clone()))?;
-                return Ok(TurnOutcome::Failed(message));
+            Requested::Failed(error)
+                if error.failure == Failure::ContextOverflow && !overflow_retried =>
+            {
+                overflow_retried = true;
+                summarize_now = true;
+                continue;
+            }
+            Requested::Failed(error) => {
+                session.end_with(
+                    TurnEndStatus::Failed,
+                    Some(error.message.clone()),
+                    Some(error.failure),
+                )?;
+                return Ok(TurnOutcome::Failed(error.message));
             }
         };
+        overflow_retried = false;
         session.append(
             model_ref,
             RecordBody::Assistant {
@@ -267,8 +372,19 @@ pub async fn run_turn(
             if !lock(&session.control.interjections).is_empty() {
                 continue;
             }
-            let error = (completion.stop == Some(StopReason::MaxTokens))
-                .then(|| "the reply reached the maximum output length".to_owned());
+            let cut = completion.stop == Some(StopReason::MaxTokens);
+            if cut && continuations < CONTINUATION_LIMIT {
+                continuations += 1;
+                session.append(
+                    None,
+                    user_record(
+                        CONTINUE_AFTER_OUTPUT_LIMIT.to_owned(),
+                        UserSource::Continuation,
+                    ),
+                )?;
+                continue;
+            }
+            let error = cut.then(|| "the reply reached the maximum output length".to_owned());
             session.end(TurnEndStatus::Completed, error)?;
             return Ok(TurnOutcome::Completed);
         }
@@ -339,14 +455,16 @@ async fn compact_if_needed(
     session: &Session<'_>,
     setup: &TurnSetup,
     summary_model: &dyn Model,
+    force: bool,
 ) -> Result<Result<u64, String>, DomainError> {
     let thresholds = &setup.thresholds;
     let (cleared, pending) = {
         let transcript = lock(session.transcript);
         let records = transcript.records();
         let cleared = compact::cleared_through(records, thresholds);
-        let over =
-            compact::estimated_input(records, &setup.system, cleared) >= thresholds.summary_trigger;
+        let over = force
+            || compact::estimated_input(records, &setup.system, cleared)
+                >= thresholds.summary_trigger;
         let pending = over
             .then(|| compact::fallback_boundary(records, thresholds.summary_keep))
             .flatten()
@@ -382,11 +500,12 @@ async fn compact_if_needed(
 enum Requested {
     Done(Completion),
     Stopped,
-    Failed(String),
+    Failed(ProviderError),
 }
 
-/// One model request with its retries. Output that arrived before a failure or a stop is
-/// recorded incomplete: shown, never sent to a model.
+/// One model request with its retries. Output of an attempt that is retried is dropped; output
+/// that arrived before the final failure or a stop is recorded incomplete: shown, never sent to
+/// a model.
 async fn request_model(
     session: &Session<'_>,
     setup: &TurnSetup,
@@ -394,7 +513,7 @@ async fn request_model(
     messages: &[Message],
 ) -> Result<Requested, DomainError> {
     let model_ref = Some(setup.model_ref.as_str());
-    let mut attempt = 0;
+    let mut budget = RetryBudget::default();
     loop {
         let mut partial = Completion::default();
         let result = {
@@ -432,16 +551,13 @@ async fn request_model(
                 return Ok(Requested::Stopped);
             }
         };
-        record_partial(session, model_ref, &error.partial)?;
-        let retry_after = match error.kind {
-            ErrorKind::Retryable { retry_after } if attempt < RETRY_DELAYS.len() => {
-                retry_after.unwrap_or(RETRY_DELAYS[attempt])
-            }
-            _ => return Ok(Requested::Failed(error.message)),
+        let Some(wait) = budget.next(&error) else {
+            record_partial(session, model_ref, &error.partial)?;
+            return Ok(Requested::Failed(error));
         };
-        attempt += 1;
+        session.events.retry(budget.attempts(), wait, &error);
         tokio::select! {
-            () = tokio::time::sleep(retry_after) => {}
+            () = tokio::time::sleep(wait) => {}
             () = session.control.wait_stop() => return Ok(Requested::Stopped),
         }
     }
@@ -552,6 +668,7 @@ pub fn recover(transcript: &mut Transcript) -> Result<SessionState, DomainError>
                 RecordBody::TurnEnd {
                     status: TurnEndStatus::Interrupted,
                     error: None,
+                    cause: None,
                 },
             )?;
         }

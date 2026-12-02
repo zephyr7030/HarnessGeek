@@ -1,5 +1,5 @@
 use agent::provider::{
-    ChatRequest, Completion, ErrorKind, Message, Part, ProviderError, StopReason, StreamEvent,
+    ChatRequest, Completion, Failure, Message, Part, ProviderError, StopReason, StreamEvent,
     ToolCall,
 };
 use agent::runner::{
@@ -122,14 +122,21 @@ fn reply(text: &str, calls: &[(&str, &str)]) -> Result<Completion, ProviderError
     })
 }
 
-fn failure(kind: ErrorKind, partial: &str) -> Result<Completion, ProviderError> {
-    Err(ProviderError {
+fn failure(kind: Failure, partial: &str) -> Result<Completion, ProviderError> {
+    Err(ProviderError::new(
         kind,
-        message: "boom".into(),
-        partial: Box::new(Completion {
+        "boom",
+        Completion {
             text: partial.into(),
             ..Completion::default()
-        }),
+        },
+    ))
+}
+
+fn waiting(kind: Failure, retry_after: Duration) -> Result<Completion, ProviderError> {
+    failure(kind, "").map_err(|mut error| {
+        error.retry_after = Some(retry_after);
+        error
     })
 }
 
@@ -266,16 +273,11 @@ async fn a_tool_turn_runs_to_its_answer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retryable_failures_retry_and_keep_partial_output_incomplete() {
+async fn retried_attempts_leave_no_partial_output_and_honour_retry_after() {
     let fixture = Fixture::new("hi");
     let model = Scripted::new(vec![
-        failure(ErrorKind::Retryable { retry_after: None }, "par"),
-        failure(
-            ErrorKind::Retryable {
-                retry_after: Some(Duration::from_secs(30)),
-            },
-            "",
-        ),
+        failure(Failure::Overloaded, "par"),
+        waiting(Failure::RateLimit, Duration::from_secs(30)),
         reply("whole", &[]),
     ]);
     let started = tokio::time::Instant::now();
@@ -289,27 +291,17 @@ async fn retryable_failures_retry_and_keep_partial_output_incomplete() {
     .await
     .unwrap();
     assert_eq!(outcome, TurnOutcome::Completed);
-    assert_eq!(started.elapsed(), Duration::from_secs(32));
-    assert_eq!(
-        fixture.kinds(),
-        ["user", "assistant", "assistant", "turn_end"]
-    );
-    let records = fixture.transcript.lock().unwrap();
-    assert!(matches!(
-        records.records()[1].body,
-        RecordBody::Assistant {
-            complete: false,
-            ..
-        }
-    ));
-    // The incomplete output is never sent back.
+    // About two seconds, shortened by jitter, then the thirty the service asked for.
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(31_600) && elapsed <= Duration::from_secs(32));
+    assert_eq!(fixture.kinds(), ["user", "assistant", "turn_end"]);
     assert_eq!(model.requests.lock().unwrap()[2].len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_fatal_failure_ends_the_turn_failed() {
+async fn the_last_failure_keeps_its_partial_output_and_names_its_cause() {
     let fixture = Fixture::new("hi");
-    let model = Scripted::new(vec![failure(ErrorKind::Fatal, "")]);
+    let model = Scripted::new(vec![failure(Failure::Auth, "par")]);
     let outcome = run_turn(
         &fixture.session(),
         &setup(true),
@@ -320,20 +312,79 @@ async fn a_fatal_failure_ends_the_turn_failed() {
     .await
     .unwrap();
     assert_eq!(outcome, TurnOutcome::Failed("boom".into()));
+    assert_eq!(fixture.kinds(), ["user", "assistant", "turn_end"]);
     assert_eq!(
         fixture.last(),
         RecordBody::TurnEnd {
             status: TurnEndStatus::Failed,
-            error: Some("boom".into())
+            error: Some("boom".into()),
+            cause: Some("auth".into()),
         }
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn retries_run_out_after_three() {
+async fn retries_run_out_after_ten_and_timeouts_after_three() {
+    for (kind, requests) in [(Failure::Overloaded, 11), (Failure::Timeout, 4)] {
+        let fixture = Fixture::new("hi");
+        let model = Scripted::new((0..requests).map(|_| failure(kind, "")).collect());
+        let outcome = run_turn(
+            &fixture.session(),
+            &setup(true),
+            &model,
+            &model,
+            &tools(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, TurnOutcome::Failed("boom".into()));
+        assert_eq!(model.requests.lock().unwrap().len(), requests);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_network_the_request_waits_on_its_own_budget() {
     let fixture = Fixture::new("hi");
-    let retryable = || failure(ErrorKind::Retryable { retry_after: None }, "");
-    let model = Scripted::new(vec![retryable(), retryable(), retryable(), retryable()]);
+    let mut replies: Vec<_> = (0..20).map(|_| failure(Failure::Unreachable, "")).collect();
+    replies.push(reply("back", &[]));
+    let model = Scripted::new(replies);
+    let started = tokio::time::Instant::now();
+    let outcome = run_turn(
+        &fixture.session(),
+        &setup(true),
+        &model,
+        &model,
+        &tools(Duration::ZERO),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    // 2 + 4 + 8 + 16, then thirty seconds apart: far more than the ten ordinary retries.
+    assert_eq!(started.elapsed(), Duration::from_secs(30 + 16 * 30));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_context_overflow_is_summarized_and_tried_once_more() {
+    let fixture = Fixture::new("hi");
+    let model = Scripted::new(vec![
+        failure(Failure::ContextOverflow, ""),
+        reply("fits", &[]),
+    ]);
+    let outcome = run_turn(
+        &fixture.session(),
+        &setup(true),
+        &model,
+        &model,
+        &tools(Duration::ZERO),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    let fixture = Fixture::new("hi");
+    let model = Scripted::new(vec![
+        failure(Failure::ContextOverflow, ""),
+        failure(Failure::ContextOverflow, ""),
+    ]);
     let outcome = run_turn(
         &fixture.session(),
         &setup(true),
@@ -344,7 +395,40 @@ async fn retries_run_out_after_three() {
     .await
     .unwrap();
     assert_eq!(outcome, TurnOutcome::Failed("boom".into()));
-    assert_eq!(model.requests.lock().unwrap().len(), 4);
+    assert!(matches!(
+        fixture.last(),
+        RecordBody::TurnEnd { cause: Some(cause), .. } if cause == "context_overflow"
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reply_cut_by_the_output_limit_is_continued() {
+    let fixture = Fixture::new("write a lot");
+    let cut = Ok(Completion {
+        text: "first half".into(),
+        stop: Some(StopReason::MaxTokens),
+        ..Completion::default()
+    });
+    let model = Scripted::new(vec![cut, reply("second half", &[])]);
+    let outcome = run_turn(
+        &fixture.session(),
+        &setup(true),
+        &model,
+        &model,
+        &tools(Duration::ZERO),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert_eq!(
+        fixture.kinds(),
+        ["user", "assistant", "user", "assistant", "turn_end"]
+    );
+    let requests = model.requests.lock().unwrap();
+    let Some(Message::User(parts)) = requests[1].last() else {
+        panic!("the continuation is the newest message");
+    };
+    assert!(matches!(&parts[0], Part::Text(text) if text.contains("output token limit")));
 }
 
 #[tokio::test(start_paused = true)]
@@ -459,7 +543,8 @@ async fn stop_cancels_the_running_tool_and_ends_the_turn() {
         fixture.last(),
         RecordBody::TurnEnd {
             status: TurnEndStatus::Stopped,
-            error: None
+            error: None,
+            cause: None,
         }
     );
 }
@@ -573,7 +658,8 @@ fn recovery_cancels_open_calls_and_ends_the_turn_interrupted() {
         transcript.records().last().unwrap().body,
         RecordBody::TurnEnd {
             status: TurnEndStatus::Interrupted,
-            error: None
+            error: None,
+            cause: None,
         }
     );
 }

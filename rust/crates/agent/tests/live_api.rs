@@ -62,7 +62,7 @@ async fn ask(live: &Live, messages: &[Message], tools: &[ToolSpec], thinking: bo
         &mut |_: StreamEvent<'_>| deltas += 1,
     )
     .await
-    .unwrap_or_else(|error| panic!("{:?}: {}", error.kind, error.message));
+    .unwrap_or_else(|error| panic!("{:?}: {}", error.failure, error.message));
     println!(
         "stop={:?} deltas={deltas} thinking_blocks={} thinking_ms={:?} usage={:?} text={:?} calls={:?}",
         completion.stop,

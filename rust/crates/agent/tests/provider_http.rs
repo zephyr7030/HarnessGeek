@@ -1,5 +1,5 @@
 use agent::provider::{
-    ChatRequest, ErrorKind, Message, Part, StopReason, StreamEvent, complete, http_client,
+    ChatRequest, Failure, Message, Part, StopReason, StreamEvent, complete, http_client,
 };
 use agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
 use std::time::Duration;
@@ -153,12 +153,9 @@ async fn rate_limit_is_retryable_with_retry_after() {
     let model = model(ThinkingStyle::None);
     let (_, result) = run(&base, Protocol::Anthropic, &model).await;
     let error = result.unwrap_err();
-    assert_eq!(
-        error.kind,
-        ErrorKind::Retryable {
-            retry_after: Some(Duration::from_secs(7))
-        }
-    );
+    assert_eq!(error.failure, Failure::RateLimit);
+    assert!(error.retryable && error.never_ran);
+    assert_eq!(error.retry_after, Some(Duration::from_secs(7)));
     assert!(error.message.contains("slow down"), "{}", error.message);
 }
 
@@ -173,7 +170,8 @@ async fn bad_request_is_fatal() {
     let model = model(ThinkingStyle::None);
     let (_, result) = run(&base, Protocol::Openai, &model).await;
     let error = result.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Fatal);
+    assert_eq!(error.failure, Failure::InvalidRequest);
+    assert!(!error.retryable);
     assert!(error.message.contains("unknown model"));
 }
 
@@ -186,7 +184,8 @@ async fn a_stream_cut_midway_keeps_the_partial_text() {
     let model = model(ThinkingStyle::None);
     let (_, result) = run(&base, Protocol::Openai, &model).await;
     let error = result.unwrap_err();
-    assert!(matches!(error.kind, ErrorKind::Retryable { .. }));
+    assert_eq!(error.failure, Failure::Stream);
+    assert!(error.retryable);
     assert_eq!(error.partial.text, "half");
 }
 
@@ -194,5 +193,5 @@ async fn a_stream_cut_midway_keeps_the_partial_text() {
 async fn a_style_of_the_other_protocol_is_refused_before_any_request() {
     let model = model(ThinkingStyle::Adaptive);
     let (_, result) = run("http://127.0.0.1:9", Protocol::Openai, &model).await;
-    assert_eq!(result.unwrap_err().kind, ErrorKind::Fatal);
+    assert!(!result.unwrap_err().retryable);
 }

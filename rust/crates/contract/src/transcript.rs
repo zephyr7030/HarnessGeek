@@ -71,6 +71,9 @@ pub enum RecordBody {
         status: TurnEndStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// The class of a model failure, which the App names in its own words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<String>,
     },
 }
 
@@ -82,6 +85,8 @@ pub enum UserSource {
     Answer,
     Automation,
     Session,
+    /// Written by the runner when a reply hit the output limit: asks the model to go on.
+    Continuation,
 }
 
 /// Provider-native reasoning, returned to the same provider verbatim.

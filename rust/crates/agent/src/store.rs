@@ -305,6 +305,7 @@ mod tests {
                 RecordBody::TurnEnd {
                     status: TurnEndStatus::Completed,
                     error: None,
+                    cause: None,
                 },
             )
             .unwrap();

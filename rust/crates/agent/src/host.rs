@@ -427,6 +427,7 @@ impl AgentHost {
                 contract::RecordBody::TurnEnd {
                     status: contract::TurnEndStatus::Stopped,
                     error: None,
+                    cause: None,
                 },
             ] {
                 let record = transcript.append(runner::now_ms(), None, body)?;
@@ -777,6 +778,7 @@ impl AgentHost {
                     contract::RecordBody::TurnEnd {
                         status: contract::TurnEndStatus::Failed,
                         error: Some(error.reason.to_owned()),
+                        cause: None,
                     },
                 ) {
                     host.emit_record(&id, record);
@@ -1290,6 +1292,22 @@ impl Events for SessionEvents<'_> {
 
     fn record(&self, record: &TranscriptRecord) {
         self.host.emit_record(self.id, record);
+    }
+
+    fn retry(
+        &self,
+        attempt: u32,
+        delay: std::time::Duration,
+        error: &crate::provider::ProviderError,
+    ) {
+        let seq = lock(&self.live.transcript).next_seq();
+        let payload = json!({
+            "attempt": attempt,
+            "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            "cause": error.failure.code(),
+            "message": error.message,
+        });
+        self.host.events.emit(Some(self.id), seq, "retry", payload);
     }
 }
 

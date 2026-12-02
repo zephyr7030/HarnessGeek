@@ -217,7 +217,16 @@ impl ProtocolStream for Stream {
         let chunk: Value = serde_json::from_str(data)
             .map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
         if let Some(message) = chunk.pointer("/error/message").and_then(Value::as_str) {
-            return Err(ProviderError::retryable(
+            let code = chunk
+                .pointer("/error/code")
+                .or_else(|| chunk.pointer("/error/type"))
+                .map(|code| {
+                    code.as_str()
+                        .map_or_else(|| code.to_string(), str::to_owned)
+                })
+                .unwrap_or_default();
+            return Err(ProviderError::new(
+                super::error::classify(None, &code, message),
                 format!("model stream error: {message}"),
                 Completion::default(),
             ));
@@ -504,10 +513,7 @@ mod tests {
             &[r#"{"choices":[{"index":0,"delta":{"content":"par"}}]}"#],
         );
         let error = stream.finish(None).unwrap_err();
-        assert!(matches!(
-            error.kind,
-            super::super::ErrorKind::Retryable { .. }
-        ));
+        assert!(error.retryable);
         assert_eq!(error.partial.text, "par");
     }
 

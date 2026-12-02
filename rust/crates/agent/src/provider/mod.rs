@@ -1,10 +1,13 @@
 //! Model clients (architecture.md §4, §4.1). Each protocol turns the neutral [ChatRequest] into
 //! its own request body and its own stream back into one [Completion]; retries belong to the
-//! runner, which sees [ErrorKind].
+//! runner, which sees each failure's [Failure] class.
 
 mod anthropic;
+mod error;
 mod openai;
 mod sse;
+
+pub use error::{Failure, ProviderError};
 
 use crate::settings::{Endpoint, Protocol};
 use contract::{ThinkingBlock, Usage};
@@ -99,41 +102,6 @@ pub enum StopReason {
     Other(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ErrorKind {
-    /// Rate limits, server errors and broken streams.
-    Retryable {
-        retry_after: Option<Duration>,
-    },
-    Fatal,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ProviderError {
-    pub kind: ErrorKind,
-    pub message: String,
-    /// What arrived before the failure: shown, recorded incomplete, never sent to a model.
-    pub partial: Box<Completion>,
-}
-
-impl ProviderError {
-    fn retryable(message: impl Into<String>, partial: Completion) -> Self {
-        Self {
-            kind: ErrorKind::Retryable { retry_after: None },
-            message: message.into(),
-            partial: Box::new(partial),
-        }
-    }
-
-    fn fatal(message: impl Into<String>) -> Self {
-        Self {
-            kind: ErrorKind::Fatal,
-            message: message.into(),
-            partial: Box::default(),
-        }
-    }
-}
-
 /// The one HTTP client for model requests, on the Runtime's pinned TLS configuration.
 pub fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -178,9 +146,7 @@ pub async fn complete(
         .header(SESSION_HEADER, request.session_id)
         .send()
         .await
-        .map_err(|error| {
-            ProviderError::retryable(request_failure(&error), Completion::default())
-        })?;
+        .map_err(|error| error::transport(&error, Completion::default()))?;
     let status = response.status();
     if !status.is_success() {
         return Err(status_error(response).await);
@@ -192,8 +158,8 @@ pub async fn complete(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(error) => {
-                return Err(ProviderError::retryable(
-                    request_failure(&error),
+                return Err(error::transport(
+                    &error,
                     stream.finish_partial(clock.elapsed()),
                 ));
             }
@@ -269,41 +235,28 @@ fn join_url(base: &str, path: &str) -> String {
     format!("{}/{path}", base.trim_end_matches('/'))
 }
 
-/// The URL in the message is the configured base; the key travels in a header.
-fn request_failure(error: &reqwest::Error) -> String {
-    format!("model request failed: {error}")
-}
-
 async fn status_error(response: reqwest::Response) -> ProviderError {
-    let status = response.status();
-    let retry_after = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .map(Duration::from_secs);
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
     let body = response.bytes().await.unwrap_or_default();
     let body = &body[..body.len().min(ERROR_BODY_LIMIT)];
-    let reason = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|value| {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    let field = |pointers: &[&str]| {
+        pointers.iter().find_map(|pointer| {
             value
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+                .as_ref()?
+                .pointer(pointer)
+                .and_then(|field| match field {
+                    Value::String(text) => Some(text.clone()),
+                    Value::Number(number) => Some(number.to_string()),
+                    _ => None,
+                })
         })
+    };
+    let reason = field(&["/error/message", "/message"])
         .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
-    let message = format!("model API returned {status}: {reason}");
-    let retryable = matches!(status.as_u16(), 408 | 409 | 429 | 529) || status.is_server_error();
-    ProviderError {
-        kind: if retryable {
-            ErrorKind::Retryable { retry_after }
-        } else {
-            ErrorKind::Fatal
-        },
-        message,
-        partial: Box::default(),
-    }
+    let code = field(&["/error/code", "/error/type", "/code", "/type"]).unwrap_or_default();
+    error::from_status(status, &headers, &code, &reason)
 }
 
 /// The text of the parts, for places that take text only.

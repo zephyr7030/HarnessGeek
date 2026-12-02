@@ -196,9 +196,22 @@ fn transcript_records_keep_their_wire_shape() {
             RecordBody::TurnEnd {
                 status: TurnEndStatus::Completed,
                 error: None,
+                cause: None,
             },
         ),
         json!({"seq": 6, "at_ms": 1_764_000_000_000_i64, "body": {"kind": "turn_end", "status": "completed"}}),
+    );
+    round_trip(
+        &record(
+            7,
+            None,
+            RecordBody::TurnEnd {
+                status: TurnEndStatus::Failed,
+                error: Some("model API returned 401: bad key".into()),
+                cause: Some("auth".into()),
+            },
+        ),
+        json!({"seq": 7, "at_ms": 1_764_000_000_000_i64, "body": {"kind": "turn_end", "status": "failed", "error": "model API returned 401: bad key", "cause": "auth"}}),
     );
     assert!(
         serde_json::from_value::<TranscriptRecord>(
