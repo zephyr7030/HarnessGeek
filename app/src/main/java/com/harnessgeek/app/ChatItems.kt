@@ -1,5 +1,7 @@
 package com.harnessgeek.app
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.outlined.Share
@@ -100,8 +102,14 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Added and removed line counts are green and red, like any diff. */
-private val AddedColor = Color(0xFF2E7D32)
-private val RemovedColor = Color(0xFFC62828)
+/** Whether the theme is dark, read from its surface: colours that carry meaning need a variant per theme. */
+@Composable
+@ReadOnlyComposable
+fun darkTheme(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+// Each pair keeps at least 4.5:1 against its theme's surfaces (WCAG 2.2, text contrast).
+val AddedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFF81C995) else Color(0xFF2E7D32)
+val RemovedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFF28B82) else Color(0xFFC62828)
 
 private val PrettyJson = Json { prettyPrint = true }
 

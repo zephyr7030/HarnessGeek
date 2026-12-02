@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -167,7 +168,8 @@ private val NEW_CHAT_SWIPE = 120.dp
 private const val SWIPE_FOLLOW = 0.35f
 
 /** Waiting for an answer is shown in orange (ui.md §3). */
-private val WaitingColor = Color(0xFFF57C00)
+// At least 3:1 against the drawer in either theme (WCAG 2.2, non-text contrast).
+private val WaitingColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFF57C00) else Color(0xFFE65100)
 
 @Composable
 fun ChatRoute(
