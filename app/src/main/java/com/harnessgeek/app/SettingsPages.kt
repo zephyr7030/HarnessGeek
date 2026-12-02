@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -196,36 +198,49 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         }
     }
 
+    /**
+     * Settings and providers are each written whole, so writes go one at a time, each computed
+     * from what the one before it saved: two quick changes cannot overwrite each other.
+     */
+    private val writes = Mutex()
+
     /** Writes the whole settings object with [changes] applied; `null` clears a field. */
-    fun saveSettings(changes: Map<String, JsonElement>, done: () -> Unit = {}) {
-        val current = state.value.settings ?: return
+    fun saveSettings(changes: Map<String, JsonElement>, done: () -> Unit = {}) = updateSettings({ changes }, done)
+
+    private fun updateSettings(change: (JsonObject) -> Map<String, JsonElement>, done: () -> Unit) {
         viewModelScope.launch {
-            attempt {
-                connection.call("settings.set", buildJsonObject { put("settings", JsonObject(current + changes)) })
-                mutableState.update { it.copy(settings = JsonObject(current + changes)) }
-                done()
+            writes.withLock {
+                val current = state.value.settings ?: return@withLock
+                val next = JsonObject(current + change(current))
+                attempt {
+                    connection.call("settings.set", buildJsonObject { put("settings", next) })
+                    mutableState.update { it.copy(settings = next) }
+                    done()
+                }
             }
         }
     }
 
     fun setSkill(name: String, enabled: Boolean) {
-        val disabled = state.value.settings?.strings("disabled_skills").orEmpty().toMutableSet()
-        if (enabled) disabled -= name else disabled += name
-        saveSettings(mapOf("disabled_skills" to buildJsonArray { disabled.sorted().forEach { add(JsonPrimitive(it)) } })) {
+        updateSettings({ current ->
+            val disabled = current.strings("disabled_skills").toMutableSet()
+            if (enabled) disabled -= name else disabled += name
+            mapOf("disabled_skills" to buildJsonArray { disabled.sorted().forEach { add(JsonPrimitive(it)) } })
+        }) {
             mutableState.update { state -> state.copy(skills = state.skills.map { if (it.name == name) it.copy(enabled = enabled) else it }) }
         }
     }
 
     /** Replaces provider [index] (or appends at -1, or removes when [draft] is null) and saves all. */
-    fun saveProvider(index: Int, draft: ProviderDraft?, done: () -> Unit) {
-        val current = state.value.providers
-        val drafts = current.map { ProviderDraft(it.name, it.name, it.protocol, it.baseUrl, "", it.apiKeySet, it.models) }.toMutableList()
-        when {
-            draft == null -> drafts.removeAt(index)
-            index < 0 -> drafts += draft
-            else -> drafts[index] = draft
-        }
-        viewModelScope.launch {
+    fun saveProvider(index: Int, draft: ProviderDraft?, done: () -> Unit) = viewModelScope.launch {
+        writes.withLock {
+            val current = state.value.providers
+            val drafts = current.map { ProviderDraft(it.name, it.name, it.protocol, it.baseUrl, "", it.apiKeySet, it.models) }.toMutableList()
+            when {
+                draft == null -> drafts.removeAt(index)
+                index < 0 -> drafts += draft
+                else -> drafts[index] = draft
+            }
             attempt {
                 connection.call(
                     "providers.set",
