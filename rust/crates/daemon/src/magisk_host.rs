@@ -458,6 +458,7 @@ impl MagiskHost {
         spawn_automation_scheduler(
             &async_runtime,
             core.clone(),
+            lease.first_in_boot(),
             wake_alarm_ready,
             Arc::clone(&automation_fault),
         );
@@ -788,12 +789,14 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
 }
 
 /// Starts this instance's resident Automation scheduler on the Runtime reactor (S-LIFE-003,
-/// S-AUTO-001): it publishes `runtime.ready` once, then projects persisted dues onto the wake
+/// S-AUTO-001): on the first activation of a boot it publishes `runtime.ready` (a restart or
+/// rebuild within the boot does not, architecture.md §2.1), then projects persisted dues onto the wake
 /// alarm timerfd when `magisk.wake_alarm` is available, or runs event Automations only. The task
 /// ends with the reactor when the host is released.
 fn spawn_automation_scheduler(
     async_runtime: &tokio::runtime::Runtime,
     core: MagiskCore,
+    boot_start: bool,
     wake_alarm_ready: bool,
     fault: Arc<StdMutex<Option<DomainError>>>,
 ) {
@@ -808,7 +811,9 @@ fn spawn_automation_scheduler(
     );
     async_runtime.spawn(async move {
         let ended = async {
-            scheduler.publish_runtime_ready().await?;
+            if boot_start {
+                scheduler.publish_runtime_ready().await?;
+            }
             if wake_alarm_ready {
                 let wake = RealtimeAlarmWake::new()?;
                 scheduler.run(&wake).await

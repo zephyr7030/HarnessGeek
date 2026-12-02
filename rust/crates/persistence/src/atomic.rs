@@ -85,6 +85,14 @@ impl LifetimeLease {
             .as_ref()
             .is_some_and(|prior| prior.boot_id != self.live.boot_id)
     }
+
+    /// Whether this is the first Runtime instance of this boot: none ran before it since the
+    /// device started. `runtime.ready` belongs to this activation alone.
+    pub fn first_in_boot(&self) -> bool {
+        self.prior
+            .as_ref()
+            .is_none_or(|prior| prior.boot_id != self.live.boot_id)
+    }
 }
 
 impl StateStore {

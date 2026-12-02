@@ -2309,6 +2309,8 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
 fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() {
     let (directory, store, lease) = initialized_store("live-lease-reboot");
     assert!(!lease.prior_boot_ended());
+    // The very first instance is the boot's first.
+    assert!(lease.first_in_boot());
     assert!(matches!(
         store.acquire_lifetime(live(4)),
         Err(error) if error.code == ErrorCode::HostTransitionPending
@@ -2316,6 +2318,7 @@ fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() 
     drop(lease);
     let same_boot = store.acquire_lifetime(live(4)).unwrap();
     assert!(!same_boot.prior_boot_ended());
+    assert!(!same_boot.first_in_boot());
     drop(same_boot);
     let rebooted = store
         .acquire_lifetime(RuntimeLive {
@@ -2324,6 +2327,7 @@ fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() 
         })
         .unwrap();
     assert!(rebooted.prior_boot_ended());
+    assert!(rebooted.first_in_boot());
     drop(rebooted);
     drop(directory);
 }
