@@ -2,8 +2,8 @@
 name: toolkit
 description: >
   One-line shell answers to common phone questions (app sizes and install dates, battery,
-  storage, network, Wi-Fi, brightness, do-not-disturb, temperatures, crashes) and the extra
-  command-line tools the module ships. Load before digging around with long scripts.
+  storage, network, Wi-Fi, brightness, do-not-disturb, temperatures, crashes). Load before
+  digging around with long scripts.
 ---
 
 # Common questions, one command each
@@ -33,19 +33,8 @@ Recently installed apps:
 - Recent errors: `logcat -d -t 300 '*:E'`
 - Processes by memory: `dumpsys meminfo | sed -n '/Total PSS by process/,/Total PSS by OOM/p' | head -20`
 
-App labels (display names) are not available from shell commands: give package names, or use
-`aapt2 dump badging APK` when the toolkit has `aapt2`.
+App labels (display names) are not available from shell commands: give package names.
 
-# Toolkit
-
-The environment section of the system prompt lists which of these the module ships and where;
-call them by that full path. Without them, use toybox and Android's own commands.
-
-- `busybox`: applets toybox lacks
-- `7zz`: 7z, zip, tar and more: `7zz x FILE -oDIR`, `7zz a OUT.zip DIR`
-- `rg`: fast recursive search: `rg -n PATTERN DIR`
-- `jq`: JSON: `jq '.key' FILE`
-- `curl`: HTTP: `curl -sL URL -o FILE`
-- `sqlite3`: app databases: `sqlite3 DB '.tables'` (work on a copy)
-- `aapt2`: `aapt2 dump badging APK` for label, version and permissions
-- `zipalign`, `apksigner`, `apktool`, `smali`, `baksmali`, `apk-keygen`: APK modification
+Extra command-line tools exist only when the environment section of the system prompt lists
+them, with their directory; otherwise use toybox and Android's own commands, which are all there
+is. Do not offer to download or install tools the user did not ask for.
