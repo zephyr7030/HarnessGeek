@@ -77,7 +77,7 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
                 }
                 val change = diff.change
                 when (change.type) {
-                    "text" -> items(change.diff.orEmpty().lines().filterNot { it.startsWith("---") || it.startsWith("+++") }) { line ->
+                    "text" -> items(diffBody(change.diff.orEmpty())) { line ->
                         Text(
                             line,
                             fontFamily = FontFamily.Monospace,
@@ -137,3 +137,9 @@ fun TasksPage(tasks: TaskRepository, open: (String) -> Unit, back: () -> Unit) {
         }
     }
 }
+
+/**
+ * A unified diff without its file header: the header is everything before the first hunk, so a
+ * changed line whose text starts with `--` or `++` stays.
+ */
+fun diffBody(diff: String): List<String> = diff.lines().dropWhile { !it.startsWith("@@") }

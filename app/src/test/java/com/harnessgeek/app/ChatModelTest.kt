@@ -35,6 +35,12 @@ class ChatModelTest {
     }
 
     @Test
+    fun a_diff_loses_its_header_but_keeps_lines_that_look_like_one() {
+        val diff = listOf("--- a.sh", "+++ a.sh", "@@ -1,2 +1,2 @@", "---flag", "+++flag", " same").joinToString("\n")
+        assertEquals(listOf("@@ -1,2 +1,2 @@", "---flag", "+++flag", " same"), diffBody(diff))
+    }
+
+    @Test
     fun a_reply_cut_at_the_output_limit_says_so_without_a_retry() {
         val items = timeline(
             """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""",
