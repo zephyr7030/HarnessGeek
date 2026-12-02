@@ -2237,6 +2237,24 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
 
     // The instance holding the live lease still settles its own executions.
     assert_eq!(stranded_execution_count(directory.path()).unwrap(), 0);
+    // A later instance cannot prove the proofless execution ended, unless the boot it ran in did.
+    let plan = build_guard_recovery_plan(
+        &store.load(&lease).unwrap(),
+        &id(4),
+        &id(3),
+        &GuardProofDirectory::new(directory.path()),
+        &FakeProcessFacts(false),
+    )
+    .unwrap();
+    assert!(!plan.guards_are_clean());
+    let rebooted = plan.after_reboot();
+    assert!(rebooted.guards_are_clean());
+    assert!(
+        rebooted
+            .records()
+            .iter()
+            .all(|record| record.finalization != GuardFinalizationDisposition::Blocked)
+    );
     // A different instance holding the lease (a daemon restarting) sees the old one's as stranded.
     drop(lease);
     let other = store.acquire_lifetime(live(4)).unwrap();
@@ -2285,4 +2303,27 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
     );
     // A new instance can take the store over again.
     store.acquire_lifetime(live(3)).unwrap();
+}
+
+#[test]
+fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() {
+    let (directory, store, lease) = initialized_store("live-lease-reboot");
+    assert!(!lease.prior_boot_ended());
+    assert!(matches!(
+        store.acquire_lifetime(live(4)),
+        Err(error) if error.code == ErrorCode::HostTransitionPending
+    ));
+    drop(lease);
+    let same_boot = store.acquire_lifetime(live(4)).unwrap();
+    assert!(!same_boot.prior_boot_ended());
+    drop(same_boot);
+    let rebooted = store
+        .acquire_lifetime(RuntimeLive {
+            boot_id: id(77),
+            ..live(5)
+        })
+        .unwrap();
+    assert!(rebooted.prior_boot_ended());
+    drop(rebooted);
+    drop(directory);
 }

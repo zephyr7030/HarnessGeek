@@ -220,6 +220,11 @@ impl MagiskHost {
             &persistence::GuardProofDirectory::new(canonical_base),
             &ProcFacts,
         )?;
+        let recovery = if lease.prior_boot_ended() {
+            recovery.after_reboot()
+        } else {
+            recovery
+        };
         let model = fixed_property("ro.product.model")?;
         let environment = VerticalEnvironment {
             sdk_int,
@@ -323,6 +328,8 @@ impl MagiskHost {
         if !recovery.guards_are_clean() {
             cleanup_watch.start()?;
         }
+        // A start that fails past here must not leave the watch holding this instance's lease.
+        let stop_watch = crate::recycle::StopWatchOnFailure::new(cleanup_watch.clone());
         let host_control = MagiskHostControl {
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
@@ -454,6 +461,7 @@ impl MagiskHost {
             wake_alarm_ready,
             Arc::clone(&automation_fault),
         );
+        stop_watch.disarm();
         let submitter = HostSubmitter {
             core,
             vertical: vertical.clone(),

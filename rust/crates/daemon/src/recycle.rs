@@ -128,6 +128,9 @@ impl CleanupWatch {
         let watch = self.clone();
         thread::spawn(move || {
             loop {
+                if !watch.watching.load(Ordering::Acquire) {
+                    return;
+                }
                 let plan = watch.fresh_plan();
                 if plan
                     .as_ref()
@@ -143,6 +146,11 @@ impl CleanupWatch {
             }
         });
         Ok(())
+    }
+
+    /// Ends the watch thread at its next poll, releasing its hold on the lease.
+    pub(crate) fn stop(&self) {
+        self.watching.store(false, Ordering::Release);
     }
 
     /// Whether the readiness of this instance now follows the guard proofs.
@@ -162,6 +170,28 @@ impl CleanupWatch {
             &ProcFacts,
         )
         .ok()
+    }
+}
+
+/// Stops a cleanup watch when dropped unless disarmed, so an instance whose start failed leaves no
+/// thread holding its lease.
+pub(crate) struct StopWatchOnFailure(Option<CleanupWatch>);
+
+impl StopWatchOnFailure {
+    pub(crate) fn new(watch: CleanupWatch) -> Self {
+        Self(Some(watch))
+    }
+
+    pub(crate) fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StopWatchOnFailure {
+    fn drop(&mut self) {
+        if let Some(watch) = &self.0 {
+            watch.stop();
+        }
     }
 }
 

@@ -247,6 +247,25 @@ impl GuardRecoveryPlan {
             .any(|record| matches!(record.recovery, GuardRecovery::Live { .. }))
     }
 
+    /// The plan once the boot the prior instances ran in has ended: an execution they left running
+    /// without a guard proof had every process it started end with that boot.
+    pub fn after_reboot(mut self) -> Self {
+        for record in &mut self.records {
+            if record.containing_boot_id.is_none()
+                && matches!(record.recovery, GuardRecovery::Unverified)
+            {
+                record.recovery = GuardRecovery::Clean { clean: None };
+                record.required_cleanup = GuardCleanupRequirement::NoGuardAction;
+                record.finalization = if record.task_id.is_some() {
+                    GuardFinalizationDisposition::CleanupTaskTemporaryAndRemoveProof
+                } else {
+                    GuardFinalizationDisposition::RemoveProof
+                };
+            }
+        }
+        self
+    }
+
     /// Whether every unproven guard is still alive to write its own verdict; a guard that died
     /// without one leaves its boot unproven until the next boot.
     pub fn may_settle(&self) -> bool {

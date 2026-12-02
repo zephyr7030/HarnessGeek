@@ -69,12 +69,21 @@ pub struct StateStore {
 pub struct LifetimeLease {
     base: PathBuf,
     live: RuntimeLive,
+    prior: Option<RuntimeLive>,
     _lock: FileLock,
 }
 
 impl LifetimeLease {
     pub fn live(&self) -> &RuntimeLive {
         &self.live
+    }
+
+    /// Whether the instance that held the store before this one ran in an earlier boot, so no
+    /// process it started can still exist. Unknown counts as no.
+    pub fn prior_boot_ended(&self) -> bool {
+        self.prior
+            .as_ref()
+            .is_some_and(|prior| prior.boot_id != self.live.boot_id)
     }
 }
 
@@ -172,8 +181,15 @@ impl StateStore {
     }
 
     pub fn acquire_lifetime(&self, live: RuntimeLive) -> Result<LifetimeLease, DomainError> {
-        let lock = FileLock::acquire(&self.base.join("runtime-live.lock"))?;
+        let lock =
+            FileLock::try_acquire(&self.base.join("runtime-live.lock"))?.ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::HostTransitionPending,
+                    "another Runtime instance still holds the live lock",
+                )
+            })?;
         let owner: RuntimeOwner = read_json(&self.base.join("runtime-owner.json"))?;
+        let prior = read_json::<RuntimeLive>(&self.base.join("runtime-live.json")).ok();
         if self.base.join("runtime-reset-intent.json").exists() {
             return Err(DomainError::new(
                 ErrorCode::HostTransitionPending,
@@ -196,6 +212,7 @@ impl StateStore {
         Ok(LifetimeLease {
             base: self.base.clone(),
             live,
+            prior,
             _lock: lock,
         })
     }

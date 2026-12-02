@@ -86,10 +86,14 @@ impl MagiskGuardRecoveryMechanics for FilesystemMagiskGuardRecovery<'_> {
             }
             GuardFinalizationDisposition::RemoveProof => {}
         }
-        let boot_id = record
-            .containing_boot_id
-            .as_ref()
-            .ok_or_else(|| io_error("root guard boot identity is missing"))?;
+        // A clean record without a boot never wrote a proof: its boot ended before it could.
+        let Some(boot_id) = record.containing_boot_id.as_ref() else {
+            return if matches!(record.recovery, GuardRecovery::Clean { .. }) {
+                Ok(())
+            } else {
+                Err(io_error("root guard boot identity is missing"))
+            };
+        };
         let root = self.base.join("execution-guards");
         let directory = root.join(boot_id.as_str());
         let proof = directory.join(format!("{}.proof", record.execution_id.as_str()));
