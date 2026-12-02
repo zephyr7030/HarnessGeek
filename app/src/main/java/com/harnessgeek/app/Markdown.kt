@@ -68,7 +68,7 @@ object Markdown {
                     val rows = ArrayList<List<String>>()
                     while (index < lines.size && lines[index].trimStart().startsWith("|")) {
                         val row = lines[index++].trim()
-                        if (!TABLE_RULE.matches(row)) rows += row.trim('|').split('|').map(String::trim)
+                        if (!TABLE_RULE.matches(row)) rows += cells(row)
                     }
                     if (rows.isNotEmpty()) blocks += Block.Table(rows.first(), rows.drop(1))
                     continue
@@ -85,6 +85,35 @@ object Markdown {
         }
         flush()
         return blocks
+    }
+
+    /**
+     * A table row's cells, split at pipes that are not escaped (GFM tables): `\|` stays in its
+     * cell, where the inline parser shows it as a pipe.
+     */
+    private fun cells(row: String): List<String> {
+        val cells = ArrayList<String>()
+        val cell = StringBuilder()
+        var index = if (row.startsWith("|")) 1 else 0
+        val end = if (row.length > index && row.endsWith("|") && !row.endsWith("\\|")) row.length - 1 else row.length
+        while (index < end) {
+            val c = row[index]
+            when {
+                c == '\\' && index + 1 < end -> {
+                    cell.append(c).append(row[index + 1])
+                    index += 2
+                    continue
+                }
+                c == '|' -> {
+                    cells += cell.toString().trim()
+                    cell.clear()
+                }
+                else -> cell.append(c)
+            }
+            index++
+        }
+        cells += cell.toString().trim()
+        return cells
     }
 
     /**

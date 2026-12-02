@@ -61,6 +61,16 @@ class MarkdownTest {
     }
 
     @Test
+    fun an_escaped_pipe_stays_in_its_cell() {
+        val source = listOf("| cmd | note |", "|---|---|", "| a \\| b | c |").joinToString("\n")
+        assertEquals(
+            listOf(Block.Table(listOf("cmd", "note"), listOf(listOf("a \\| b", "c")))),
+            Markdown.parse(source),
+        )
+        assertEquals(listOf(Span("a | b")), Markdown.inline("a \\| b"))
+    }
+
+    @Test
     fun a_code_line_that_starts_with_the_fence_stays_code() {
         val source = listOf("````md", "```kotlin", "val x = 1", "```", "````", "after").joinToString("\n")
         assertEquals(
