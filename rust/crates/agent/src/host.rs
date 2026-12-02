@@ -34,6 +34,8 @@ const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
 const UPLOAD_PREFIX: &str = "att-";
 /// The model facts the module ships, generated from models.dev when the module is built.
 const MODEL_CATALOG: &str = "catalog/models.json";
+/// Sessions kept open while idle; see `open`.
+const LIVE_CACHE: usize = 8;
 /// How long the App waits for a provider's model list.
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DEFAULT_AGENT: &str = "geek";
@@ -303,27 +305,52 @@ impl AgentHost {
         })
     }
 
+    /// Every session. One that is not open is read without being kept; one that cannot be
+    /// read is listed with its reason instead of failing the list.
     fn list(&self) -> Result<Value, DomainError> {
         let mut sessions = Vec::new();
         for (id, meta) in self.sessions.list()? {
-            let live = self.open(&id)?;
-            let state = self.state_name(&live);
-            let transcript = lock(&live.transcript);
-            let updated_ms = transcript
-                .records()
-                .last()
-                .map_or(meta.created_ms, |record| record.at_ms);
-            sessions.push(json!({
+            let open = lock(&self.live).get(id.as_str()).cloned();
+            let (state, updated_ms, source, error) = match open {
+                Some(live) => {
+                    let state = self.state_name(&live);
+                    let transcript = lock(&live.transcript);
+                    let records = transcript.records();
+                    (
+                        state,
+                        records.last().map(|record| record.at_ms),
+                        first_source(records),
+                        None,
+                    )
+                }
+                None => match self.sessions.read_records(&id) {
+                    Ok(records) => (
+                        match runner::session_state(&records) {
+                            SessionState::Waiting { .. } => "waiting",
+                            SessionState::Idle | SessionState::Interrupted { .. } => "idle",
+                        },
+                        records.last().map(|record| record.at_ms),
+                        first_source(&records),
+                        None,
+                    ),
+                    Err(error) => ("idle", None, None, Some(error.reason)),
+                },
+            };
+            let mut session = json!({
                 "id": id,
                 "title": meta.title,
                 "agent": meta.agent,
                 "model": meta.model,
                 "thinking": meta.thinking,
                 "created_ms": meta.created_ms,
-                "updated_ms": updated_ms,
+                "updated_ms": updated_ms.unwrap_or(meta.created_ms),
                 "state": state,
-                "source": first_source(transcript.records()),
-            }));
+                "source": source,
+            });
+            if let Some(error) = error {
+                session["error"] = json!(error);
+            }
+            sessions.push(session);
         }
         sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_ms"].as_i64()));
         Ok(json!({"sessions": sessions}))
@@ -1283,11 +1310,18 @@ impl AgentHost {
         }))
     }
 
-    /// The session's live state, loading and recovering its transcript on first use.
+    /// The session's live state, loading and recovering its transcript on first use. Beyond
+    /// [LIVE_CACHE] open sessions, the ones nothing uses are closed again: no run, and no other
+    /// holder, which keeps one writer per transcript.
     fn open(&self, id: &UuidV4) -> Result<Arc<Live>, DomainError> {
         let mut live = lock(&self.live);
         if let Some(session) = live.get(id.as_str()) {
             return Ok(Arc::clone(session));
+        }
+        if live.len() >= LIVE_CACHE {
+            live.retain(|_, session| {
+                Arc::strong_count(session) > 1 || lock(&session.run).is_some()
+            });
         }
         let mut transcript = self.sessions.open_transcript(id)?;
         runner::recover(&mut transcript)?;

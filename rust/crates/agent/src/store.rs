@@ -108,6 +108,34 @@ impl SessionStore {
         Transcript::open(&directory.join(TRANSCRIPT))
     }
 
+    /// The session's records, read without opening it for writing; a torn last line is left
+    /// out. For views of sessions that are not open.
+    pub fn read_records(&self, id: &UuidV4) -> Result<Vec<TranscriptRecord>, DomainError> {
+        let file = match File::open(self.directory(id).join(TRANSCRIPT)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(io_error("cannot open transcript", &error)),
+        };
+        let mut records: Vec<TranscriptRecord> = Vec::new();
+        let mut lines = BufReader::new(file).split(b'\n').peekable();
+        while let Some(line) = lines.next() {
+            let line = line.map_err(|error| io_error("cannot read transcript", &error))?;
+            match serde_json::from_slice::<TranscriptRecord>(&line) {
+                Ok(record) if record.seq > records.last().map_or(0, |last| last.seq) => {
+                    records.push(record);
+                }
+                _ if lines.peek().is_none() => break,
+                _ => {
+                    return Err(DomainError::new(
+                        ErrorCode::IoError,
+                        "transcript has a corrupt record",
+                    ));
+                }
+            }
+        }
+        Ok(records)
+    }
+
     pub fn blobs(&self, id: &UuidV4) -> PathBuf {
         self.directory(id).join(BLOBS)
     }

@@ -122,6 +122,58 @@ fn serve(replies: Vec<Vec<&'static str>>) -> (String, Arc<Mutex<Vec<String>>>) {
     (base, bodies)
 }
 
+#[test]
+fn the_list_reads_closed_sessions_and_survives_a_broken_one() {
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let create = || {
+        host.handle("sessions.create", &json!({})).unwrap().unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (good, broken) = (create(), create());
+    let transcript = |id: &str| dir.join(format!("data/sessions/{id}/transcript.jsonl"));
+    std::fs::write(
+        transcript(&good),
+        "{\"seq\":1,\"at_ms\":77,\"body\":{\"kind\":\"user\",\"text\":\"hi\",\"source\":\"automation\"}}
+",
+    )
+    .unwrap();
+    std::fs::write(
+        transcript(&broken),
+        "garbage
+{\"seq\":1}
+",
+    )
+    .unwrap();
+    let list = host.handle("sessions.list", &json!({})).unwrap().unwrap();
+    let find = |id: &str| {
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find(&good)["updated_ms"], 77);
+    assert_eq!(find(&good)["source"], "automation");
+    assert_eq!(find(&broken)["error"], "transcript has a corrupt record");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn scratch() -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "harnessgeek-host-{}",
