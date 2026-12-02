@@ -39,7 +39,7 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
     (
         "command",
         &["run"],
-        "Run a shell command as root (sh, with the toolkit on PATH). Waits for the result up to \
+        "Run a shell command as root (sh). Waits for the result up to \
          the foreground limit; a command still running after that continues as a background task \
          and its task_id is returned: follow it with task_control, never start it again. No \
          interactive input.",
@@ -309,10 +309,22 @@ impl RuntimeTools {
                 call.name
             ));
         }
-        let mut input = arguments.get("input").cloned().unwrap_or_else(|| json!({}));
-        if !input.is_object() {
-            return Err("input must be a JSON object".into());
+        let mut input = call_input(arguments);
+        if let Value::String(text) = &input
+            && let Some(wrapped) = string_input(&call.name, action, text)
+        {
+            input = wrapped;
         }
+        if !input.is_object() {
+            return Err(match input_shape(&call.name, action) {
+                Some(shape) => format!(
+                    "input must be a JSON object; {}.{action} input: {shape}",
+                    call.name
+                ),
+                None => "input must be a JSON object".into(),
+            });
+        }
+        coerce_input(&call.name, action, &mut input);
         match (call.name.as_str(), action) {
             ("command", "run") => {
                 input["run_as"] = json!("root");
@@ -415,9 +427,20 @@ impl RuntimeTools {
             .map_err(|_| "the Runtime answer is not JSON".to_owned())?;
         match response["outcome"].as_str() {
             Some("success") => Ok(response["result"].clone()),
-            _ => Err(response
-                .get("error")
-                .map_or_else(|| response.to_string(), Value::to_string)),
+            _ => {
+                let error = response
+                    .get("error")
+                    .map_or_else(|| response.to_string(), Value::to_string);
+                // The Runtime names no field; the model needs the shape to fix its call.
+                Err(if response["error"]["code"] == "INVALID_ARGUMENT" {
+                    match input_shape(tool, action) {
+                        Some(shape) => format!("{error}\n{tool}.{action} input: {shape}"),
+                        None => error,
+                    }
+                } else {
+                    error
+                })
+            }
         }
     }
 
@@ -452,7 +475,7 @@ impl RuntimeTools {
                     } else {
                         ToolOutcome::Error
                     },
-                    output: task,
+                    output: command_result(&task),
                     images: Vec::new(),
                     diffs: Vec::new(),
                 });
@@ -524,10 +547,206 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// What a finished command tells the model: its exit code and output, and for a command that
+/// did not complete, its state and error. The task's bookkeeping (ids, times, executor) is
+/// repeated in every later request and helps no decision, so it stays out.
+fn command_result(task: &Value) -> Value {
+    let mut out = Map::new();
+    if task["state"] != "completed" {
+        out.insert("state".into(), task["state"].clone());
+        if let Some(error) = task.get("error").filter(|error| !error.is_null()) {
+            out.insert("error".into(), error.clone());
+        }
+    }
+    let result = &task["result"];
+    for key in ["exit_code", "stdout", "stderr"] {
+        if let Some(value) = result.get(key) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    for key in ["stdout_truncated", "stderr_truncated"] {
+        if result[key] == true {
+            out.insert(key.into(), json!(true));
+        }
+    }
+    if out.is_empty() {
+        return task.clone();
+    }
+    Value::Object(out)
+}
+
+/// A call's input: its `input` object, or, when the model put the fields at the top level
+/// instead, those fields without `action`.
+fn call_input(arguments: &Map<String, Value>) -> Value {
+    match arguments.get("input") {
+        Some(input) => input.clone(),
+        None => Value::Object(
+            arguments
+                .iter()
+                .filter(|(key, _)| key.as_str() != "action")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        ),
+    }
+}
+
+/// The input schema of one action of a Runtime or agent tool, as the generated definitions
+/// give it (`{oneOf: [{action: const, input}]}`), with a top-level reference resolved.
+fn action_input_schema(tool: &str, action: &str) -> Option<Value> {
+    let schema = match contract::agent_tool_schema(tool) {
+        Some(schema) => serde_json::to_value(schema).ok()?,
+        None => runtime::tool_definitions()
+            .ok()?
+            .as_array()?
+            .iter()
+            .find(|definition| definition["name"] == tool)?["inputSchema"]
+            .clone(),
+    };
+    let branch = schema["oneOf"]
+        .as_array()?
+        .iter()
+        .find(|branch| branch.pointer("/properties/action/const") == Some(&json!(action)))?;
+    let input = branch.pointer("/properties/input")?;
+    Some(
+        match input["$ref"]
+            .as_str()
+            .and_then(|r| r.strip_prefix("#/$defs/"))
+        {
+            Some(name) => schema["$defs"][name].clone(),
+            None => input.clone(),
+        },
+    )
+}
+
+/// An input given as a bare string (`{"input": "ls -l"}`) is the value of the action's only
+/// required field when that field is a string.
+fn string_input(tool: &str, action: &str, text: &str) -> Option<Value> {
+    let schema = action_input_schema(tool, action)?;
+    // Fields the agent fills itself (run_as) are not the model's to give.
+    let required: Vec<&str> = schema["required"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|field| !HIDDEN_FIELDS.contains(field))
+        .collect();
+    let [field] = required.as_slice() else {
+        return None;
+    };
+    let field = *field;
+    (declared_type(&schema["properties"][field]) == Some("string")).then(|| json!({field: text}))
+}
+
+/// A field's declared type; optional fields are generated as `["integer", "null"]`.
+fn declared_type(field: &Value) -> Option<&str> {
+    field["type"].as_str().or_else(|| {
+        field["type"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|kind| *kind != "null")
+    })
+}
+
+/// Top-level input values the model wrote as strings although the schema wants a number, a
+/// boolean, an array or an object (`"timeout_ms": "30000"`, `"options": "[\"a\"]"`) become
+/// that value; anything that does not parse is left for the tool to refuse.
+fn coerce_input(tool: &str, action: &str, input: &mut Value) {
+    let Some(schema) = action_input_schema(tool, action) else {
+        return;
+    };
+    let (Some(fields), Value::Object(values)) = (schema["properties"].as_object(), input) else {
+        return;
+    };
+    for (name, value) in values.iter_mut() {
+        let (Some(kind), Value::String(text)) = (fields.get(name).and_then(declared_type), &*value)
+        else {
+            continue;
+        };
+        let parsed = match kind {
+            "integer" => text.trim().parse::<i64>().ok().map(Value::from),
+            "number" => text.trim().parse::<f64>().ok().map(Value::from),
+            "boolean" => match text.trim() {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            "array" => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(Value::is_array),
+            "object" => serde_json::from_str::<Value>(text)
+                .ok()
+                .filter(Value::is_object),
+            _ => None,
+        };
+        if let Some(parsed) = parsed {
+            *value = parsed;
+        }
+    }
+}
+
+/// The fields of one action's input as `name: type`, required ones marked, read from the
+/// generated definitions the model was given.
+fn input_shape(tool: &str, action: &str) -> Option<String> {
+    let input = &action_input_schema(tool, action)?;
+    let required: Vec<&str> = input["required"]
+        .as_array()
+        .map(|fields| fields.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let fields: Vec<String> = input["properties"]
+        .as_object()?
+        .iter()
+        .filter(|(name, _)| !HIDDEN_FIELDS.contains(&name.as_str()))
+        .map(|(name, field)| {
+            let kind = declared_type(field)
+                .map(str::to_owned)
+                .or_else(|| {
+                    field["$ref"]
+                        .as_str()
+                        .map(|r| r.trim_start_matches("#/$defs/").to_owned())
+                })
+                .unwrap_or_else(|| "object".to_owned());
+            let mark = if required.contains(&name.as_str()) {
+                " (required)"
+            } else {
+                ""
+            };
+            format!("{name}: {kind}{mark}")
+        })
+        .collect();
+    Some(format!(
+        "{{\"action\": \"{action}\", \"input\": {{{}}}}}",
+        fields.join(", ")
+    ))
+}
+
 /// One `{action, input}` call of an agent tool, typed by the contract. A single-action tool
-/// takes its action when the model leaves it out.
+/// takes its action when the model leaves it out, and fields given at the top level are its
+/// input.
 pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, String> {
     let mut arguments = call.arguments.clone();
+    if let Value::Object(object) = &mut arguments
+        && !object.contains_key("input")
+    {
+        let input = call_input(object);
+        object.retain(|key, _| key == "action");
+        object.insert("input".into(), input);
+    }
+    if let Some(actions) = AGENT_TOOLS
+        .iter()
+        .find(|(name, ..)| *name == call.name)
+        .map(|(_, actions, _)| *actions)
+        && let Value::Object(object) = &mut arguments
+        && let Some(Value::String(text)) = object.get("input").cloned()
+    {
+        let action = object
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or(actions[0])
+            .to_owned();
+        if let Some(wrapped) = string_input(&call.name, &action, &text) {
+            object.insert("input".into(), wrapped);
+        }
+    }
     if let Some(actions) = AGENT_TOOLS
         .iter()
         .find(|(name, ..)| *name == call.name)
@@ -537,6 +756,15 @@ pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, 
         && !object.contains_key("action")
     {
         object.insert("action".into(), json!(actions[0]));
+    }
+    if let Value::Object(object) = &mut arguments
+        && let Some(action) = object
+            .get("action")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        && let Some(input) = object.get_mut("input")
+    {
+        coerce_input(&call.name, &action, input);
     }
     serde_json::from_value(arguments)
         .map_err(|error| format!("invalid {} call: {error}", call.name))
@@ -723,6 +951,78 @@ mod tests {
             COMMAND_TIMEOUT_MS
         );
         assert!(command["$defs"].get("RunAs").is_none());
+    }
+
+    #[test]
+    fn a_finished_command_keeps_only_its_outcome() {
+        let task = json!({"task_id": "t", "state": "completed", "created_at": "x", "execution_class": "magisk",
+            "result": {"exit_code": 0, "stdout": "ok
+", "stderr": "", "stdout_truncated": false, "duration_ms": 9, "actual_run_as": "root"}});
+        assert_eq!(
+            command_result(&task),
+            json!({"exit_code": 0, "stdout": "ok
+", "stderr": ""})
+        );
+        let failed = json!({"state": "failed", "error": {"code": "TIMEOUT"}, "result": {"exit_code": 124, "stdout": "", "stderr": "", "stderr_truncated": true}});
+        assert_eq!(
+            command_result(&failed),
+            json!({"state": "failed", "error": {"code": "TIMEOUT"}, "exit_code": 124, "stdout": "", "stderr": "", "stderr_truncated": true})
+        );
+    }
+
+    #[test]
+    fn fields_given_without_input_are_the_input() {
+        let flat = json!({"command": "id", "timeout_ms": 5000});
+        assert_eq!(call_input(flat.as_object().unwrap()), flat);
+        let wrapped = json!({"action": "run", "input": {"command": "id"}});
+        assert_eq!(
+            call_input(wrapped.as_object().unwrap()),
+            json!({"command": "id"})
+        );
+        let call = ToolCall {
+            id: "c".into(),
+            name: "fetch".into(),
+            arguments: json!({"url": "https://example.com"}),
+        };
+        assert_eq!(
+            parse_call::<contract::FetchCall>(&call).unwrap(),
+            contract::FetchCall::Get(contract::FetchGetInput {
+                url: "https://example.com".into()
+            })
+        );
+        // DeepSeek writes typed values as strings; they arrive typed.
+        let ask = ToolCall {
+            id: "a".into(),
+            name: "ask_user".into(),
+            arguments: json!({"question": "Which?", "options": "[\"Via\", \"Jelly\"]"}),
+        };
+        assert_eq!(
+            parse_call::<contract::AskUserCall>(&ask).unwrap(),
+            contract::AskUserCall::Ask(contract::AskUserInput {
+                question: "Which?".into(),
+                options: vec!["Via".into(), "Jelly".into()],
+            })
+        );
+        assert_eq!(
+            string_input("command", "run", "ls -l"),
+            Some(json!({"command": "ls -l"}))
+        );
+        let bare = ToolCall {
+            id: "f".into(),
+            name: "fetch".into(),
+            arguments: json!({"input": "https://example.com"}),
+        };
+        assert!(parse_call::<contract::FetchCall>(&bare).is_ok());
+        let mut input = json!({"command": "id", "timeout_ms": "30000", "cwd": "123"});
+        coerce_input("command", "run", &mut input);
+        assert_eq!(
+            input,
+            json!({"command": "id", "timeout_ms": 30000, "cwd": "123"})
+        );
+        let shape = input_shape("command", "run").unwrap();
+        assert!(shape.contains("command: string (required)"), "{shape}");
+        assert!(!shape.contains("run_as"), "{shape}");
+        assert!(shape.contains("timeout_ms: integer"), "{shape}");
     }
 
     #[test]
