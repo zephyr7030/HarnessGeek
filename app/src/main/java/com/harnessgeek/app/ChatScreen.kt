@@ -864,10 +864,15 @@ private fun Drawer(
                                 menuFor = null
                                 renaming = session
                             })
-                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_compact)) }, onClick = {
-                                menuFor = null
-                                compact(session.id)
-                            })
+                            // A running turn or an open question is not summarized (the daemon refuses too).
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_compact)) },
+                                enabled = session.state == "idle",
+                                onClick = {
+                                    menuFor = null
+                                    compact(session.id)
+                                },
+                            )
                             DropdownMenuItem(text = { Text(stringResource(R.string.chat_delete)) }, onClick = {
                                 menuFor = null
                                 deleting = session

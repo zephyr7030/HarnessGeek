@@ -862,7 +862,9 @@ impl AgentHost {
             let mut control = control;
             let outcome = loop {
                 let outcome = host.run(&id, &live, &control).await;
+                // A turn waiting for an answer is not over: its question must stay unsummarized.
                 if control.take_compact_after()
+                    && !matches!(outcome, Ok(TurnOutcome::Waiting { .. }))
                     && let Err(error) = host.compact_now(&id, &live).await
                 {
                     host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
@@ -1166,6 +1168,16 @@ impl AgentHost {
                 return Err(DomainError::new(
                     ErrorCode::RevisionConflict,
                     "wait for the turn to end",
+                ));
+            }
+            // The summary would take in the open question, and its answer then pairs with nothing.
+            if matches!(
+                runner::session_state(lock(&live.transcript).records()),
+                SessionState::Waiting { .. }
+            ) {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "answer or stop the question first",
                 ));
             }
             *run = Some(Arc::new(Control::default()));
