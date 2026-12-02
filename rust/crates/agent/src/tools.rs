@@ -567,9 +567,10 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// What a finished command tells the model: its exit code and output, and for a command that
-/// did not complete, its state and error. The task's bookkeeping (ids, times, executor) is
-/// repeated in every later request and helps no decision, so it stays out.
+/// What a finished command tells the model: its exit code and output, the references of output
+/// too long to inline, and for a command that did not complete, its state and error. The
+/// task's bookkeeping (ids, times, executor) is repeated in every later request and helps no
+/// decision, so it stays out.
 fn command_result(task: &Value) -> Value {
     let mut out = Map::new();
     if task["state"] != "completed" {
@@ -579,10 +580,18 @@ fn command_result(task: &Value) -> Value {
         }
     }
     let result = &task["result"];
-    for key in ["exit_code", "stdout", "stderr"] {
-        if let Some(value) = result.get(key) {
+    for key in ["exit_code", "stdout", "stderr", "stdout_ref", "stderr_ref"] {
+        if let Some(value) = result.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
+    }
+    if out.contains_key("stdout_ref") || out.contains_key("stderr_ref") {
+        out.insert(
+            "note".into(),
+            json!(
+                "Output too long to inline: read a *_ref with filesystem read {\"data_ref\": ...}."
+            ),
+        );
     }
     for key in ["stdout_truncated", "stderr_truncated"] {
         if result[key] == true {
@@ -984,6 +993,10 @@ mod tests {
             json!({"exit_code": 0, "stdout": "ok
 ", "stderr": ""})
         );
+        let long = json!({"state": "completed", "result": {"exit_code": 0, "stdout_ref": "art-1", "stderr": ""}});
+        let kept = command_result(&long);
+        assert_eq!(kept["stdout_ref"], "art-1");
+        assert!(kept["note"].as_str().unwrap().contains("data_ref"));
         let failed = json!({"state": "failed", "error": {"code": "TIMEOUT"}, "result": {"exit_code": 124, "stdout": "", "stderr": "", "stderr_truncated": true}});
         assert_eq!(
             command_result(&failed),

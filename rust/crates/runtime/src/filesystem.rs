@@ -3237,9 +3237,13 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 (Box::new(file), regular_size(&metadata))
             }
             ReadSource::DataRef { data_ref } => {
-                if !data_ref.starts_with("dbref:data:") {
+                // A command's stdout_ref and stderr_ref are read the same way as data.
+                if !["dbref:data:", "dbref:stdout:", "dbref:stderr:"]
+                    .iter()
+                    .any(|prefix| data_ref.starts_with(prefix))
+                {
                     return Err(DomainError::invalid(
-                        "filesystem.read data_ref is not a data artifact",
+                        "filesystem.read data_ref is not a data or command output artifact",
                     ));
                 }
                 let bytes = self.artifacts.open(data_ref)?;

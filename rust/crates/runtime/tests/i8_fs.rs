@@ -1775,6 +1775,29 @@ fn i8_fs_g01_read_uses_bounded_data_artifacts_without_reopening_source() {
 }
 
 #[test]
+fn a_command_output_ref_reads_like_data() {
+    use runtime::ArtifactPort as _;
+    let artifacts = FakeArtifacts::default();
+    let kernel = FilesystemKernel::new(artifacts.clone());
+    let read = |data_ref: String| {
+        kernel.read(FilesystemReadInput {
+            source: ReadSource::DataRef { data_ref },
+            offset: 0,
+            max_bytes: 64,
+            encoding: DataEncoding::Utf8,
+        })
+    };
+    let stdout = artifacts.publish_as("stdout", b"long output").unwrap();
+    assert!(stdout.artifact_ref.starts_with("dbref:stdout:"));
+    assert_eq!(
+        read(stdout.artifact_ref).unwrap().data.as_deref(),
+        Some("long output")
+    );
+    let image = artifacts.publish_as("image", b"png").unwrap();
+    assert!(read(image.artifact_ref).is_err());
+}
+
+#[test]
 fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication() {
     let fixture = Fixture::new("archive");
     let kernel = FilesystemKernel::new(FakeArtifacts::default());
