@@ -872,9 +872,18 @@ impl AgentHost {
                 // Messages that arrived after the turn's last look become the next turn,
                 // decided under the run lock so that none is lost or refused.
                 let mut run = lock(&live.run);
-                let (messages, answer) = control.take_pending();
+                let (mut messages, answer) = control.take_pending();
                 let mut transcript = lock(&live.transcript);
                 let mut next = Vec::new();
+                // Messages sent while the turn went on to ask are what the user said next: they
+                // answer the question rather than being dropped.
+                let answer = match (&outcome, answer) {
+                    (_, Some(answer)) => Some(answer),
+                    (Ok(TurnOutcome::Waiting { .. }), None) if !messages.is_empty() => {
+                        Some(std::mem::take(&mut messages).join("\n\n"))
+                    }
+                    _ => None,
+                };
                 if let (Ok(TurnOutcome::Waiting { call_id }), Some(text)) = (&outcome, answer) {
                     next.push(contract::RecordBody::User {
                         text,
@@ -882,9 +891,13 @@ impl AgentHost {
                         source: UserSource::Answer,
                         answers_call: Some(call_id.clone()),
                     });
-                }
-                if outcome.is_ok()
-                    && next.is_empty()
+                    // Other messages join the resumed turn after the answer.
+                    next.extend(
+                        messages
+                            .drain(..)
+                            .map(|text| user_record(text, UserSource::Interjection)),
+                    );
+                } else if outcome.is_ok()
                     && runner::session_state(transcript.records()) == SessionState::Idle
                 {
                     next.extend(
