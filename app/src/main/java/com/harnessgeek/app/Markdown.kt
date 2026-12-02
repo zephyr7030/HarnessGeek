@@ -97,12 +97,14 @@ object Markdown {
         }
         var index = 0
         while (index < text.length) {
-            val rest = text.substring(index)
-            val code = CODE.matchAt(text, index)
-            val link = LINK.matchAt(text, index)
-            val strong = STRONG.matchAt(text, index)
-            val strike = STRIKE.matchAt(text, index)
-            val emphasis = EMPHASIS.matchAt(text, index)
+            // Only a marker character can open a span: plain text is copied without a regex
+            // attempt or a copy of the rest, so a long reply parses in linear time.
+            val marker = text[index] in MARKERS
+            val code = if (marker) CODE.matchAt(text, index) else null
+            val link = if (marker) LINK.matchAt(text, index) else null
+            val strong = if (marker) STRONG.matchAt(text, index) else null
+            val strike = if (marker) STRIKE.matchAt(text, index) else null
+            val emphasis = if (marker) EMPHASIS.matchAt(text, index) else null
             when {
                 code != null -> {
                     emit(Span(code.groupValues[1], setOf(Style.Code)))
@@ -125,8 +127,8 @@ object Markdown {
                     inline(emphasis.groupValues[2]).forEach { emit(it.copy(styles = it.styles + Style.Italic)) }
                     index += emphasis.value.length
                 }
-                rest.startsWith("\\") && rest.length > 1 && rest[1] in ESCAPABLE -> {
-                    plain.append(rest[1])
+                text[index] == '\\' && index + 1 < text.length && text[index + 1] in ESCAPABLE -> {
+                    plain.append(text[index + 1])
                     index += 2
                 }
                 else -> {
@@ -149,5 +151,6 @@ object Markdown {
     private val STRONG = Regex("""(\*\*|__)(?=\S)(.+?)(?<=\S)\1""")
     private val STRIKE = Regex("""~~(?=\S)(.+?)(?<=\S)~~""")
     private val EMPHASIS = Regex("""([*_])(?=\S)([^*_\n]+?)(?<=\S)\1(?![\p{L}\p{N}])""")
-    private const val ESCAPABLE = "\\`*_{}[]()#+-.!|~>"
+    private const val MARKERS = "`[*_~"
+    private const val ESCAPABLE ="\\`*_{}[]()#+-.!|~>"
 }

@@ -46,6 +46,16 @@ class MarkdownTest {
     }
 
     @Test
+    fun a_long_plain_reply_parses_in_one_pass() {
+        // Copying the rest of the text at every character made this take minutes and gigabytes.
+        val text = "a".repeat(500_000) + " **b**"
+        assertEquals(
+            listOf(Span("a".repeat(500_000) + " "), Span("b", setOf(Style.Bold))),
+            Markdown.inline(text),
+        )
+    }
+
+    @Test
     fun an_unclosed_fence_runs_to_the_end_while_streaming() {
         assertEquals(listOf(Block.Code("", "partial\ncode")), Markdown.parse("```\npartial\ncode"))
     }
