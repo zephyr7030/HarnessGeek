@@ -28,6 +28,10 @@ use std::{
 };
 
 pub const MAX_RUNNING: usize = 4;
+/// One attachment's limit (architecture.md §6).
+const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
+/// Uploaded attachments are named apart from the screenshots in the same folder.
+const UPLOAD_PREFIX: &str = "att-";
 pub const DEFAULT_AGENT: &str = "geek";
 /// One page of a session snapshot.
 const SNAPSHOT_PAGE: usize = 200;
@@ -200,7 +204,44 @@ impl AgentHost {
             "chat.send" | "chat.interject" => id().and_then(|id| {
                 let message =
                     text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
-                self.send(&id, message)
+                let attachments = payload["attachments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|name| {
+                        name.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| DomainError::invalid("an attachment name is invalid"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.send(&id, message, attachments)
+            }),
+            "attachments.begin" => id().and_then(|id| {
+                let name = text("name").ok_or_else(|| DomainError::invalid("name is missing"))?;
+                self.begin_upload(&id, &name)
+            }),
+            "attachments.append" => id().and_then(|id| {
+                let upload = upload_name(payload)?;
+                let offset = payload["offset"]
+                    .as_u64()
+                    .ok_or_else(|| DomainError::invalid("offset is missing"))?;
+                let data = payload["data"]
+                    .as_str()
+                    .and_then(|data| {
+                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                            .ok()
+                    })
+                    .ok_or_else(|| DomainError::invalid("data is not base64"))?;
+                self.append_upload(&id, &upload, offset, &data)
+            }),
+            "attachments.finish" => id().and_then(|id| {
+                let upload = upload_name(payload)?;
+                let blobs = self.sessions.blobs(&id);
+                std::fs::rename(blobs.join(format!("{upload}.part")), blobs.join(&upload))
+                    .map_err(|error| {
+                        DomainError::os(ErrorCode::NotFound, "the upload does not exist", &error)
+                    })?;
+                Ok(json!({"name": upload}))
             }),
             "chat.stop" => id().and_then(|id| self.stop(&id)),
             "chat.answer" => id().and_then(|id| {
@@ -398,13 +439,100 @@ impl AgentHost {
         Err(not_running())
     }
 
-    fn send(self: &Arc<Self>, id: &UuidV4, text: String) -> Result<Value, DomainError> {
+    fn send(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        text: String,
+        attachments: Vec<String>,
+    ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
+        let blobs = self.sessions.blobs(id);
+        for name in &attachments {
+            if !is_upload_name(name) || !blobs.join(name).is_file() {
+                return Err(DomainError::new(
+                    ErrorCode::NotFound,
+                    "an attachment was not uploaded",
+                ));
+            }
+        }
         if let Some(control) = lock(&live.run).as_ref() {
+            if !attachments.is_empty() {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "attachments wait for the turn to end",
+                ));
+            }
             control.interject(text);
             return Ok(json!({"accepted": true}));
         }
-        self.start(id, user_record(text, UserSource::User))
+        self.start(
+            id,
+            contract::RecordBody::User {
+                text,
+                attachments,
+                source: UserSource::User,
+                answers_call: None,
+            },
+        )
+    }
+
+    /// Starts an upload into the session's blobs; the name it returns is the attachment's.
+    fn begin_upload(&self, id: &UuidV4, name: &str) -> Result<Value, DomainError> {
+        self.sessions.meta(id)?;
+        let blobs = self.sessions.blobs(id);
+        std::fs::create_dir_all(&blobs).map_err(|error| {
+            DomainError::os(
+                ErrorCode::IoError,
+                "cannot create the attachment folder",
+                &error,
+            )
+        })?;
+        let upload = format!(
+            "{UPLOAD_PREFIX}{}-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8],
+            safe_file_name(name)
+        );
+        std::fs::File::create(blobs.join(format!("{upload}.part"))).map_err(|error| {
+            DomainError::os(ErrorCode::IoError, "cannot start the upload", &error)
+        })?;
+        Ok(json!({"upload": upload}))
+    }
+
+    /// Appends one chunk; `offset` must be the size so far, which keeps chunks in order.
+    fn append_upload(
+        &self,
+        id: &UuidV4,
+        upload: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<Value, DomainError> {
+        use std::io::Write;
+        let path = self.sessions.blobs(id).join(format!("{upload}.part"));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .map_err(|error| {
+                DomainError::os(ErrorCode::NotFound, "the upload does not exist", &error)
+            })?;
+        let size = file
+            .metadata()
+            .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read the upload", &error))?
+            .len();
+        if size != offset {
+            return Err(DomainError::new(
+                ErrorCode::RevisionConflict,
+                "the chunk does not continue the upload",
+            ));
+        }
+        if size + data.len() as u64 > ATTACHMENT_LIMIT_BYTES {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(DomainError::invalid("an attachment is limited to 20 MB"));
+        }
+        file.write_all(data).map_err(|error| {
+            DomainError::os(ErrorCode::IoError, "cannot write the upload", &error)
+        })?;
+        Ok(json!({"size": size + data.len() as u64}))
     }
 
     fn answer(self: &Arc<Self>, id: &UuidV4, text: String) -> Result<Value, DomainError> {
@@ -899,7 +1027,7 @@ impl AgentHost {
             }
             host.sessions_changed();
             for text in pending {
-                let _ = host.send(&id, text);
+                let _ = host.send(&id, text, Vec::new());
             }
         });
         Ok(json!({"accepted": true}))
@@ -1282,6 +1410,46 @@ fn problem_view(problems: &[catalog::Problem]) -> Value {
         .iter()
         .map(|problem| json!({"path": problem.path.display().to_string(), "reason": problem.reason}))
         .collect::<Vec<_>>())
+}
+
+/// A file name that stays inside the blobs folder; the extension survives so that images are
+/// recognised.
+fn safe_file_name(name: &str) -> String {
+    const LIMIT: usize = 80;
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe = safe.trim_start_matches('.');
+    let skip = safe.chars().count().saturating_sub(LIMIT);
+    let kept: String = safe.chars().skip(skip).collect();
+    if kept.is_empty() {
+        "file".to_owned()
+    } else {
+        kept
+    }
+}
+
+fn is_upload_name(name: &str) -> bool {
+    name.starts_with(UPLOAD_PREFIX)
+        && !name.ends_with(".part")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn upload_name(payload: &Value) -> Result<String, DomainError> {
+    payload["upload"]
+        .as_str()
+        .filter(|name| is_upload_name(name))
+        .map(str::to_owned)
+        .ok_or_else(|| DomainError::invalid("upload is missing or invalid"))
 }
 
 fn session_id(payload: &Value) -> Result<UuidV4, DomainError> {

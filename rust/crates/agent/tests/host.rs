@@ -707,7 +707,108 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
     assert!(!bodies[1].contains("\"one\""));
     let third: Value = serde_json::from_str(&bodies[2]).unwrap();
     let sent = third["messages"].to_string();
-    assert!(sent.contains("\"b\"") && !sent.contains("\"two\""), "{sent}");
+    assert!(
+        sent.contains("\"b\"") && !sent.contains("\"two\""),
+        "{sent}"
+    );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_uploaded_attachment_goes_with_the_message() {
+    let (base_url, bodies) = serve(vec![vec![
+        r#"{"choices":[{"index":0,"delta":{"content":"seen"},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ]]);
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+        }]}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let upload = call(
+        "attachments.begin",
+        json!({"id": id, "name": "../my notes.txt"}),
+    )
+    .unwrap()["upload"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        upload.starts_with("att-") && upload.ends_with("-_my_notes.txt"),
+        "{upload}"
+    );
+    // "hello " and "world" in two chunks; a chunk that skips ahead is refused.
+    call(
+        "attachments.append",
+        json!({"id": id, "upload": upload, "offset": 0, "data": "aGVsbG8g"}),
+    )
+    .unwrap();
+    assert!(
+        call(
+            "attachments.append",
+            json!({"id": id, "upload": upload, "offset": 3, "data": "d29ybGQ="})
+        )
+        .is_err()
+    );
+    call(
+        "attachments.append",
+        json!({"id": id, "upload": upload, "offset": 6, "data": "d29ybGQ="}),
+    )
+    .unwrap();
+    // Not finished yet: it cannot be sent.
+    assert!(
+        call(
+            "chat.send",
+            json!({"id": id, "text": "read it", "attachments": [upload]})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        call("attachments.finish", json!({"id": id, "upload": upload})).unwrap()["name"],
+        upload.as_str()
+    );
+    assert!(call("attachments.begin", json!({"id": id, "upload": "../../x"})).is_err());
+    call(
+        "chat.send",
+        json!({"id": id, "text": "read it", "attachments": [upload]}),
+    )
+    .unwrap();
+    wait_idle(&host);
+
+    let path = dir
+        .join("data/sessions")
+        .join(&id)
+        .join("blobs")
+        .join(&upload);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello world");
+    let snapshot = call("session.snapshot", json!({"id": id})).unwrap();
+    assert_eq!(
+        snapshot["records"][0]["body"]["attachments"][0],
+        upload.as_str()
+    );
+    let body = bodies.lock().unwrap()[0].clone();
+    assert!(body.contains("[attached file: "), "{body}");
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
