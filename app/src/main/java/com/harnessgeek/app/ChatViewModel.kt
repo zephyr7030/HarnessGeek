@@ -3,6 +3,7 @@ package com.harnessgeek.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import java.util.Base64
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -70,6 +72,8 @@ data class ChatState(
     val draft: Draft = Draft(),
     /** True once the agent data has been read from a connected daemon. */
     val loaded: Boolean = false,
+    /** A message is being uploaded and sent. */
+    val sending: Boolean = false,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
 
@@ -104,7 +108,10 @@ data class ChatState(
 }
 
 /** The conversation page and drawer: the daemon owns every fact shown here (architecture.md §6). */
-class ChatViewModel(private val connection: DaemonConnection) : ViewModel() {
+class ChatViewModel(
+    private val connection: DaemonConnection,
+    private val attachments: AttachmentReader,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = mutableState.asStateFlow()
 
@@ -268,15 +275,68 @@ class ChatViewModel(private val connection: DaemonConnection) : ViewModel() {
     }
 
     /** Sends a message; in a new conversation it first creates the session with the draft's choices. */
-    fun send(text: String) {
+    /**
+     * Sends a message with its attachments; a new conversation is created first with the draft's
+     * choices. [sent] runs once the daemon has accepted it, so a failure keeps the input.
+     */
+    fun send(text: String, files: List<PendingAttachment>, sent: () -> Unit) {
         val current = state.value
+        if (current.sending) return
+        mutableState.update { it.copy(sending = true) }
         viewModelScope.launch {
             runCatching {
+                val prepared = files.map { attachments.read(it) }
                 val id = current.sessionId ?: createSession(current.draft)
-                connection.call("chat.send", buildJsonObject { put("id", id); put("text", text) })
-            }.onFailure(::report)
+                val names = prepared.map { upload(id, it) }
+                connection.call(
+                    "chat.send",
+                    buildJsonObject {
+                        put("id", id)
+                        put("text", text)
+                        if (names.isNotEmpty()) put("attachments", JsonArray(names.map(::JsonPrimitive)))
+                    },
+                )
+            }.onSuccess { sent() }.onFailure(::report)
+            mutableState.update { it.copy(sending = false) }
         }
     }
+
+    /** Uploads one attachment in chunks small enough for a link frame; returns its name. */
+    private suspend fun upload(id: String, file: PreparedAttachment): String {
+        val upload = connection.call("attachments.begin", buildJsonObject { put("id", id); put("name", file.name) })
+            .text("upload") ?: throw IOException("the daemon returned no upload name")
+        var offset = 0
+        while (offset < file.bytes.size) {
+            val end = minOf(offset + UPLOAD_CHUNK_BYTES, file.bytes.size)
+            val data = Base64.getEncoder().encodeToString(file.bytes.copyOfRange(offset, end))
+            connection.call(
+                "attachments.append",
+                buildJsonObject {
+                    put("id", id)
+                    put("upload", upload)
+                    put("offset", offset)
+                    put("data", data)
+                },
+            )
+            offset = end
+        }
+        return connection.call("attachments.finish", buildJsonObject { put("id", id); put("upload", upload) })
+            .text("name") ?: upload
+    }
+
+    /** Replaces the user message at [seq] and everything after it with [text]. */
+    fun edit(seq: Long, text: String) = sessionCall("chat.edit") {
+        put("seq", seq)
+        put("text", text)
+    }
+
+    /** Runs the turn of the reply at [seq] again, with [model] when one is chosen. */
+    fun regenerate(seq: Long, model: String?) = sessionCall("chat.regenerate") {
+        put("seq", seq)
+        model?.let { put("model", it) }
+    }
+
+    fun describe(uri: android.net.Uri, image: Boolean): PendingAttachment = attachments.describe(uri, image)
 
     private suspend fun createSession(draft: Draft): String {
         val reply = connection.call(
@@ -360,6 +420,9 @@ class ChatViewModel(private val connection: DaemonConnection) : ViewModel() {
     private fun idPayload(id: String) = buildJsonObject { put("id", id) }
 
     companion object {
+        /** Raw bytes per chunk: about 700 KB once base64-encoded, far below a link frame. */
+        private const val UPLOAD_CHUNK_BYTES = 512 * 1024
+
         fun parseProviders(reply: JsonObject): List<ProviderInfo> =
             (reply["providers"] as? JsonArray).orEmpty().mapNotNull { element ->
                 val value = element as? JsonObject ?: return@mapNotNull null

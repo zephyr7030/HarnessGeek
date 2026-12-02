@@ -1,6 +1,16 @@
 package com.harnessgeek.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.InputChip
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -299,12 +309,20 @@ private fun RunningBar(state: ChatState, stop: () -> Unit) {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: () -> Unit) {
     val input = rememberTextFieldState()
     val text = input.text
     var expanded by rememberSaveable { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    var attachMenu by remember { mutableStateOf(false) }
+    val files = remember { mutableStateListOf<PendingAttachment>() }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { files += viewModel.describe(it, image = true) }
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { files += viewModel.describe(it, image = false) }
+    }
     val focus = remember { FocusRequester() }
     val shape = RoundedCornerShape(24.dp)
     val container = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -341,15 +359,36 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val waiting = state.session?.state == "waiting"
+    val canSend = (text.isNotBlank() || files.isNotEmpty()) && !state.sending
     val submit = {
         val message = text.toString().trim()
-        if (message.isNotEmpty()) {
-            if (waiting) viewModel.answer(message) else viewModel.send(message)
-            input.clearText()
+        when {
+            !canSend -> Unit
+            waiting -> {
+                viewModel.answer(message)
+                input.clearText()
+            }
+            else -> viewModel.send(message, files.toList()) {
+                input.clearText()
+                files.clear()
+            }
         }
     }
     Surface(shape = shape, color = container, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+            if (files.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    files.forEach { file ->
+                        InputChip(
+                            selected = false,
+                            onClick = { files.remove(file) },
+                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingIcon = { Icon(if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile, null, Modifier.size(18.dp)) },
+                            trailingIcon = { Icon(Icons.Outlined.Close, stringResource(R.string.chat_remove_attachment), Modifier.size(18.dp)) },
+                        )
+                    }
+                }
+            }
             Box {
                 if (text.isEmpty()) {
                     Text(
@@ -377,8 +416,32 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                // Attachments need the daemon's upload operation, which does not exist yet.
-                IconButton(onClick = {}, enabled = false) { Icon(Icons.Outlined.Add, stringResource(R.string.chat_attach)) }
+                // Attachments go with a new message only, never with an answer or an interjection.
+                Box {
+                    IconButton(onClick = { attachMenu = true }, enabled = !waiting && !state.running) {
+                        Icon(Icons.Outlined.Add, stringResource(R.string.chat_attach))
+                    }
+                    DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_attach_image)) },
+                            leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                            // A model that cannot see images gets no image option (ui.md §2.2).
+                            enabled = state.model?.vision == true,
+                            onClick = {
+                                attachMenu = false
+                                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_attach_file)) },
+                            leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                            onClick = {
+                                attachMenu = false
+                                pickFile.launch(arrayOf("*/*"))
+                            },
+                        )
+                    }
+                }
                 FilterChip(
                     selected = state.thinking && state.canThink,
                     onClick = { viewModel.setThinking(!state.thinking) },
@@ -396,10 +459,10 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                     trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
                 )
                 Spacer(Modifier.weight(1f))
-                if (state.running && text.isBlank()) {
+                if (state.running && text.isBlank() && files.isEmpty()) {
                     IconButton(onClick = viewModel::stop) { Icon(Icons.Filled.Stop, stringResource(R.string.chat_stop)) }
                 } else {
-                    val enabled = text.isNotBlank()
+                    val enabled = canSend
                     IconButton(
                         onClick = submit,
                         enabled = enabled,

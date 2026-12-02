@@ -34,7 +34,15 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ModalBottomSheet
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -89,9 +97,9 @@ private val PrettyJson = Json { prettyPrint = true }
 @Composable
 fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
     when (item) {
-        is ChatItem.User -> UserBubble(item)
+        is ChatItem.User -> UserBubble(item, running, viewModel::edit)
         is ChatItem.Thinking -> ThinkingRow(item)
-        is ChatItem.Reply -> ReplyBlock(item)
+        is ChatItem.Reply -> ReplyBlock(item, running, viewModel)
         is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
         is ChatItem.Ask -> AskCard(item, viewModel::answer)
         is ChatItem.Summary -> SummaryDivider(item)
@@ -108,8 +116,9 @@ private fun rememberCopy(): (String) -> Unit {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun UserBubble(item: ChatItem.User) {
+private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(horizontalAlignment = Alignment.End) {
@@ -121,7 +130,10 @@ private fun UserBubble(item: ChatItem.User) {
                 )
             }
             item.attachments.forEach { name ->
-                Text(name.substringAfterLast('/'), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.AttachFile, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(attachmentLabel(name), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Surface(
                 shape = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp),
@@ -136,7 +148,29 @@ private fun UserBubble(item: ChatItem.User) {
                 menu = false
                 copy(item.text)
             })
+            // An automation's message and one sent during a run are not the user's to rewrite.
+            if (!item.automated && !running) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.chat_edit_resend)) }, onClick = {
+                    menu = false
+                    editing = true
+                })
+            }
         }
+    }
+    if (editing) {
+        var text by remember { mutableStateOf(item.text) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(stringResource(R.string.chat_edit_resend)) },
+            text = { OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    editing = false
+                    edit(item.seq, text.trim())
+                }, enabled = text.isNotBlank()) { Text(stringResource(R.string.chat_send)) }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
     }
 }
 
@@ -168,9 +202,10 @@ private fun ThinkingRow(item: ChatItem.Thinking) {
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
-private fun ReplyBlock(item: ChatItem.Reply) {
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, viewModel: ChatViewModel) {
     var menu by remember { mutableStateOf(false) }
+    var regenerating by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     val context = LocalContext.current
     val share = stringResource(R.string.chat_export)
@@ -191,6 +226,38 @@ private fun ReplyBlock(item: ChatItem.Reply) {
                 val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_TEXT, item.text)
                 context.startActivity(Intent.createChooser(send, share))
             })
+            if (!running && !item.live) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.chat_regenerate)) }, onClick = {
+                    menu = false
+                    regenerating = true
+                })
+            }
+        }
+    }
+    if (regenerating) {
+        val state by viewModel.state.collectAsStateWithLifecycle()
+        ModalBottomSheet(onDismissRequest = { regenerating = false }) {
+            Text(
+                stringResource(R.string.chat_regenerate_with),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            LazyColumn(Modifier.navigationBarsPadding()) {
+                state.providers.forEach { provider ->
+                    items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
+                        val reference = "${provider.name}/${model.name}"
+                        ListItem(
+                            headlineContent = { Text(model.name) },
+                            supportingContent = { Text(provider.name) },
+                            trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
+                            modifier = Modifier.clickable {
+                                regenerating = false
+                                viewModel.regenerate(item.seq, reference.takeIf { it != state.modelRef })
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }

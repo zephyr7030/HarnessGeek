@@ -15,7 +15,7 @@ class MainActivity : ComponentActivity() {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
             RootViewModel::class.java -> RootViewModel(graph.connection)
-            ChatViewModel::class.java -> ChatViewModel(graph.connection)
+            ChatViewModel::class.java -> ChatViewModel(graph.connection, AttachmentReader(application.contentResolver))
             SettingsViewModel::class.java -> SettingsViewModel(graph.connection)
             else -> throw IllegalArgumentException(modelClass.name)
         } as T

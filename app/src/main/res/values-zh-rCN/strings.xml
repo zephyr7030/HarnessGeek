@@ -116,4 +116,10 @@
     <string name="thinking_none">不支持</string>
     <string name="thinking_type">DeepSeek 思考开关</string>
     <string name="thinking_adaptive">自适应（Claude 4.7 及以后）</string>
+    <string name="chat_attach_image">图片</string>
+    <string name="chat_attach_file">文件</string>
+    <string name="chat_remove_attachment">移除</string>
+    <string name="chat_edit_resend">编辑后重发</string>
+    <string name="chat_regenerate">重新生成</string>
+    <string name="chat_regenerate_with">用哪个模型重新生成</string>
 </resources>
