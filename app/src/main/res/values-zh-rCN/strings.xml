@@ -122,4 +122,13 @@
     <string name="chat_edit_resend">编辑后重发</string>
     <string name="chat_regenerate">重新生成</string>
     <string name="chat_regenerate_with">用哪个模型重新生成</string>
+    <string name="gate_connecting">正在连接 root 后端…</string>
+    <string name="gate_not_running">root 后端未运行</string>
+    <string name="gate_not_running_detail">HarnessGeek 通过 root 模块工作。请确认模块已在 Magisk、KernelSU 或 APatch 中启用，然后重启手机。</string>
+    <string name="gate_not_started">root 后端未能启动</string>
+    <string name="gate_reason">原因：%1$s</string>
+    <string name="gate_stranded">有 %1$d 个执行因崩溃或重启中断，无法确认已结束。</string>
+    <string name="gate_clear_stranded">清理并启动</string>
+    <string name="gate_retry">重试</string>
+    <string name="gate_diagnostics">诊断</string>
 </resources>

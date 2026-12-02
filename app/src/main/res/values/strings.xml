@@ -125,4 +125,13 @@
     <string name="chat_edit_resend">Edit and resend</string>
     <string name="chat_regenerate">Regenerate</string>
     <string name="chat_regenerate_with">Regenerate with</string>
+    <string name="gate_connecting">Connecting to the root backend…</string>
+    <string name="gate_not_running">The root backend is not running</string>
+    <string name="gate_not_running_detail">HarnessGeek runs through its root module. Make sure the module is enabled in Magisk, KernelSU or APatch, then reboot.</string>
+    <string name="gate_not_started">The root backend could not start</string>
+    <string name="gate_reason">Reason: %1$s</string>
+    <string name="gate_stranded">%1$d execution(s) were cut off by a crash or reboot and cannot be proven finished.</string>
+    <string name="gate_clear_stranded">Clear and start</string>
+    <string name="gate_retry">Retry</string>
+    <string name="gate_diagnostics">Diagnostics</string>
 </resources>

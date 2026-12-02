@@ -17,7 +17,12 @@ data class RootUiState(
     /** The S-UI-017 maintenance facts; MaintenanceRecovery is the root while a blocker exists. */
     val maintenance: MaintenanceState? = null,
     val daemon: DaemonStatus? = null,
+    /** Executions a lost Runtime left running, which keep a new one from starting. */
+    val stranded: Int = 0,
 ) {
+    /** The conversation opens only over a connected daemon whose Runtime is started. */
+    val ready: Boolean get() = daemon?.started == true
+
     /** The backend state the drawer shows (architecture.md §6). */
     val backend: BackendStatus
         get() = when {
@@ -31,12 +36,14 @@ data class RootUiState(
 
 class RootViewModel(private val connection: DaemonConnection) : ViewModel() {
     private val maintenance = MutableStateFlow<MaintenanceState?>(null)
+    private val stranded = MutableStateFlow(0)
 
     val state: StateFlow<RootUiState> = combine(
         connection.state,
         maintenance,
         connection.daemon,
-    ) { client, maintenance, daemon -> RootUiState(client, maintenance, daemon) }
+        stranded,
+    ) { client, maintenance, daemon, stranded -> RootUiState(client, maintenance, daemon, stranded) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RootUiState())
 
     init {
@@ -44,6 +51,23 @@ class RootViewModel(private val connection: DaemonConnection) : ViewModel() {
             connection.state.collect { client ->
                 if (client is ClientState.Available || client is ClientState.Unavailable) refreshMaintenance()
             }
+        }
+        viewModelScope.launch {
+            connection.daemon.collect { daemon ->
+                stranded.value = if (daemon != null && !daemon.started) {
+                    runCatching { connection.strandedExecutions() }.getOrDefault(0)
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /** Settles what a lost Runtime left running, after which the daemon starts a new one. */
+    fun clearStranded() {
+        viewModelScope.launch {
+            runCatching { connection.clearStrandedExecutions() }
+            connection.recheck()
         }
     }
 

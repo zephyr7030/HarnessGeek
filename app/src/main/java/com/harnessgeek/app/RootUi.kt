@@ -92,6 +92,15 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
             predictivePopTransitionSpec = { PopTransition },
             entryProvider = entryProvider {
                 entry<Chat> {
+                    if (!state.ready) {
+                        BackendGate(
+                            state = state,
+                            recheck = root::recheck,
+                            clearStranded = root::clearStranded,
+                            openDiagnostics = { backStack.add(SettingsSub(SettingsPage.Diagnostics)) },
+                        )
+                        return@entry
+                    }
                     ChatRoute(
                         viewModel = chat,
                         backend = state.backend,
