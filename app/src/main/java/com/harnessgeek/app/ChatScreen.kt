@@ -550,7 +550,8 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                     label = stringResource(R.string.chat_thinking_switch),
                     leading = Icons.Outlined.Lightbulb,
                     selected = state.thinking && state.canThink,
-                    enabled = state.canThink,
+                    // A switch applies from the next turn; a waiting turn is not over yet.
+                    enabled = state.canThink && !waiting,
                     onClick = { viewModel.setThinking(!state.thinking) },
                 )
                 // The model choice takes what the row leaves, so the send button stays at the end.
@@ -561,6 +562,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                             state.modelRef?.substringAfter('/'),
                         ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
                         trailing = Icons.Outlined.ExpandMore,
+                        enabled = !waiting,
                         onClick = { sheet = "model" },
                     )
                 }

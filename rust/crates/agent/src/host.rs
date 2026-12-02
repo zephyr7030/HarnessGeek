@@ -175,7 +175,15 @@ impl AgentHost {
                     text("title").ok_or_else(|| DomainError::invalid("title is missing"))?;
                 self.update_meta(&id, |meta| meta.title = title)
             }),
+            // A switch applies from the next turn; a turn waiting for an answer is not over, and
+            // its answer would run on the new choice (architecture.md §4.1).
             "sessions.configure" => id().and_then(|id| {
+                if self.state_name(&*self.open(&id)?) == "waiting" {
+                    return Err(DomainError::new(
+                        ErrorCode::RevisionConflict,
+                        "answer or stop the question before switching",
+                    ));
+                }
                 self.update_meta(&id, |meta| {
                     if let Some(agent) = payload["agent"].as_str() {
                         meta.agent = agent.to_owned();

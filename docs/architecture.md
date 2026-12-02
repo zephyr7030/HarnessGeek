@@ -122,7 +122,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   `fetch<Variant>ModelCatalog` 从 models.dev 的 `models.json`（与服务商无关的模型资料，MIT）精简生成：正式版每次构建
   都重新拉取，拉不到就构建失败；调试版沿用上次拉到的。手机上不下载资料库，也不需要手工维护映射。
 - token 用量取上一次响应返回的 usage，加上新增内容的估算。
-- 模型、智能体、思考开关的切换都在下一轮开始时生效。
+- 模型、智能体、思考开关的切换都在下一轮开始时生效；等待回答的轮次还没结束，此时 daemon 拒绝切换，App 也禁用这两个入口。
 - 切换到另一个服务商时，先对会话做一次全量摘要再继续，避免把一家的思考内容交给另一家
   （Anthropic 的思考块带签名，DeepSeek 带工具时要求回传之前所有轮次的思考内容）。
 - 每个请求带 `User-Agent: HarnessGeek/<版本>` 和 `x-opencode-session: <会话 id>`：OpenCode Go 要求编码智能体类客户端
