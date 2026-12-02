@@ -41,7 +41,7 @@ object Markdown {
                     val body = ArrayList<String>()
                     index++
                     // An unclosed fence runs to the end, as it does while a reply is streaming.
-                    while (index < lines.size && !lines[index].trimStart().startsWith(marker)) body += lines[index++]
+                    while (index < lines.size && !closes(lines[index], marker)) body += lines[index++]
                     blocks += Block.Code(fence.groupValues[2].trim(), body.joinToString("\n"))
                 }
                 trimmed.isEmpty() -> flush()
@@ -85,6 +85,17 @@ object Markdown {
         }
         flush()
         return blocks
+    }
+
+    /**
+     * Whether [line] closes a fence opened with [marker]: the same character, at least as many,
+     * and nothing after them but spaces (CommonMark 0.31.2, fenced code blocks). A code line
+     * that starts with the marker and goes on is code.
+     */
+    private fun closes(line: String, marker: String): Boolean {
+        val trimmed = line.trimStart()
+        val run = trimmed.takeWhile { it == marker[0] }.length
+        return run >= marker.length && trimmed.substring(run).isBlank()
     }
 
     fun inline(text: String): List<Span> {

@@ -61,6 +61,17 @@ class MarkdownTest {
     }
 
     @Test
+    fun a_code_line_that_starts_with_the_fence_stays_code() {
+        val source = listOf("````md", "```kotlin", "val x = 1", "```", "````", "after").joinToString("\n")
+        assertEquals(
+            listOf(Block.Code("md", "```kotlin\nval x = 1\n```"), Block.Paragraph(listOf(Span("after")))),
+            Markdown.parse(source),
+        )
+        val inline = listOf("```", "```not a close", "x", "```  ").joinToString("\n")
+        assertEquals(listOf(Block.Code("", "```not a close\nx")), Markdown.parse(inline))
+    }
+
+    @Test
     fun inline_styles_nest_and_plain_text_survives() {
         assertEquals(
             listOf(
