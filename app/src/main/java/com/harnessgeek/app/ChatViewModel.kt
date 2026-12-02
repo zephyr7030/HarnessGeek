@@ -164,6 +164,13 @@ class ChatViewModel(
                     event.payload.text("text"),
                     event.payload.text("tool"),
                 )
+                "retry" -> current.timeline.withRetry(
+                    RetryWait(
+                        attempt = event.payload.text("attempt")?.toIntOrNull() ?: 1,
+                        atMillis = System.currentTimeMillis() + (event.payload.text("delay_ms")?.toLongOrNull() ?: 0),
+                        cause = event.payload.text("cause"),
+                    ),
+                )
                 else -> null
             } ?: return@update current
             current.copy(timeline = timeline)

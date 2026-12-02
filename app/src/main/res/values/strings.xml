@@ -134,4 +134,20 @@
     <string name="gate_clear_stranded">Clear and start</string>
     <string name="gate_retry">Retry</string>
     <string name="gate_diagnostics">Diagnostics</string>
+    <string name="chat_retrying">%1$s, retrying in %2$ds (attempt %3$d)</string>
+    <string name="chat_error_details">Details</string>
+    <string name="cause_rate_limit">The provider is limiting the request rate</string>
+    <string name="cause_quota">The account’s quota or balance is used up: switch models or top up</string>
+    <string name="cause_auth">The API key is invalid or not allowed: check the provider in settings</string>
+    <string name="cause_content_filter">The provider’s content filter blocked the request</string>
+    <string name="cause_model_not_found">The provider does not know this model: check its name</string>
+    <string name="cause_context_overflow">The conversation is longer than the model’s context, even after a summary</string>
+    <string name="cause_invalid_request">The provider refused the request</string>
+    <string name="cause_overloaded">The provider failed or is overloaded</string>
+    <string name="cause_network">The connection failed</string>
+    <string name="cause_unreachable">No network: the provider cannot be reached</string>
+    <string name="cause_timeout">The provider took too long to answer</string>
+    <string name="cause_stream">The reply broke off midway</string>
+    <string name="cause_bad_output">The provider sent something unreadable</string>
+    <string name="cause_unknown">The model request failed</string>
 </resources>

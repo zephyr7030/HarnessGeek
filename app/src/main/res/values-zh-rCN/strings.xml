@@ -131,4 +131,20 @@
     <string name="gate_clear_stranded">清理并启动</string>
     <string name="gate_retry">重试</string>
     <string name="gate_diagnostics">诊断</string>
+    <string name="chat_retrying">%1$s，%2$d 秒后重试（第 %3$d 次）</string>
+    <string name="chat_error_details">详情</string>
+    <string name="cause_rate_limit">服务商限流了</string>
+    <string name="cause_quota">账户额度或余额已用完，请换个模型或充值</string>
+    <string name="cause_auth">API 密钥无效或没有权限，请到设置里检查服务商</string>
+    <string name="cause_content_filter">请求被服务商的内容审核拦截</string>
+    <string name="cause_model_not_found">服务商没有这个模型，请检查模型名称</string>
+    <string name="cause_context_overflow">对话超出模型的上下文长度，摘要后仍放不下</string>
+    <string name="cause_invalid_request">服务商拒绝了这个请求</string>
+    <string name="cause_overloaded">服务商出错或过载</string>
+    <string name="cause_network">网络连接失败</string>
+    <string name="cause_unreachable">没有网络，连不上服务商</string>
+    <string name="cause_timeout">服务商响应超时</string>
+    <string name="cause_stream">回复中途断开</string>
+    <string name="cause_bad_output">服务商返回了无法识别的内容</string>
+    <string name="cause_unknown">模型请求失败</string>
 </resources>

@@ -84,4 +84,21 @@ class ChatModelTest {
         assertTrue(timeline.items().isEmpty())
         assertEquals(1, timeline.lastSeq)
     }
+
+    @Test
+    fun a_retry_drops_the_streamed_attempt_and_a_failure_names_its_cause() {
+        var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""")
+        timeline = timeline.withDelta(2, "text", "par", null).withRetry(RetryWait(1, 5_000, "overloaded"))
+        assertNull(timeline.streaming)
+        assertEquals("overloaded", timeline.retry?.cause)
+        timeline = timeline.withDelta(2, "text", "whole", null)
+        assertNull(timeline.retry)
+        timeline = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"cut","complete":true}}"""))
+            .withRecord(record("""{"seq":3,"at_ms":0,"body":{"kind":"user","text":"go on","source":"continuation"}}"""))
+            .withRecord(record("""{"seq":4,"at_ms":0,"body":{"kind":"turn_end","status":"failed","error":"model API returned 401: no","cause":"auth"}}"""))
+        assertEquals(listOf("u1", "r2", "e4"), timeline.items().map { it.key })
+        val ended = timeline.items().last() as ChatItem.Ended
+        assertEquals("auth", ended.cause)
+        assertTrue(ended.retry)
+    }
 }

@@ -60,6 +60,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.offset
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.runtime.mutableLongStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Circle
@@ -130,6 +132,8 @@ private val PERMANENT_DRAWER_WIDTH = 840.dp
 
 /** How far from the end the reader may be and still follow new content. */
 private const val FOLLOW_SLACK_PX = 48
+
+private const val RETRY_TICK_MILLIS = 250L
 
 /** Waiting for an answer is shown in orange (ui.md §3). */
 private val WaitingColor = Color(0xFFF57C00)
@@ -334,7 +338,23 @@ private fun EmptyChat(modifier: Modifier) {
 @Composable
 private fun RunningBar(state: ChatState, stop: () -> Unit) {
     val streaming = state.timeline.streaming
+    val retry = state.timeline.retry
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    if (retry != null) {
+        LaunchedEffect(retry) {
+            while (true) {
+                now = System.currentTimeMillis()
+                delay(RETRY_TICK_MILLIS)
+            }
+        }
+    }
     val label = when {
+        retry != null -> stringResource(
+            R.string.chat_retrying,
+            causeText(retry.cause),
+            ((retry.atMillis - now + 999) / 1000).coerceAtLeast(0),
+            retry.attempt,
+        )
         state.session?.state == "queued" -> stringResource(R.string.chat_queued)
         state.timeline.activeTool() != null -> stringResource(R.string.chat_running_tool, state.timeline.activeTool()!!)
         streaming != null && streaming.text.isEmpty() && streaming.thinking.isNotEmpty() -> stringResource(R.string.chat_thinking)

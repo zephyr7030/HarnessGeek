@@ -43,7 +43,7 @@ sealed interface RecordBody {
 
     data class Rewind(val toSeq: Long) : RecordBody
 
-    data class TurnEnd(val status: String, val error: String?) : RecordBody
+    data class TurnEnd(val status: String, val error: String?, val cause: String? = null) : RecordBody
 
     /** A kind this App does not know: a newer daemon; it is not shown. */
     data object Unknown : RecordBody
@@ -112,7 +112,7 @@ object Records {
         }
         "summary" -> RecordBody.Summary(body.text("text").orEmpty())
         "rewind" -> body.long("to_seq")?.let(RecordBody::Rewind) ?: RecordBody.Unknown
-        "turn_end" -> RecordBody.TurnEnd(body.text("status") ?: "completed", body.text("error"))
+        "turn_end" -> RecordBody.TurnEnd(body.text("status") ?: "completed", body.text("error"), body.text("cause"))
         else -> RecordBody.Unknown
     }
 }
@@ -161,12 +161,15 @@ sealed interface ChatItem {
     }
 
     /** A turn that failed or was cut off; only the last one offers a retry. */
-    data class Ended(val seq: Long, val status: String, val error: String?, val retry: Boolean) : ChatItem {
+    data class Ended(val seq: Long, val status: String, val error: String?, val cause: String?, val retry: Boolean) : ChatItem {
         override val key get() = "e$seq"
     }
 }
 
 data class DiffRef(val seq: Long, val path: String, val change: FileChange)
+
+/** A failed model request that runs again at [atMillis] (wall clock); its streamed output is dropped. */
+data class RetryWait(val attempt: Int, val atMillis: Long, val cause: String?)
 
 /** The model's reply as it streams, before its record exists; `seq` is the record it becomes. */
 data class Streaming(val seq: Long, val thinking: String = "", val text: String = "", val tools: List<String> = emptyList())
@@ -179,6 +182,7 @@ data class Timeline(
     val records: List<Record> = emptyList(),
     val lastSeq: Long = 0,
     val streaming: Streaming? = null,
+    val retry: RetryWait? = null,
 ) {
     fun withRecord(record: Record): Timeline {
         if (record.seq <= lastSeq) return this
@@ -188,8 +192,11 @@ data class Timeline(
             records = kept,
             lastSeq = record.seq,
             streaming = streaming?.takeIf { it.seq > record.seq },
+            retry = null,
         )
     }
+
+    fun withRetry(wait: RetryWait): Timeline = copy(streaming = null, retry = wait)
 
     fun withDelta(seq: Long, kind: String, text: String?, tool: String?): Timeline {
         if (seq <= lastSeq) return this
@@ -200,7 +207,7 @@ data class Timeline(
             "tool_call" -> current.copy(tools = current.tools + tool.orEmpty())
             else -> current
         }
-        return copy(streaming = next)
+        return copy(streaming = next, retry = null)
     }
 
     /** Older records read page by page before the ones held. */
@@ -239,7 +246,8 @@ data class Timeline(
         val items = ArrayList<ChatItem>(records.size + 2)
         for (record in records) {
             when (val body = record.body) {
-                is RecordBody.User -> if (body.answersCall == null) {
+                // A continuation is the runner asking the model to go on after the output limit.
+                is RecordBody.User -> if (body.answersCall == null && body.source != "continuation") {
                     items += ChatItem.User(record.seq, body.text, body.attachments, body.source == "automation")
                 }
                 is RecordBody.Assistant -> {
@@ -272,7 +280,7 @@ data class Timeline(
                 }
                 is RecordBody.Summary -> items += ChatItem.Summary(record.seq, body.text)
                 is RecordBody.TurnEnd -> if (body.status == "failed" || body.status == "interrupted") {
-                    items += ChatItem.Ended(record.seq, body.status, body.error, retry = record.seq == lastEnd && !turnAfterEnd)
+                    items += ChatItem.Ended(record.seq, body.status, body.error, body.cause, retry = record.seq == lastEnd && !turnAfterEnd)
                 }
                 is RecordBody.ToolResult, is RecordBody.Diff, is RecordBody.Rewind, RecordBody.Unknown -> Unit
             }

@@ -413,21 +413,56 @@ private fun SummaryDivider(item: ChatItem.Summary) {
 
 @Composable
 private fun EndedRow(item: ChatItem.Ended, running: Boolean, retry: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            if (item.status == "interrupted") stringResource(R.string.chat_interrupted)
-            else stringResource(R.string.chat_failed, item.error ?: ""),
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (item.retry && !running) {
-            TextButton(onClick = retry) { Text(stringResource(R.string.chat_retry)) }
+    var details by remember { mutableStateOf(false) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (item.status == "interrupted") stringResource(R.string.chat_interrupted)
+                else stringResource(R.string.chat_failed, if (item.cause != null) causeText(item.cause) else item.error.orEmpty()),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (item.cause != null && item.error != null) {
+                TextButton(onClick = { details = !details }) { Text(stringResource(R.string.chat_error_details)) }
+            }
+            if (item.retry && !running) {
+                TextButton(onClick = retry) { Text(stringResource(R.string.chat_retry)) }
+            }
+        }
+        if (details) {
+            Text(
+                item.error.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 26.dp),
+            )
         }
     }
 }
+
+/** A model failure class in the user's words (architecture.md §4.1). */
+@Composable
+fun causeText(cause: String?): String = stringResource(
+    when (cause) {
+        "rate_limit" -> R.string.cause_rate_limit
+        "quota" -> R.string.cause_quota
+        "auth" -> R.string.cause_auth
+        "content_filter" -> R.string.cause_content_filter
+        "model_not_found" -> R.string.cause_model_not_found
+        "context_overflow" -> R.string.cause_context_overflow
+        "invalid_request" -> R.string.cause_invalid_request
+        "overloaded" -> R.string.cause_overloaded
+        "network" -> R.string.cause_network
+        "unreachable" -> R.string.cause_unreachable
+        "timeout" -> R.string.cause_timeout
+        "stream" -> R.string.cause_stream
+        "bad_output" -> R.string.cause_bad_output
+        else -> R.string.cause_unknown
+    },
+)
 
 @Composable
 fun MarkdownText(source: String) {
