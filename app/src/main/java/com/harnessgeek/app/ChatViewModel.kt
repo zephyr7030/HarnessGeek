@@ -59,6 +59,9 @@ data class AgentInfo(
 /** The choices made for a conversation before its first message creates it. */
 data class Draft(val agent: String? = null, val model: String? = null, val thinking: Boolean? = null)
 
+/** Text and files typed into a conversation's input and not sent yet. */
+data class InputDraft(val text: String, val files: List<PendingAttachment>)
+
 data class ChatState(
     val sessions: List<SessionSummary> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
@@ -74,6 +77,11 @@ data class ChatState(
     val loaded: Boolean = false,
     /** A message is being uploaded and sent. */
     val sending: Boolean = false,
+    /**
+     * Which conversation the user has open: it changes when they open another or start a new
+     * one, not when a new conversation gets its id. The input is keyed by it.
+     */
+    val view: Int = 0,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
 
@@ -216,7 +224,7 @@ class ChatViewModel(
         mutableState.update { current ->
             // A session deleted elsewhere closes here too.
             if (current.sessionId != null && sessions.none { it.id == current.sessionId }) {
-                current.copy(sessions = sessions, sessionId = null, timeline = Timeline(), more = false)
+                current.copy(sessions = sessions, sessionId = null, timeline = Timeline(), more = false, view = current.view + 1)
             } else {
                 current.copy(sessions = sessions)
             }
@@ -225,7 +233,7 @@ class ChatViewModel(
 
     fun open(id: String) {
         if (id == state.value.sessionId) return
-        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), more = false, draft = Draft()) }
+        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), more = false, draft = Draft(), view = it.view + 1) }
         loadSnapshot(id)
     }
 
@@ -233,7 +241,22 @@ class ChatViewModel(
         snapshotJob?.cancel()
         holding = false
         held.clear()
-        mutableState.update { it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft()) }
+        mutableState.update { it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft(), view = it.view + 1) }
+    }
+
+    /** What the user typed but did not send, per conversation (`null`: the new one). */
+    private val inputDrafts = mutableMapOf<String?, InputDraft>()
+
+    fun takeInputDraft(id: String?): InputDraft = inputDrafts.remove(id) ?: InputDraft("", emptyList())
+
+    fun keepInputDraft(id: String?, draft: InputDraft) {
+        if (draft.text.isBlank() && draft.files.isEmpty()) inputDrafts.remove(id) else inputDrafts[id] = draft
+    }
+
+    /** Drops what was sent from a conversation's kept draft, which the input left behind if it closed meanwhile. */
+    private fun forgetSent(id: String?, sent: InputDraft) {
+        val kept = inputDrafts[id] ?: return
+        keepInputDraft(id, InputDraft(if (kept.text.trim() == sent.text) "" else kept.text, kept.files - sent.files.toSet()))
     }
 
     private fun loadSnapshot(id: String) {
@@ -281,10 +304,10 @@ class ChatViewModel(
         }
     }
 
-    /** Sends a message; in a new conversation it first creates the session with the draft's choices. */
     /**
      * Sends a message with its attachments; a new conversation is created first with the draft's
-     * choices. [sent] runs once the daemon has accepted it, so a failure keeps the input.
+     * choices. [sent] runs once the daemon has accepted it, so a failure keeps the input. It goes
+     * to the conversation open when it was sent, even if the user has opened another since.
      */
     fun send(text: String, files: List<PendingAttachment>, sent: () -> Unit) {
         val current = state.value
@@ -293,7 +316,7 @@ class ChatViewModel(
         viewModelScope.launch {
             runCatching {
                 val prepared = files.map { attachments.read(it) }
-                val id = current.sessionId ?: createSession(current.draft)
+                val id = current.sessionId ?: createSession(current.draft, current.view)
                 val names = prepared.map { upload(id, it) }
                 connection.call(
                     "chat.send",
@@ -303,7 +326,12 @@ class ChatViewModel(
                         if (names.isNotEmpty()) put("attachments", JsonArray(names.map(::JsonPrimitive)))
                     },
                 )
-            }.onSuccess { sent() }.onFailure(::report)
+                id
+            }.onSuccess { id ->
+                forgetSent(current.sessionId, InputDraft(text, files))
+                if (id != current.sessionId) forgetSent(id, InputDraft(text, files))
+                sent()
+            }.onFailure(::report)
             mutableState.update { it.copy(sending = false) }
         }
     }
@@ -345,7 +373,7 @@ class ChatViewModel(
 
     fun describe(uri: android.net.Uri, image: Boolean): PendingAttachment = attachments.describe(uri, image)
 
-    private suspend fun createSession(draft: Draft): String {
+    private suspend fun createSession(draft: Draft, view: Int): String {
         val reply = connection.call(
             "sessions.create",
             buildJsonObject {
@@ -358,8 +386,13 @@ class ChatViewModel(
             connection.call("sessions.configure", buildJsonObject { put("id", id); put("thinking", thinking) })
         }
         reloadSessions()
-        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), draft = Draft()) }
-        loadSnapshot(id)
+        // The user may have left the new conversation meanwhile: then it only joins the list.
+        var stayed = false
+        mutableState.update {
+            stayed = it.view == view
+            if (stayed) it.copy(sessionId = id, timeline = Timeline(), draft = Draft()) else it
+        }
+        if (stayed) loadSnapshot(id)
         return id
     }
 

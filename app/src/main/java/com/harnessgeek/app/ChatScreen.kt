@@ -103,6 +103,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -318,7 +321,7 @@ private fun ChatPage(
                     .keyboardPadding(),
             ) {
                 if (state.running) RunningBar(state, viewModel::stop)
-                InputArea(state, viewModel, openSettings)
+                key(state.view) { InputArea(state, viewModel, openSettings) }
             }
         }
     }
@@ -431,11 +434,18 @@ private fun RunningBar(state: ChatState, stop: () -> Unit) {
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: () -> Unit) {
-    val input = rememberTextFieldState()
+    // The input belongs to one conversation (the caller keys it by `view`): leaving keeps the
+    // draft for that conversation, coming back restores it.
+    val conversation by rememberUpdatedState(state.sessionId)
+    val saved = remember { viewModel.takeInputDraft(state.sessionId) }
+    val input = rememberTextFieldState(saved.text)
     val text = input.text
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(saved.text.isNotEmpty()) }
     var sheet by remember { mutableStateOf<String?>(null) }
-    val files = remember { mutableStateListOf<PendingAttachment>() }
+    val files = remember { mutableStateListOf<PendingAttachment>().apply { addAll(saved.files) } }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.keepInputDraft(conversation, InputDraft(input.text.toString(), files.toList())) }
+    }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
     }
@@ -496,9 +506,13 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 viewModel.answer(message)
                 input.clearText()
             }
-            else -> viewModel.send(message, files.toList()) {
-                input.clearText()
-                files.clear()
+            else -> {
+                val sent = files.toList()
+                // Only what was sent is cleared: text typed or files added meanwhile stay.
+                viewModel.send(message, sent) {
+                    if (input.text.toString().trim() == message) input.clearText()
+                    files.removeAll(sent)
+                }
             }
         }
     }
