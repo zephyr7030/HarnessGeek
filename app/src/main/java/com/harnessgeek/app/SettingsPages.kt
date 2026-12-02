@@ -164,11 +164,12 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
 
     /**
      * Reads the models a provider offers from its list endpoint; an empty key uses the one stored
-     * for [name]. [done] gets the models, or the failure's class and message.
+     * for [name]. [done] gets the models, or the failure's class and message; it runs on every
+     * outcome, a lost link or a refused request included.
      */
     fun fetchModels(protocol: String, baseUrl: String, apiKey: String, name: String?, done: (List<ModelSpec>?, String?, String?) -> Unit) {
         viewModelScope.launch {
-            attempt {
+            runCatching {
                 val result = connection.call(
                     "providers.models",
                     buildJsonObject {
@@ -181,7 +182,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                 val failure = result.obj("failure")
                 if (failure != null) {
                     done(null, failure.text("cause"), failure.text("message"))
-                    return@attempt
+                    return@runCatching
                 }
                 val models = (result["models"] as? JsonArray).orEmpty().mapNotNull { element ->
                     val model = element as? JsonObject ?: return@mapNotNull null
@@ -194,6 +195,8 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                     )
                 }
                 done(models, null, null)
+            }.onFailure { failure ->
+                done(null, null, if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
             }
         }
     }
