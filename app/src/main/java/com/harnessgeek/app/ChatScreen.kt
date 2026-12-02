@@ -1,5 +1,11 @@
 package com.harnessgeek.app
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -351,23 +357,42 @@ private fun Conversation(
     }
     // Read before the new items are laid out: a reader at the end follows new content, which the
     // list would otherwise keep below by anchoring on the item that was in view.
-    val follow = remember(items) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX }
+    // A reader who is scrolling is left alone: the request would cancel their scroll.
+    val follow = remember(items) {
+        !list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX
+    }
     LaunchedEffect(items) { if (follow) list.requestScrollToItem(0) }
+    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val scope = rememberCoroutineScope()
     LaunchedEffect(list, state.more) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
             .collect { last -> if (last != null && last >= reversed.size - 3) viewModel.loadOlder() }
     }
-    LazyColumn(
-        state = list,
-        reverseLayout = true,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = inputSpace + 12.dp),
-        // Content shorter than the screen starts at the top: a new conversation's first message
-        // stays up there and its reply unfolds below it.
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
-    ) {
-        items(reversed, key = { it.key }) { item ->
-            ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            reverseLayout = true,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = inputSpace + 12.dp),
+            // Content shorter than the screen starts at the top: a new conversation's first message
+            // stays up there and its reply unfolds below it.
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
+        ) {
+            items(reversed, key = { it.key }) { item ->
+                ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
+            }
+        }
+        // Away from the newest message, one tap brings it back (and following resumes).
+        AnimatedVisibility(
+            visible = away,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = inputSpace + 8.dp),
+        ) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { list.animateScrollToItem(0) } },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ) { Icon(Icons.Filled.ArrowDownward, stringResource(R.string.chat_to_latest)) }
         }
     }
 }
