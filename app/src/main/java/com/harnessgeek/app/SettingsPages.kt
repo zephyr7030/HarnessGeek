@@ -301,7 +301,7 @@ val ModelSpec.limitsValid: Boolean get() = maxOutput in 1 until contextWindow
 
 /** The pages under settings (ui.md §4). */
 enum class SettingsPage {
-    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Tasks, Diagnostics, About, Licenses,
+    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, About, Licenses,
 }
 
 @Composable
@@ -373,9 +373,6 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
                     )
                 },
             )
-            Group(R.string.settings_group_backend)
-            Entry(stringResource(R.string.settings_tasks)) { open(SettingsPage.Tasks) }
-            Entry(stringResource(R.string.settings_diagnostics)) { open(SettingsPage.Diagnostics) }
             Group(R.string.settings_group_about)
             Entry(stringResource(R.string.settings_version), versionName) { open(SettingsPage.About) }
             Entry(stringResource(R.string.settings_licenses)) { open(SettingsPage.Licenses) }

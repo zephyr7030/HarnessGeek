@@ -34,7 +34,7 @@ private const val GATE_RECHECK_MILLIS = 2_000L
  * without it no message can run a single tool.
  */
 @Composable
-fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Unit, openDiagnostics: () -> Unit) {
+fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             recheck()
@@ -87,7 +87,6 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
             }
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = openDiagnostics) { Text(stringResource(R.string.gate_diagnostics)) }
                 if (status == BackendStatus.Faulty && state.stranded > 0) {
                     Button(onClick = clearStranded) { Text(stringResource(R.string.gate_clear_stranded)) }
                 } else {

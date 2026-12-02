@@ -77,7 +77,6 @@
     <string name="settings_group_agents">Agents and skills</string>
     <string name="settings_group_context">Context</string>
     <string name="settings_group_run">Running</string>
-    <string name="settings_group_backend">Backend</string>
     <string name="settings_group_about">About</string>
     <string name="settings_providers">Providers</string>
     <string name="settings_providers_empty">No provider yet. Add one with the + button.</string>
@@ -104,15 +103,11 @@
     <string name="settings_foreground_wait">Command foreground wait (seconds)</string>
     <string name="settings_screenshot_retention">Keep screenshots (days)</string>
     <string name="settings_notifications">Notifications</string>
-    <string name="settings_tasks">Background tasks</string>
-    <string name="settings_diagnostics">Diagnostics</string>
     <string name="settings_version">Version</string>
     <string name="settings_licenses">Open-source licenses</string>
     <string name="settings_homepage">Project homepage</string>
     <string name="settings_support">Support the developer</string>
     <string name="settings_support_detail">Buy the developer a coffee on Ko-fi</string>
-    <string name="tasks_empty">No background task.</string>
-    <string name="tasks_failed">The task list could not be read.</string>
     <string name="thinking_none">Not supported</string>
     <string name="thinking_type">DeepSeek thinking switch</string>
     <string name="thinking_reasoning_effort" translatable="false">reasoning_effort</string>
@@ -132,7 +127,6 @@
     <string name="gate_stranded">%1$d execution(s) were cut off by a crash or reboot and cannot be proven finished.</string>
     <string name="gate_clear_stranded">Clear and start</string>
     <string name="gate_retry">Retry</string>
-    <string name="gate_diagnostics">Diagnostics</string>
     <string name="chat_retrying">%1$s, retrying in %2$ds (attempt %3$d)</string>
     <string name="chat_error_details">Details</string>
     <string name="cause_rate_limit">The provider is limiting the request rate</string>

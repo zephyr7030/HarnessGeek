@@ -20,15 +20,11 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import com.harnessgeek.ui.diagnostics.DiagnosticsRoute
-import com.harnessgeek.ui.diagnostics.DiagnosticsViewModel
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
 import com.harnessgeek.ui.maintenance.MaintenanceViewModel
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.settings.AboutRoute
 import com.harnessgeek.ui.settings.LicensesRoute
-import com.harnessgeek.ui.tasks.TaskDetailRoute
-import com.harnessgeek.ui.tasks.TaskDetailViewModel
 import com.harnessgeek.ui.theme.HarnessGeekTheme
 import kotlinx.serialization.Serializable
 
@@ -37,7 +33,6 @@ import kotlinx.serialization.Serializable
 @Serializable data class SettingsSub(val page: SettingsPage) : NavKey
 @Serializable data class ProviderEdit(val index: Int) : NavKey
 @Serializable data class Diff(val seqs: List<Long>) : NavKey
-@Serializable data class TaskDetail(val taskId: String) : NavKey
 @Serializable data object MaintenanceRecovery : NavKey
 
 private const val PAGE_SLIDE_MILLIS = 300
@@ -94,7 +89,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                             state = state,
                             recheck = root::recheck,
                             clearStranded = root::clearStranded,
-                            openDiagnostics = { backStack.add(SettingsSub(SettingsPage.Diagnostics)) },
                         )
                         return@entry
                     }
@@ -102,7 +96,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                         viewModel = chat,
                         backend = state.backend,
                         openSettings = { backStack.add(Settings) },
-                        openBackend = { backStack.add(SettingsSub(SettingsPage.Diagnostics)) },
                         openDiff = { seqs -> backStack.add(Diff(seqs)) },
                     )
                 }
@@ -117,12 +110,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                         SettingsPage.Agents -> AgentsPage(settings, back)
                         SettingsPage.Skills -> SkillsPage(settings, back)
                         SettingsPage.Context, SettingsPage.Run -> NumbersPage(settings, key.page, back)
-                        SettingsPage.Tasks -> TasksPage(graph.tasks, open = { backStack.add(TaskDetail(it)) }, back = back)
-                        SettingsPage.Diagnostics -> DiagnosticsRoute(
-                            viewModel = viewModel { DiagnosticsViewModel(graph.diagnosticsExporter) },
-                            apkVersion = graph.versionName,
-                            back = back,
-                        )
                         SettingsPage.About -> AboutRoute(
                             repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
                             openLicenses = { backStack.add(SettingsSub(SettingsPage.Licenses)) },
@@ -133,9 +120,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                 }
                 entry<ProviderEdit> { key -> ProviderEditor(settings, key.index, back) }
                 entry<Diff> { key -> DiffPage(chat, key.seqs, back) }
-                entry<TaskDetail> { key ->
-                    TaskDetailRoute(viewModel { TaskDetailViewModel(graph.tasks, key.taskId) }, back)
-                }
                 entry<MaintenanceRecovery> {
                     MaintenanceRecoveryRoute(viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }) {
                         // Successful recovery re-evaluates the main page instead of creating a second stack.

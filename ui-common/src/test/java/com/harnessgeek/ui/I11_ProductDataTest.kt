@@ -6,10 +6,6 @@ import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
 import com.harnessgeek.ui.product.diagnostics.FaultFileStatus
 import com.harnessgeek.ui.product.maintenance.MaintenanceBlocker
 import com.harnessgeek.ui.product.maintenance.MaintenanceReplies
-import com.harnessgeek.ui.product.tasks.TaskFilter
-import com.harnessgeek.ui.product.tasks.TaskPresentation
-import com.harnessgeek.ui.product.tasks.TaskRepository
-import com.harnessgeek.ui.product.tasks.TaskSnapshot
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
@@ -30,76 +26,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class I11_ProductDataTest {
-    @Test
-    fun I11_G02_taskFiltersMapExactlyToCanonicalStateSets() = runBlocking {
-        assertEquals(listOf("created", "queued", "running"), TaskFilter.Active.states)
-        assertEquals(listOf("completed", "failed", "cancelled", "interrupted"), TaskFilter.Completed.states)
-
-        val sent = mutableListOf<String>()
-        val repository = TaskRepository(submit = { envelope ->
-            sent += envelope.decodeToString()
-            """{"protocol_version":1,"request_id":"r","outcome":"success","result":{"tasks":[
-                {"task_id":"t1","state":"running","tool":"command","action":"run","created_at":"2026-09-15T08:00:00.000Z","started_at":"2026-09-15T08:00:01.000Z"}
-            ]}}""".encodeToByteArray()
-        }, requestIds = { "99500000-0000-4000-8000-000000000001" })
-
-        val listed = repository.list(TaskFilter.Completed) as PublicResult.Success
-        assertEquals("t1", listed.value.single().taskId)
-        val ended = Json.parseToJsonElement(sent[0]).jsonObject.getValue("payload").jsonObject.getValue("input").jsonObject
-        assertEquals(TaskFilter.Completed.states, ended.getValue("states").jsonArray.map { it.jsonPrimitive.content })
-
-        repository.list(TaskFilter.Active, limit = 500)
-        val input = Json.parseToJsonElement(sent[1]).jsonObject.getValue("payload").jsonObject.getValue("input").jsonObject
-        assertEquals(listOf("created", "queued", "running"), input.getValue("states").jsonArray.map { it.jsonPrimitive.content })
-        assertEquals(500, input.getValue("limit").jsonPrimitive.content.toInt())
-    }
-
-    @Test
-    fun I11_G02_cancelIsVisibleExactlyForActiveStatesWithoutARecordedRequest() {
-        for (state in listOf("created", "queued", "running")) {
-            assertTrue(state, TaskPresentation.cancellable(snapshot(state, cancelRequested = false)))
-            assertFalse(state, TaskPresentation.cancellable(snapshot(state, cancelRequested = true)))
-        }
-        for (state in listOf("completed", "failed", "cancelled", "interrupted")) {
-            assertFalse(state, TaskPresentation.cancellable(snapshot(state, cancelRequested = false)))
-        }
-    }
-
-    @Test
-    fun I11_G05_taskDetailValuesAreTheOwnerOutputsVerbatim() = runBlocking {
-        val repository = TaskRepository(submit = {
-            """{"protocol_version":1,"request_id":"r","outcome":"success","result":{
-                "task_id":"t2","state":"completed","tool":"command","action":"run","created_at":"2026-09-15T08:00:00.000Z",
-                "cancel_requested":false,"execution_class":"app",
-                "result":{"exit_code":0,"stdout_ref":"dbref:stdout:a","image_ref":"dbref:image:b","stderr":"","data_ref":null}
-            }}""".encodeToByteArray()
-        })
-        val fetched = (repository.get("t2") as PublicResult.Success).value
-        assertEquals("app", fetched.executionClass)
-        assertEquals(listOf("dbref:stdout:a", "dbref:image:b"), TaskPresentation.outputRefs(fetched.result))
-        assertEquals(
-            "{\n  \"exit_code\": 0,\n  \"stdout_ref\": \"dbref:stdout:a\",\n  \"image_ref\": \"dbref:image:b\",\n  \"stderr\": \"\",\n  \"data_ref\": null\n}",
-            TaskPresentation.prettyJson(requireNotNull(fetched.result)),
-        )
-        assertEquals("{}", TaskPresentation.prettyJson(buildJsonObject { }))
-        // The zone conversion and medium localized style are asserted; the separator before the day
-        // period is JDK locale data (a plain, no-break or narrow no-break space), so it is normalized.
-        assertEquals(
-            "Sep 15, 2026, 4:00:00 PM",
-            TaskPresentation.formatInstant("2026-09-15T08:00:00.000Z", ZoneId.of("Asia/Shanghai"), Locale.US)
-                .replace(' ', ' ')
-                .replace(' ', ' '),
-        )
-
-        // A Runtime public error is carried as its code; nothing is fabricated.
-        val failing = TaskRepository(submit = {
-            """{"protocol_version":1,"request_id":"r","outcome":"error","error":{"code":"NOT_FOUND","operation":"task_control.get","retryable":false}}""".encodeToByteArray()
-        })
-        assertEquals("NOT_FOUND", (failing.get("t9") as PublicResult.Failure).error.code)
-        val unavailable = TaskRepository(submit = { error("unbound") })
-        assertEquals("RUNTIME_UNAVAILABLE", (unavailable.cancel("t9") as PublicResult.Failure).error.code)
-    }
-
     @Test
     fun I11_G07_diagnosticsExportCarriesPriorInstanceFaultsWithoutALiveRuntime() {
         val base = Files.createTempDirectory("harnessgeek-i11-diag").toFile()
@@ -162,10 +88,4 @@ class I11_ProductDataTest {
         assertTrue(MaintenanceReplies.resetSucceeded("""{"schema_version":1,"reset":true}"""))
         assertFalse(MaintenanceReplies.resetSucceeded("""{"schema_version":1,"error":"HOST_TRANSITION_PENDING"}"""))
     }
-
-    private fun snapshot(state: String, cancelRequested: Boolean) = TaskSnapshot(
-        taskId = "t", state = state, tool = "command", action = "run", createdAt = "2026-09-15T08:00:00.000Z",
-        startedAt = null, endedAt = null, executionClass = null, cancelRequested = cancelRequested,
-        result = JsonPrimitive("x").takeIf { false }, error = null,
-    )
 }

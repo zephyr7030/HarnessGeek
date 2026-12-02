@@ -32,10 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.harnessgeek.ui.product.runtime.PublicResult
-import com.harnessgeek.ui.product.tasks.TaskFilter
-import com.harnessgeek.ui.product.tasks.TaskRepository
-import com.harnessgeek.ui.product.tasks.TaskSummary
-import com.harnessgeek.ui.tasks.TaskRow
 
 private val AddedLine = Color(0x332E7D32)
 private val RemovedLine = Color(0x33C62828)
@@ -117,26 +113,6 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
     }
 }
 
-/** Background tasks, running first (ui.md §4); each opens its status and log. */
-@Composable
-fun TasksPage(tasks: TaskRepository, open: (String) -> Unit, back: () -> Unit) {
-    var rows by remember { mutableStateOf<List<TaskSummary>?>(null) }
-    var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        val active = tasks.list(TaskFilter.Active)
-        val ended = tasks.list(TaskFilter.Completed)
-        if (active is PublicResult.Success && ended is PublicResult.Success) rows = active.value + ended.value else failed = true
-    }
-    SimplePage(stringResource(R.string.settings_tasks), back) {
-        val loaded = rows
-        when {
-            failed -> Text(stringResource(R.string.tasks_failed), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-            loaded == null -> CircularProgressIndicator(Modifier.padding(24.dp))
-            loaded.isEmpty() -> Text(stringResource(R.string.tasks_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else -> LazyColumn { items(loaded, key = { it.taskId }) { row -> TaskRow(row) { open(row.taskId) } } }
-        }
-    }
-}
 
 /**
  * A unified diff without its file header: the header is everything before the first hunk, so a

@@ -158,7 +158,6 @@ fun ChatRoute(
     viewModel: ChatViewModel,
     backend: BackendStatus,
     openSettings: () -> Unit,
-    openBackend: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -184,7 +183,6 @@ fun ChatRoute(
                 compact = viewModel::compact,
                 delete = viewModel::delete,
                 openSettings = openSettings,
-                openBackend = openBackend,
             )
         }
         val page: @Composable () -> Unit = {
@@ -816,7 +814,6 @@ private fun Drawer(
     compact: (String) -> Unit,
     delete: (String) -> Unit,
     openSettings: () -> Unit,
-    openBackend: () -> Unit,
 ) {
     var menuFor by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<SessionSummary?>(null) }
@@ -893,7 +890,7 @@ private fun Drawer(
                 Text(stringResource(R.string.settings_title))
             }
             Row(
-                Modifier.clickable(onClick = openBackend).padding(16.dp),
+                Modifier.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Filled.Circle, null, Modifier.size(10.dp), tint = backendColor(backend))
