@@ -75,7 +75,6 @@
     <string name="settings_group_agents">智能体与 skill</string>
     <string name="settings_group_context">上下文</string>
     <string name="settings_group_run">运行</string>
-    <string name="settings_group_automation">自动化</string>
     <string name="settings_group_backend">后台</string>
     <string name="settings_group_about">关于</string>
     <string name="settings_providers">服务商</string>
@@ -103,7 +102,6 @@
     <string name="settings_foreground_wait">命令前台等待时间（秒）</string>
     <string name="settings_screenshot_retention">截图保留天数</string>
     <string name="settings_notifications">通知</string>
-    <string name="settings_automations">自动化列表</string>
     <string name="settings_tasks">后台任务</string>
     <string name="settings_diagnostics">诊断</string>
     <string name="settings_version">版本</string>

@@ -20,12 +20,6 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import com.harnessgeek.ui.automation.AutomationDetailRoute
-import com.harnessgeek.ui.automation.AutomationDetailViewModel
-import com.harnessgeek.ui.automation.AutomationEditorRoute
-import com.harnessgeek.ui.automation.AutomationEditorViewModel
-import com.harnessgeek.ui.automation.AutomationListViewModel
-import com.harnessgeek.ui.automation.AutomationsRoute
 import com.harnessgeek.ui.diagnostics.DiagnosticsRoute
 import com.harnessgeek.ui.diagnostics.DiagnosticsViewModel
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
@@ -44,8 +38,6 @@ import kotlinx.serialization.Serializable
 @Serializable data class ProviderEdit(val index: Int) : NavKey
 @Serializable data class Diff(val seqs: List<Long>) : NavKey
 @Serializable data class TaskDetail(val taskId: String) : NavKey
-@Serializable data class AutomationDetail(val automationId: String) : NavKey
-@Serializable data class AutomationEditor(val automationId: String? = null) : NavKey
 @Serializable data object MaintenanceRecovery : NavKey
 
 private const val PAGE_SLIDE_MILLIS = 300
@@ -124,12 +116,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                         SettingsPage.Agents -> AgentsPage(settings, back)
                         SettingsPage.Skills -> SkillsPage(settings, back)
                         SettingsPage.Context, SettingsPage.Run -> NumbersPage(settings, key.page, back)
-                        SettingsPage.Automations -> AutomationsRoute(
-                            viewModel = viewModel { AutomationListViewModel(graph.automations) },
-                            openDetail = { id -> backStack.add(AutomationDetail(id)) },
-                            openEditor = { backStack.add(AutomationEditor()) },
-                            back = back,
-                        )
                         SettingsPage.Tasks -> TasksPage(graph.tasks, open = { backStack.add(TaskDetail(it)) }, back = back)
                         SettingsPage.Diagnostics -> DiagnosticsRoute(
                             viewModel = viewModel { DiagnosticsViewModel(graph.diagnosticsExporter) },
@@ -148,20 +134,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                 entry<Diff> { key -> DiffPage(chat, key.seqs, back) }
                 entry<TaskDetail> { key ->
                     TaskDetailRoute(viewModel { TaskDetailViewModel(graph.tasks, key.taskId) }, back)
-                }
-                entry<AutomationDetail> { key ->
-                    AutomationDetailRoute(
-                        viewModel = viewModel { AutomationDetailViewModel(graph.automations, key.automationId) },
-                        edit = { backStack.add(AutomationEditor(key.automationId)) },
-                        openTask = { taskId -> backStack.add(TaskDetail(taskId)) },
-                        back = back,
-                    )
-                }
-                entry<AutomationEditor> { key ->
-                    AutomationEditorRoute(
-                        viewModel = viewModel { AutomationEditorViewModel(graph.automations, key.automationId) },
-                        back = back,
-                    )
                 }
                 entry<MaintenanceRecovery> {
                     MaintenanceRecoveryRoute(viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }) {

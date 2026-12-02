@@ -4,7 +4,6 @@ import android.app.Application
 import com.harnessgeek.ui.diagnostics.DiagnosticsExporter
 import com.harnessgeek.ui.product.about.LicenseEntry
 import com.harnessgeek.ui.product.about.ProductInfo
-import com.harnessgeek.ui.product.automation.AutomationRepository
 import com.harnessgeek.ui.product.tasks.TaskRepository
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -26,7 +25,6 @@ class AppGraph(application: Application) {
         packageName = application.packageName,
         socketName = "harnessgeek.${application.packageName}.u0.v1",
     )
-    val automations = AutomationRepository(submit = { envelope -> connection.submit(envelope) })
     val tasks = TaskRepository(submit = { envelope -> connection.submit(envelope) })
 
     val versionName: String =

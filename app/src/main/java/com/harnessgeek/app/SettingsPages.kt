@@ -278,7 +278,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
 
 /** The pages under settings (ui.md §4). */
 enum class SettingsPage {
-    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Automations, Tasks, Diagnostics, About, Licenses,
+    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Tasks, Diagnostics, About, Licenses,
 }
 
 @Composable
@@ -350,8 +350,6 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
                     )
                 },
             )
-            Group(R.string.settings_group_automation)
-            Entry(stringResource(R.string.settings_automations)) { open(SettingsPage.Automations) }
             Group(R.string.settings_group_backend)
             Entry(stringResource(R.string.settings_tasks)) { open(SettingsPage.Tasks) }
             Entry(stringResource(R.string.settings_diagnostics)) { open(SettingsPage.Diagnostics) }
