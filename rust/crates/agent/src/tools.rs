@@ -270,6 +270,8 @@ pub struct RuntimeTools {
     pub blobs: PathBuf,
     /// How long a command is waited for before it continues as a background task.
     pub foreground_wait: Duration,
+    /// The agent's workspace: where a command runs when the call names no `cwd`.
+    pub workspace: Option<String>,
 }
 
 impl Tools for RuntimeTools {
@@ -329,6 +331,11 @@ impl RuntimeTools {
             ("command", "run") => {
                 input["run_as"] = json!("root");
                 input["as_task"] = json!(true);
+                if let Some(workspace) = &self.workspace
+                    && input.get("cwd").is_none_or(Value::is_null)
+                {
+                    input["cwd"] = json!(workspace);
+                }
                 if input.get("timeout_ms").is_none_or(Value::is_null) {
                     input["timeout_ms"] = json!(COMMAND_TIMEOUT_MS);
                 }
@@ -1091,6 +1098,9 @@ mod tests {
                 payload["action"].as_str().unwrap()
             );
             self.0.lock().unwrap().push(call);
+            if let Some(cwd) = payload["input"]["cwd"].as_str() {
+                self.0.lock().unwrap().push(format!("cwd={cwd}"));
+            }
             let result = json!({"task_id": "t1", "state": "running"});
             Ok(serde_json::to_vec(&json!({"outcome": "success", "result": result})).unwrap())
         }
@@ -1107,6 +1117,7 @@ mod tests {
             port: port.clone(),
             blobs: PathBuf::new(),
             foreground_wait: Duration::from_secs(600),
+            workspace: Some("/data/local/tmp/work".into()),
         };
         let control = Control::default();
         let call = ToolCall {
@@ -1121,6 +1132,8 @@ mod tests {
         assert_eq!(output.outcome, ToolOutcome::Cancelled);
         let calls = port.0.lock().unwrap().clone();
         assert_eq!(calls.first().map(String::as_str), Some("command.run"));
+        // A command without its own cwd runs in the agent's workspace.
+        assert_eq!(calls[1], "cwd=/data/local/tmp/work");
         assert_eq!(
             calls.last().map(String::as_str),
             Some("task_control.cancel")

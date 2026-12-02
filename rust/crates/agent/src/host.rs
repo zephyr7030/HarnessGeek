@@ -1073,6 +1073,7 @@ impl AgentHost {
             port: Arc::clone(&self.runtime_port),
             blobs: blobs.clone(),
             foreground_wait: Duration::from_secs(settings.foreground_wait_seconds),
+            workspace: agent.workspace.clone(),
         };
         let tools = TurnTools {
             host: self,
