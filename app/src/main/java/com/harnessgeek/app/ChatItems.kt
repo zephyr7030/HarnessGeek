@@ -418,7 +418,7 @@ private fun CodeBox(label: String, text: String) {
  * for an answer of one's own. Once answered, the list stays with the answer checked.
  */
 @Composable
-private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
+private fun AskCard(item: ChatItem.Ask, answer: (String, (Boolean) -> Unit) -> Unit) {
     var other by remember { mutableStateOf(false) }
     val open = item.answer == null && !item.cancelled
     Column(Modifier.fillMaxWidth()) {
@@ -430,7 +430,7 @@ private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
         item.options.forEachIndexed { index, option ->
-            AskOption("${index + 1}.", option, chosen = item.answer == option, enabled = open) { answer(option) }
+            AskOption("${index + 1}.", option, chosen = item.answer == option, enabled = open) { answer(option) {} }
             HorizontalDivider()
         }
         when {
@@ -451,15 +451,20 @@ private fun AskCard(item: ChatItem.Ask, answer: (String) -> Unit) {
     }
     if (other) {
         var text by remember { mutableStateOf("") }
+        var sending by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { other = false },
             title = { Text(item.question) },
             text = { OutlinedTextField(text, { text = it }) },
             confirmButton = {
+                // The dialog stays until the daemon takes the answer, so a failure keeps the text.
                 TextButton(onClick = {
-                    other = false
-                    answer(text.trim())
-                }, enabled = text.isNotBlank()) { Text(stringResource(R.string.chat_send)) }
+                    sending = true
+                    answer(text.trim()) { taken ->
+                        sending = false
+                        if (taken) other = false
+                    }
+                }, enabled = text.isNotBlank() && !sending) { Text(stringResource(R.string.chat_send)) }
             },
             dismissButton = { TextButton(onClick = { other = false }) { Text(stringResource(R.string.action_cancel)) } },
         )

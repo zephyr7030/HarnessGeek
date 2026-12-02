@@ -546,9 +546,9 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         val message = text.toString().trim()
         when {
             !canSend -> Unit
-            waiting -> {
-                viewModel.answer(message)
-                input.clearText()
+            // The answer leaves the input only once the daemon takes it.
+            waiting -> viewModel.answer(message) { taken ->
+                if (taken && input.text.toString().trim() == message) input.clearText()
             }
             else -> {
                 val sent = files.toList()
