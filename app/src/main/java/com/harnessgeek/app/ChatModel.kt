@@ -284,8 +284,9 @@ data class Timeline(
                     )
                 }
                 is RecordBody.Summary -> items += ChatItem.Summary(record.seq, body.text)
-                is RecordBody.TurnEnd -> if (body.status == "failed" || body.status == "interrupted") {
-                    items += ChatItem.Ended(record.seq, body.status, body.error, body.cause, retry = record.seq == lastEnd && !turnAfterEnd)
+                // A completed turn with an error is a reply cut at the output limit after its continuations.
+                is RecordBody.TurnEnd -> if (body.status == "failed" || body.status == "interrupted" || (body.status == "completed" && body.error != null)) {
+                    items += ChatItem.Ended(record.seq, body.status, body.error, body.cause, retry = body.status != "completed" && record.seq == lastEnd && !turnAfterEnd)
                 }
                 is RecordBody.ToolResult, is RecordBody.Diff, is RecordBody.Rewind, RecordBody.Unknown -> Unit
             }

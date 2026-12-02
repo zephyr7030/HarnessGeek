@@ -29,6 +29,7 @@
     <string name="chat_images">%1$d screenshot(s)</string>
     <string name="chat_incomplete">Reply cut off</string>
     <string name="chat_interject">Interject</string>
+    <string name="chat_reply_cut">The reply reached the maximum output length and was cut off</string>
     <string name="chat_interrupted">Interrupted</string>
     <string name="chat_model">Model</string>
     <string name="chat_new">New chat</string>

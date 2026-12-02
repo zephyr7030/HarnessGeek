@@ -439,13 +439,18 @@ private fun SummaryDivider(item: ChatItem.Summary) {
 private fun EndedRow(item: ChatItem.Ended, running: Boolean, retry: () -> Unit) {
     var details by remember { mutableStateOf(false) }
     Column {
+        val cut = item.status == "completed"
+        val color = if (cut) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+            Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(18.dp), tint = color)
             Spacer(Modifier.width(8.dp))
             Text(
-                if (item.status == "interrupted") stringResource(R.string.chat_interrupted)
-                else stringResource(R.string.chat_failed, if (item.cause != null) causeText(item.cause) else item.error.orEmpty()),
-                color = MaterialTheme.colorScheme.error,
+                when {
+                    cut -> stringResource(R.string.chat_reply_cut)
+                    item.status == "interrupted" -> stringResource(R.string.chat_interrupted)
+                    else -> stringResource(R.string.chat_failed, if (item.cause != null) causeText(item.cause) else item.error.orEmpty())
+                },
+                color = color,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f, fill = false),
             )

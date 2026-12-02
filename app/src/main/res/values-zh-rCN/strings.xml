@@ -28,6 +28,7 @@
     <string name="chat_images">%1$d 张截图</string>
     <string name="chat_incomplete">回复未完成</string>
     <string name="chat_interject">插话</string>
+    <string name="chat_reply_cut">回复达到最大输出长度，后面的内容被截断</string>
     <string name="chat_interrupted">已中断</string>
     <string name="chat_model">模型</string>
     <string name="chat_new">新对话</string>

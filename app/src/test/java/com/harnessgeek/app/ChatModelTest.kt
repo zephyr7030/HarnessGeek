@@ -35,6 +35,18 @@ class ChatModelTest {
     }
 
     @Test
+    fun a_reply_cut_at_the_output_limit_says_so_without_a_retry() {
+        val items = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"long","complete":true}}""",
+            """{"seq":3,"at_ms":0,"body":{"kind":"turn_end","status":"completed","error":"the reply reached the maximum output length"}}""",
+        ).items()
+        val ended = items.last() as ChatItem.Ended
+        assertEquals("completed", ended.status)
+        assertEquals(false, ended.retry)
+    }
+
+    @Test
     fun deltas_stream_until_their_record_arrives_and_repeats_are_dropped() {
         var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""")
         timeline = timeline.withDelta(2, "thinking", "a", null).withDelta(2, "text", "he", null).withDelta(2, "text", "llo", null)
