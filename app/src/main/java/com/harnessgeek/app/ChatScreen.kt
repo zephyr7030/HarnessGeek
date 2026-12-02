@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
@@ -627,7 +628,10 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         }
     }
     if (sheet == "model") {
-        ModalBottomSheet(onDismissRequest = { sheet = null }) {
+        // A pick slides the sheet away as a swipe does, then removes it.
+        val sheetState = rememberModalBottomSheetState()
+        val sheetScope = rememberCoroutineScope()
+        ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = sheetState) {
             LazyColumn(Modifier.navigationBarsPadding()) {
                 if (state.agents.size > 1) {
                     item { SheetHeader(stringResource(R.string.chat_agent)) }
@@ -657,7 +661,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                             trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
                             modifier = Modifier.clickable {
                                 viewModel.chooseModel(reference)
-                                sheet = null
+                                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null }
                             },
                         )
                     }

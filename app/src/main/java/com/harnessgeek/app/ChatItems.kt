@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Refresh
@@ -265,7 +266,10 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
     }
     if (regenerating) {
         val state by viewModel.state.collectAsStateWithLifecycle()
-        ModalBottomSheet(onDismissRequest = { regenerating = false }) {
+        // A pick slides the sheet away as a swipe does, then removes it.
+        val sheetState = rememberModalBottomSheetState()
+        val sheetScope = rememberCoroutineScope()
+        ModalBottomSheet(onDismissRequest = { regenerating = false }, sheetState = sheetState) {
             Text(
                 stringResource(R.string.chat_regenerate_with),
                 style = MaterialTheme.typography.titleMedium,
@@ -280,8 +284,8 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
                             supportingContent = { Text(provider.name) },
                             trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
                             modifier = Modifier.clickable {
-                                regenerating = false
                                 viewModel.regenerate(item.seq, reference.takeIf { it != state.modelRef })
+                                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { regenerating = false }
                             },
                         )
                     }
