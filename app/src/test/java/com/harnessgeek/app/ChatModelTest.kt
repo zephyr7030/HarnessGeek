@@ -101,4 +101,30 @@ class ChatModelTest {
         assertEquals("auth", ended.cause)
         assertTrue(ended.retry)
     }
+
+    @Test
+    fun a_finished_turn_folds_its_silent_steps_and_a_running_turn_does_not() {
+        val call = { seq: Int, id: String ->
+            """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_call","call_id":"$id","tool":"command","arguments":{"action":"run","input":{"command":"ls"}}}}"""
+        }
+        val result = { seq: Int, id: String ->
+            """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_result","call_id":"$id","outcome":"ok","output":"x"}}"""
+        }
+        val finished = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"assistant","thinking":[{"type":"thinking","text":"hm"}],"text":"","complete":true}}""",
+            call(3, "a"), result(4, "a"), call(5, "b"), result(6, "b"),
+            """{"seq":7,"at_ms":0,"body":{"kind":"assistant","text":"done","complete":true}}""",
+            """{"seq":8,"at_ms":0,"body":{"kind":"turn_end","status":"completed"}}""",
+        )
+        val items = finished.items()
+        assertEquals(listOf("u1", "ft2", "r7"), items.map { it.key })
+        assertEquals(2, (items[1] as ChatItem.Folded).tools)
+        val running = finished
+            .withRecord(record("""{"seq":9,"at_ms":0,"body":{"kind":"user","text":"again","source":"user"}}"""))
+            .withRecord(record(call(10, "c")))
+            .withRecord(record(result(11, "c")))
+            .withRecord(record(call(12, "d")))
+        assertEquals(listOf("u1", "ft2", "r7", "u9", "c10", "c12"), running.items().map { it.key })
+    }
 }

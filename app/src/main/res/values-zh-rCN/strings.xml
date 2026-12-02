@@ -160,4 +160,7 @@
     <string name="storage_clear_body">正在运行的对话会被跳过。清理后无法恢复。</string>
     <string name="storage_cleared">已清理 %1$s</string>
     <string name="storage_cleared_skipping">已清理 %1$s，跳过 %2$d 个正在运行的对话</string>
+    <plurals name="chat_folded_tools">
+        <item quantity="other">执行了 %1$d 个命令</item>
+    </plurals>
 </resources>

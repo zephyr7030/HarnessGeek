@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -106,6 +107,23 @@ fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, ope
         is ChatItem.Ask -> AskCard(item, viewModel::answer)
         is ChatItem.Summary -> SummaryDivider(item)
         is ChatItem.Ended -> EndedRow(item, running, viewModel::retry)
+        is ChatItem.Folded -> FoldedRows(item, running, viewModel, openDiff)
+    }
+}
+
+@Composable
+private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+    var open by rememberSaveable(item.key) { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                pluralStringResource(R.plurals.chat_folded_tools, item.tools, item.tools),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (open) item.items.forEach { ChatItemView(it, running, viewModel, openDiff) }
     }
 }
 

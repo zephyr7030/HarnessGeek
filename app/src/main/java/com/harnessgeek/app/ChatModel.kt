@@ -160,6 +160,11 @@ sealed interface ChatItem {
         override val key get() = "s$seq"
     }
 
+    /** Thinking and tool calls of a finished turn that produced no text between them. */
+    data class Folded(val items: List<ChatItem>, val tools: Int) : ChatItem {
+        override val key get() = "f" + items.first().key
+    }
+
     /** A turn that failed or was cut off; only the last one offers a retry. */
     data class Ended(val seq: Long, val status: String, val error: String?, val cause: String?, val retry: Boolean) : ChatItem {
         override val key get() = "e$seq"
@@ -285,6 +290,9 @@ data class Timeline(
                 is RecordBody.ToolResult, is RecordBody.Diff, is RecordBody.Rewind, RecordBody.Unknown -> Unit
             }
         }
+        val folded = fold(items.toList(), lastEnd)
+        items.clear()
+        items += folded
         streaming?.let { live ->
             if (live.thinking.isNotEmpty()) items += ChatItem.Thinking(live.seq, live.thinking, null, live = true)
             if (live.text.isNotEmpty()) items += ChatItem.Reply(live.seq, live.text, complete = false, live = true)
@@ -294,6 +302,36 @@ data class Timeline(
 
     companion object {
         const val ASK_USER = "ask_user"
+
+        /**
+         * Folds each run of thinking and tool rows holding two or more tool calls, in turns that
+         * ended before [lastEnd]; the turn still running stays open.
+         */
+        fun fold(items: List<ChatItem>, lastEnd: Long?): List<ChatItem> {
+            if (lastEnd == null) return items
+            val folded = ArrayList<ChatItem>(items.size)
+            val run = ArrayList<ChatItem>()
+            fun flush() {
+                val tools = run.count { it is ChatItem.Tool }
+                if (tools >= 2) folded += ChatItem.Folded(run.toList(), tools) else folded += run
+                run.clear()
+            }
+            for (item in items) {
+                val seq = when (item) {
+                    is ChatItem.Thinking -> item.seq
+                    is ChatItem.Tool -> item.seq
+                    else -> null
+                }
+                if (seq != null && seq < lastEnd) {
+                    run += item
+                } else {
+                    flush()
+                    folded += item
+                }
+            }
+            flush()
+            return folded
+        }
     }
 }
 
