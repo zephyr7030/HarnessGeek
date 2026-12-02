@@ -12155,6 +12155,15 @@
               ],
               "format": "uint64",
               "minimum": 0
+            },
+            "table": {
+              "description": "The routing table holding the route: Android keeps one per network beside `main` (254)\nand `local` (255), so a default route in each is normal.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
             }
           },
           "additionalProperties": false,
