@@ -393,11 +393,15 @@ pub async fn run_turn(
         }
         let mut waiting = None;
         for call in &completion.tool_calls {
-            if call.name == ASK_USER && setup.can_ask {
+            // The agent's tool list binds what runs, not only what the model is shown.
+            let enabled = setup.tools.iter().any(|spec| spec.name == call.name);
+            if call.name == ASK_USER && setup.can_ask && enabled {
                 waiting = Some(call.id.clone());
                 continue;
             }
-            let output = if call.name == ASK_USER {
+            let output = if !enabled {
+                error_output(&format!("{} is not one of this agent's tools", call.name))
+            } else if call.name == ASK_USER {
                 error_output(
                     "ask_user is not available in automation runs; stop and explain why instead",
                 )

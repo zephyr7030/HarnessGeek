@@ -215,7 +215,7 @@ impl Drop for Fixture {
 fn setup(can_ask: bool) -> TurnSetup {
     TurnSetup {
         system: "sys".into(),
-        tools: vec![],
+        tools: agent::tools::tool_specs().unwrap(),
         thinking: false,
         tail: "[env]".into(),
         model_ref: "p/m".into(),
@@ -273,6 +273,36 @@ async fn a_tool_turn_runs_to_its_answer() {
     let records = fixture.transcript.lock().unwrap();
     assert_eq!(records.records()[1].model.as_deref(), Some("p/m"));
     assert_eq!(session_state(records.records()), SessionState::Idle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_tool_the_agent_lacks_is_refused_not_run() {
+    let fixture = Fixture::new("fix it");
+    let model = Scripted::new(vec![
+        reply("", &[("c1", "command"), ("a1", "ask_user")]),
+        reply("done", &[]),
+    ]);
+    let tools = tools(Duration::ZERO);
+    let mut only_files = setup(true);
+    only_files.tools.retain(|spec| spec.name == "filesystem");
+    let outcome = run_turn(&fixture.session(), &only_files, &model, &model, &tools)
+        .await
+        .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    assert!(tools.calls.lock().unwrap().is_empty());
+    let records = fixture.transcript.lock().unwrap();
+    let refused = records
+        .records()
+        .iter()
+        .filter(|record| {
+            matches!(
+                &record.body,
+                RecordBody::ToolResult { outcome: ToolOutcome::Error, output, .. }
+                    if output.as_str().is_some_and(|text| text.contains("not one of this agent's tools"))
+            )
+        })
+        .count();
+    assert_eq!(refused, 2);
 }
 
 #[tokio::test(start_paused = true)]
