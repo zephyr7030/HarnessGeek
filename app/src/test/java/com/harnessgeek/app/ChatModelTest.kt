@@ -21,7 +21,6 @@ class ChatModelTest {
             """{"seq":4,"at_ms":0,"body":{"kind":"diff","call_id":"c1","path":"/a.sh","change":{"type":"text","added":6,"removed":2}}}""",
             """{"seq":5,"at_ms":0,"body":{"kind":"tool_result","call_id":"c1","outcome":"ok","output":"done"}}""",
             """{"seq":6,"at_ms":0,"body":{"kind":"assistant","text":"ok","complete":true}}""",
-            """{"seq":7,"at_ms":0,"body":{"kind":"turn_end","status":"completed"}}""",
         ).items()
         assertEquals(listOf("u1", "t2", "c3", "r6"), items.map { it.key })
         val tool = items[2] as ChatItem.Tool
@@ -121,7 +120,7 @@ class ChatModelTest {
     }
 
     @Test
-    fun a_finished_turn_folds_its_silent_steps_and_a_running_turn_does_not() {
+    fun a_finished_turn_folds_its_process_and_a_running_or_stopped_turn_does_not() {
         val call = { seq: Int, id: String ->
             """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_call","call_id":"$id","tool":"command","arguments":{"action":"run","input":{"command":"ls"}}}}"""
         }
@@ -144,5 +143,45 @@ class ChatModelTest {
             .withRecord(record(result(11, "c")))
             .withRecord(record(call(12, "d")))
         assertEquals(listOf("u1", "ft2", "r7", "u9", "c10", "c12"), running.items().map { it.key })
+        val stopped = running
+            .withRecord(record(result(13, "d")))
+            .withRecord(record("""{"seq":14,"at_ms":0,"body":{"kind":"turn_end","status":"interrupted"}}"""))
+        assertEquals(listOf("u1", "ft2", "r7", "u9", "c10", "c12", "e14"), stopped.items().map { it.key })
+    }
+
+    @Test
+    fun a_completed_turn_keeps_its_answer_and_questions_out_and_an_interjection_splits_it() {
+        val items = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"looking","complete":true}}""",
+            """{"seq":3,"at_ms":0,"body":{"kind":"tool_call","call_id":"a","tool":"command","arguments":{}}}""",
+            """{"seq":4,"at_ms":0,"body":{"kind":"tool_result","call_id":"a","outcome":"ok","output":"x"}}""",
+            """{"seq":5,"at_ms":0,"body":{"kind":"tool_call","call_id":"q","tool":"ask_user","arguments":{"action":"ask","input":{"question":"Which?"}}}}""",
+            """{"seq":6,"at_ms":0,"body":{"kind":"user","text":"A","source":"answer","answers_call":"q"}}""",
+            """{"seq":7,"at_ms":0,"body":{"kind":"assistant","text":"half","complete":true}}""",
+            """{"seq":8,"at_ms":0,"body":{"kind":"user","text":"also B","source":"interjection"}}""",
+            """{"seq":9,"at_ms":0,"body":{"kind":"tool_call","call_id":"b","tool":"command","arguments":{}}}""",
+            """{"seq":10,"at_ms":0,"body":{"kind":"tool_result","call_id":"b","outcome":"ok","output":"x"}}""",
+            """{"seq":11,"at_ms":0,"body":{"kind":"assistant","text":"done","complete":true}}""",
+            """{"seq":12,"at_ms":0,"body":{"kind":"turn_end","status":"completed"}}""",
+        ).items()
+        assertEquals(listOf("u1", "fr2", "a5", "r7", "u8", "fc9", "r11"), items.map { it.key })
+        val first = items[1] as ChatItem.Folded
+        assertEquals(listOf("r2", "c3"), first.items.map { it.key })
+        assertEquals(false, (items[4] as ChatItem.User).awaiting)
+    }
+
+    @Test
+    fun a_message_sent_during_a_run_awaits_a_reply_until_the_model_writes_again() {
+        var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""")
+            .withPending(PendingMessage(id = 1, text = "also B", attachments = emptyList(), afterSeq = 1, interjection = true))
+        val sent = timeline.items().last() as ChatItem.User
+        assertTrue(sent.pending && sent.awaiting)
+        // The run takes it: the record replaces the pending one and still awaits a reply.
+        timeline = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"user","text":"also B","source":"interjection"}}"""))
+        assertEquals(listOf("u1", "u2"), timeline.items().map { it.key })
+        assertTrue((timeline.items().last() as ChatItem.User).awaiting)
+        timeline = timeline.withDelta(3, "text", "ok", null)
+        assertEquals(false, (timeline.items()[1] as ChatItem.User).awaiting)
     }
 }

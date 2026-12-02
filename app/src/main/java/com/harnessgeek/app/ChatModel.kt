@@ -121,7 +121,18 @@ object Records {
 sealed interface ChatItem {
     val key: String
 
-    data class User(val seq: Long, val text: String, val attachments: List<String>, val automated: Boolean) : ChatItem {
+    /**
+     * A message of the user. [awaiting]: sent during a run, and the model has not replied since.
+     * [pending]: sent from here and not recorded yet; its [seq] is the negative local id.
+     */
+    data class User(
+        val seq: Long,
+        val text: String,
+        val attachments: List<String>,
+        val automated: Boolean,
+        val awaiting: Boolean = false,
+        val pending: Boolean = false,
+    ) : ChatItem {
         override val key get() = "u$seq"
     }
 
@@ -160,7 +171,7 @@ sealed interface ChatItem {
         override val key get() = "s$seq"
     }
 
-    /** Thinking and tool calls of a finished turn that produced no text between them. */
+    /** A completed turn's process: its thinking, tool calls and the replies before its answer. */
     data class Folded(val items: List<ChatItem>, val tools: Int) : ChatItem {
         override val key get() = "f" + items.first().key
     }
@@ -176,6 +187,12 @@ data class DiffRef(val seq: Long, val path: String, val change: FileChange)
 /** A failed model request that runs again at [atMillis] (wall clock); its streamed output is dropped. */
 data class RetryWait(val attempt: Int, val atMillis: Long, val cause: String?)
 
+/**
+ * A message sent from here and not recorded yet: an interjection is recorded only when the
+ * running turn takes it. A user record with its text after [afterSeq] takes its place.
+ */
+data class PendingMessage(val id: Long, val text: String, val attachments: List<String>, val afterSeq: Long, val interjection: Boolean)
+
 /** The model's reply as it streams, before its record exists; `seq` is the record it becomes. */
 data class Streaming(val seq: Long, val thinking: String = "", val text: String = "", val tools: List<String> = emptyList())
 
@@ -188,18 +205,27 @@ data class Timeline(
     val lastSeq: Long = 0,
     val streaming: Streaming? = null,
     val retry: RetryWait? = null,
+    val pending: List<PendingMessage> = emptyList(),
 ) {
     fun withRecord(record: Record): Timeline {
         if (record.seq <= lastSeq) return this
         val body = record.body
         val kept = if (body is RecordBody.Rewind) records.filter { it.seq <= body.toSeq } else records + record
+        val arrived = (body as? RecordBody.User)?.takeIf { it.answersCall == null }?.let { user ->
+            pending.firstOrNull { it.afterSeq < record.seq && it.text == user.text }
+        }
         return copy(
             records = kept,
             lastSeq = record.seq,
             streaming = streaming?.takeIf { it.seq > record.seq },
             retry = null,
+            pending = if (arrived != null) pending - arrived else pending,
         )
     }
+
+    fun withPending(message: PendingMessage): Timeline = copy(pending = pending + message)
+
+    fun withoutPending(id: Long): Timeline = copy(pending = pending.filterNot { it.id == id })
 
     fun withRetry(wait: RetryWait): Timeline = copy(streaming = null, retry = wait)
 
@@ -252,12 +278,17 @@ data class Timeline(
         }
         val lastEnd = records.lastOrNull { it.body is RecordBody.TurnEnd }?.seq
         val turnAfterEnd = lastEnd != null && records.any { it.seq > lastEnd && it.body is RecordBody.User }
+        // The model replied once it wrote anything after a message, or the turn ended.
+        val replied = records.filter { it.body is RecordBody.Assistant || it.body is RecordBody.TurnEnd }.map { it.seq }
+        val streamed = streaming?.seq
         val items = ArrayList<ChatItem>(records.size + 2)
         for (record in records) {
             when (val body = record.body) {
                 // A continuation is the runner asking the model to go on after the output limit.
                 is RecordBody.User -> if (body.answersCall == null && body.source != "continuation") {
-                    items += ChatItem.User(record.seq, body.text, body.attachments, body.source == "automation")
+                    val awaiting = body.source == "interjection" &&
+                        replied.none { it > record.seq } && (streamed == null || streamed < record.seq)
+                    items += ChatItem.User(record.seq, body.text, body.attachments, body.source == "automation", awaiting)
                 }
                 is RecordBody.Assistant -> {
                     if (body.thinking.isNotBlank()) items += ChatItem.Thinking(record.seq, body.thinking, body.thinkingMs, live = false)
@@ -295,12 +326,18 @@ data class Timeline(
                 is RecordBody.ToolResult, is RecordBody.Diff, is RecordBody.Rewind, RecordBody.Unknown -> Unit
             }
         }
-        val folded = fold(items.toList(), lastEnd)
+        val ends = records.mapNotNull { record ->
+            (record.body as? RecordBody.TurnEnd)?.let { record.seq to (it.status == "completed") }
+        }
+        val folded = fold(items.toList(), ends)
         items.clear()
         items += folded
         streaming?.let { live ->
             if (live.thinking.isNotEmpty()) items += ChatItem.Thinking(live.seq, live.thinking, null, live = true)
             if (live.text.isNotEmpty()) items += ChatItem.Reply(live.seq, live.text, complete = false, live = true)
+        }
+        pending.forEach { message ->
+            items += ChatItem.User(-message.id, message.text, message.attachments, automated = false, awaiting = message.interjection, pending = true)
         }
         return items
     }
@@ -309,30 +346,49 @@ data class Timeline(
         const val ASK_USER = "ask_user"
 
         /**
-         * Folds each run of thinking and tool rows holding two or more tool calls, in turns that
-         * ended before [lastEnd]; the turn still running stays open.
+         * Folds the process of each completed turn into one row: its thinking, tool calls and the
+         * replies before its last one, which stays out as the answer. Questions stay out too. A
+         * message sent during the run splits the turn, and each piece folds on its own. A turn
+         * still running, stopped or failed stays open, so where it stopped is in sight. [ends]
+         * holds each turn end's seq and whether the turn completed.
          */
-        fun fold(items: List<ChatItem>, lastEnd: Long?): List<ChatItem> {
-            if (lastEnd == null) return items
+        fun fold(items: List<ChatItem>, ends: List<Pair<Long, Boolean>>): List<ChatItem> {
+            if (ends.isEmpty()) return items
             val folded = ArrayList<ChatItem>(items.size)
-            val run = ArrayList<ChatItem>()
+            val piece = ArrayList<ChatItem>()
+            var pieceEnd: Long? = null
             fun flush() {
-                val tools = run.count { it is ChatItem.Tool }
-                if (tools >= 2) folded += ChatItem.Folded(run.toList(), tools) else folded += run
-                run.clear()
+                val answer = piece.lastOrNull() as? ChatItem.Reply
+                val process = piece.filter { it !== answer && it !is ChatItem.Ask }
+                val tools = process.count { it is ChatItem.Tool }
+                val replies = process.count { it is ChatItem.Reply }
+                if (tools == 0 && replies == 0) {
+                    folded += piece
+                } else {
+                    folded += ChatItem.Folded(process, tools)
+                    folded += piece.filterIsInstance<ChatItem.Ask>()
+                    answer?.let { folded += it }
+                }
+                piece.clear()
+                pieceEnd = null
             }
             for (item in items) {
                 val seq = when (item) {
                     is ChatItem.Thinking -> item.seq
                     is ChatItem.Tool -> item.seq
+                    is ChatItem.Reply -> item.seq
+                    is ChatItem.Ask -> item.seq
                     else -> null
                 }
-                if (seq != null && seq < lastEnd) {
-                    run += item
-                } else {
+                val end = seq?.let { at -> ends.firstOrNull { it.first > at } }
+                if (end == null || !end.second) {
                     flush()
                     folded += item
+                    continue
                 }
+                if (pieceEnd != end.first) flush()
+                pieceEnd = end.first
+                piece += item
             }
             flush()
             return folded

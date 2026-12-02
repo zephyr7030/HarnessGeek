@@ -1,5 +1,23 @@
 package com.harnessgeek.app
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -165,10 +183,8 @@ private const val FOLLOW_SLACK_PX = 48
 
 private const val RETRY_TICK_MILLIS = 250L
 
-/** How far a swipe away from the drawer goes before it starts a new conversation. */
+/** How far a swipe away from the drawer goes before it brings a new conversation in. */
 private val NEW_CHAT_SWIPE = 120.dp
-/** How much of that swipe the page follows. */
-private const val SWIPE_FOLLOW = 0.35f
 
 /** Waiting for an answer is shown in orange (ui.md §3). */
 // At least 3:1 against the drawer in either theme (WCAG 2.2, non-text contrast).
@@ -300,18 +316,32 @@ private fun ChatPage(
         // The list and the input take the keyboard's room from one source in the same layout
         // pass, so they move together; the list's padding covers only the input itself.
         val keyboard = rememberKeyboardInset()
+        // How far a swipe has pulled the conversation aside; the new one follows it in.
         val offset = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
+        // A conversation opened from the drawer fades in; one a swipe pulled in is in place already.
+        val shown = remember { Animatable(1f) }
+        var slid by remember { mutableStateOf(false) }
+        LaunchedEffect(state.view) {
+            if (slid) {
+                slid = false
+                offset.snapTo(0f)
+            } else {
+                shown.snapTo(0f)
+                shown.animateTo(1f, tween(OPEN_FADE_MILLIS, easing = FastOutSlowInEasing))
+            }
+        }
+        val pulling by remember { derivedStateOf { offset.value < 0f } }
         Box(
             Modifier
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding())
-                .graphicsLayer { translationX = offset.value }
-                // A swipe toward the side away from the drawer starts a new conversation; a swipe
-                // the other way is left alone for the drawer.
+                // A swipe toward the side away from the drawer pulls a new conversation in; a
+                // swipe the other way is left alone for the drawer.
                 .pointerInput(Unit) {
                     awaitEachGesture {
+                        val width = size.width.toFloat()
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var total = 0f
                         val started = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
@@ -325,21 +355,56 @@ private fun ChatPage(
                         val finished = horizontalDrag(started.id) { change ->
                             total += change.positionChange().x
                             change.consume()
-                            scope.launch { offset.snapTo((total * SWIPE_FOLLOW).coerceIn(-threshold, 0f)) }
+                            scope.launch { offset.snapTo(total.coerceIn(-width, 0f)) }
                         }
-                        if (finished && total < -threshold) viewModel.newChat()
-                        scope.launch { offset.animateTo(0f) }
+                        scope.launch {
+                            if (finished && total < -threshold) {
+                                offset.animateTo(-width, tween(NEW_CHAT_SLIDE_MILLIS, easing = FastOutSlowInEasing))
+                                // The new conversation is where the swipe left it; the offset resets once it shows.
+                                slid = true
+                                viewModel.newChat()
+                            } else {
+                                offset.animateTo(0f)
+                            }
+                        }
                     }
                 },
         ) {
             val items = remember(state.timeline) { state.timeline.items() }
-            Box(Modifier.fillMaxSize().keyboardPadding(keyboard)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .keyboardPadding(keyboard)
+                    .graphicsLayer {
+                        translationX = offset.value
+                        alpha = shown.value
+                    },
+            ) {
                 if (items.isEmpty() && !state.loading) {
                     EmptyChat(Modifier.padding(bottom = inputSpace))
                 } else {
                     Conversation(items, state, viewModel, openDiff, inputSpace)
                 }
             }
+            if (pulling) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .keyboardPadding(keyboard)
+                        .graphicsLayer { translationX = size.width + offset.value },
+                ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
+            }
+            // The conversation fades out under the input instead of running into its edge.
+            val fade = MaterialTheme.colorScheme.background
+            val solid = INPUT_FADE.value / (inputSpace.value + INPUT_FADE.value)
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .keyboardPadding(keyboard)
+                    .height(inputSpace + INPUT_FADE)
+                    .background(Brush.verticalGradient(0f to fade.copy(alpha = 0f), solid to fade.copy(alpha = 0.9f), 1f to fade)),
+            )
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -348,7 +413,6 @@ private fun ChatPage(
                     .onSizeChanged { inputHeight = it.height }
                     .navigationBarsPadding(),
             ) {
-                if (state.running) RunningBar(state, viewModel::stop)
                 key(state.view) { InputArea(state, viewModel, openSettings) }
             }
         }
@@ -386,6 +450,7 @@ private fun Conversation(
     }
     LaunchedEffect(items) { if (follow) list.requestScrollToItem(0) }
     val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val activity = activityLabel(state)
     val scope = rememberCoroutineScope()
     LaunchedEffect(list, state.more) {
         snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
@@ -401,6 +466,8 @@ private fun Conversation(
             // stays up there and its reply unfolds below it.
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
         ) {
+            // What the run is doing sits under the newest message.
+            activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
             items(reversed, key = { it.key }) { item ->
                 ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
             }
@@ -437,10 +504,15 @@ private fun EmptyChat(modifier: Modifier) {
     }
 }
 
+/**
+ * What the run is doing, said under the newest message only when nothing there shows it: a reply
+ * or thinking that streams, or a tool call that spins, says it already.
+ */
 @Composable
-private fun RunningBar(state: ChatState, stop: () -> Unit) {
-    val streaming = state.timeline.streaming
-    val retry = state.timeline.retry
+private fun activityLabel(state: ChatState): String? {
+    val timeline = state.timeline
+    val streaming = timeline.streaming
+    val retry = timeline.retry
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     if (retry != null) {
         LaunchedEffect(retry) {
@@ -450,31 +522,43 @@ private fun RunningBar(state: ChatState, stop: () -> Unit) {
             }
         }
     }
-    val label = when {
+    val writing = streaming?.tools?.lastOrNull()
+    return when {
         retry != null -> stringResource(
             R.string.chat_retrying,
             causeText(retry.cause),
             ((retry.atMillis - now + 999) / 1000).coerceAtLeast(0),
             retry.attempt,
         )
+        state.sending && !state.running -> stringResource(R.string.chat_sending)
         state.session?.state == "queued" -> stringResource(R.string.chat_queued)
-        state.timeline.activeTool() != null -> stringResource(R.string.chat_running_tool, state.timeline.activeTool()!!)
-        streaming != null && streaming.text.isEmpty() && streaming.thinking.isNotEmpty() -> stringResource(R.string.chat_thinking)
-        else -> stringResource(R.string.chat_running)
+        !state.running -> null
+        writing != null -> stringResource(R.string.chat_running_tool, writing)
+        streaming != null && (streaming.text.isNotEmpty() || streaming.thinking.isNotEmpty()) -> null
+        timeline.activeTool() != null -> null
+        else -> stringResource(R.string.chat_waiting_model)
     }
+}
+
+@Composable
+private fun ActivityRow(label: String) {
+    val pulse = rememberInfiniteTransition(label = "activity")
+    val dot by pulse.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(ACTIVITY_PULSE_MILLIS), RepeatMode.Reverse),
+        label = "dot",
+    )
     Row(
         Modifier
-            .padding(horizontal = 12.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(start = 14.dp, end = 4.dp),
+            .padding(vertical = 4.dp)
+            // Read out as it changes, without taking the reader's place.
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Filled.Circle, null, Modifier.size(8.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Filled.Circle, null, Modifier.size(8.dp).graphicsLayer { alpha = dot }, tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), onClick = stop)
+        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -490,16 +574,37 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     var expanded by rememberSaveable { mutableStateOf(saved.text.isNotEmpty()) }
     var sheet by remember { mutableStateOf<String?>(null) }
     val files = remember { mutableStateListOf<PendingAttachment>().apply { addAll(saved.files) } }
+    val editing = state.editing
+    val editingNow by rememberUpdatedState(editing)
+    // What the input held before an edit took it over, given back when the edit ends.
+    var beforeEdit by remember { mutableStateOf("") }
     DisposableEffect(Unit) {
-        onDispose { viewModel.keepInputDraft(conversation, InputDraft(input.text.toString(), files.toList())) }
+        onDispose {
+            val kept = if (editingNow != null) beforeEdit else input.text.toString()
+            viewModel.keepInputDraft(conversation, InputDraft(kept, files.toList()))
+        }
+    }
+    LaunchedEffect(editing?.seq) {
+        if (editing != null) {
+            beforeEdit = input.text.toString()
+            input.setTextAndPlaceCursorAtEnd(editing.text)
+            expanded = true
+        }
     }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
     }
-    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { files += viewModel.describe(it, image = false) }
-    }
     val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    // The keyboard put away by the system (back, a swipe) takes the focus with it, so an empty
+    // input goes back to rest.
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    var imeShown by remember { mutableStateOf(imeVisible) }
+    LaunchedEffect(imeVisible) {
+        if (imeShown && !imeVisible && focused) focusManager.clearFocus()
+        imeShown = imeVisible
+    }
     if (!state.hasModel && state.loaded) {
         InputBox(Modifier.clickable(onClick = openSettings)) {
             Text(
@@ -513,42 +618,29 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val waiting = state.session?.state == "waiting"
     val placeholder = state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
         ?: stringResource(R.string.chat_tap_to_send)
-    // Attachments go with a new message only, never with an answer or an interjection.
+    val noModel = stringResource(R.string.chat_no_model)
+    val endEdit = {
+        viewModel.cancelEdit()
+        input.setTextAndPlaceCursorAtEnd(beforeEdit)
+    }
+    // Attachments go with a new message only, never with an answer, an interjection or an edit.
     val attach: @Composable (Boolean) -> Unit = { floating ->
         AttachButton(
             floating = floating,
-            enabled = !waiting && !state.running,
+            enabled = !waiting && !state.running && editing == null,
             vision = state.model?.vision == true,
             pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            pickFile = { pickFile.launch(arrayOf("*/*")) },
+            pickFile = { sheet = "files" },
         )
     }
-    if (!expanded && text.isEmpty() && files.isEmpty()) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            InputBox(Modifier.weight(1f).clickable { expanded = true }, inset = false) {
-                Text(
-                    placeholder,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
-                )
-            }
-            attach(true)
-        }
-        return
-    }
-    var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { if (expanded) focus.requestFocus() }
-    val canSend = (text.isNotBlank() || files.isNotEmpty()) && !state.sending
+    val open = expanded || text.isNotEmpty() || files.isNotEmpty() || editing != null
+    val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null)) && !state.sending
     val submit = {
         val message = text.toString().trim()
         when {
             !canSend -> Unit
+            // An edit replaces its message once the daemon takes it; a refusal keeps it here.
+            editing != null -> viewModel.edit(editing.seq, message) { taken -> if (taken) endEdit() }
             // The answer leaves the input only once the daemon takes it.
             waiting -> viewModel.answer(message, state.timeline.openQuestion()) { taken ->
                 if (taken && input.text.toString().trim() == message) input.clearText()
@@ -563,88 +655,138 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
-    InputBox {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
-            if (files.isNotEmpty()) {
-                // Many attachments scroll in a short strip: the text and the send controls keep their room.
-                FlowRow(
-                    Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    files.forEach { file ->
-                        Pill(
-                            label = file.name,
-                            leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
-                            trailing = Icons.Outlined.Close,
-                            trailingDescription = stringResource(R.string.chat_remove_attachment),
-                            onClick = { files.remove(file) },
+    Column(Modifier.fillMaxWidth()) {
+        if (editing != null) EditBanner(editing, cancel = endEdit)
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            InputBox(Modifier.weight(1f), inset = false) {
+                // One motion: the one-line bubble grows into the editor while its content crossfades.
+                AnimatedContent(
+                    targetState = open,
+                    transitionSpec = {
+                        fadeIn(tween(INPUT_MORPH_MILLIS / 2, delayMillis = INPUT_MORPH_MILLIS / 3)) togetherWith
+                            fadeOut(tween(INPUT_MORPH_MILLIS / 3)) using
+                            SizeTransform(clip = true) { _, _ -> tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing) }
+                    },
+                    label = "input",
+                ) { opened ->
+                    if (!opened) {
+                        Text(
+                            placeholder,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expanded = true }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
                         )
+                        return@AnimatedContent
+                    }
+                    LaunchedEffect(Unit) { if (expanded) focus.requestFocus() }
+                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
+                        if (files.isNotEmpty()) {
+                            // Many attachments scroll in a short strip: the text and the send controls keep their room.
+                            FlowRow(
+                                Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                files.forEach { file ->
+                                    Pill(
+                                        label = file.name,
+                                        leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                        trailing = Icons.Outlined.Close,
+                                        trailingDescription = stringResource(R.string.chat_remove_attachment),
+                                        onClick = { files.remove(file) },
+                                    )
+                                }
+                            }
+                        }
+                        Box {
+                            if (text.isEmpty()) {
+                                Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            BasicTextField(
+                                state = input,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 24.dp)
+                                    .focusRequester(focus)
+                                    // The first report is "not focused" before the request lands: only a focus lost collapses.
+                                    .onFocusChanged {
+                                        if (focused && !it.isFocused && text.isEmpty() && files.isEmpty() && sheet == null && editingNow == null) {
+                                            expanded = false
+                                        }
+                                        focused = it.isFocused
+                                    },
+                            )
+                        }
+                        Row(
+                            Modifier.padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            attach(false)
+                            Pill(
+                                label = stringResource(R.string.chat_thinking_switch),
+                                leading = Icons.Outlined.Lightbulb,
+                                selected = state.thinking && state.canThink,
+                                role = Role.Switch,
+                                // A switch applies from the next turn; a waiting turn is not over yet.
+                                enabled = state.canThink && !waiting,
+                                onClick = { viewModel.setThinking(!state.thinking) },
+                            )
+                            // The model choice takes what the row leaves, so the send button stays at the end.
+                            Box(Modifier.weight(1f)) {
+                                Pill(
+                                    label = listOfNotNull(
+                                        state.agentName.takeIf { it != ChatState.DEFAULT_AGENT },
+                                        state.modelRef?.substringAfter('/'),
+                                    ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
+                                    trailing = Icons.Outlined.ExpandMore,
+                                    enabled = !waiting,
+                                    // With no model to choose, a sheet would open empty: say why instead.
+                                    onClick = { if (state.hasModel) sheet = "model" else viewModel.notice(noModel) },
+                                )
+                            }
+                            if (state.running && text.isBlank() && files.isEmpty() && editing == null) {
+                                RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
+                            } else {
+                                RoundButton(
+                                    Icons.Filled.ArrowUpward,
+                                    stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
+                                    enabled = canSend,
+                                    filled = true,
+                                    onClick = submit,
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Box {
-                if (text.isEmpty()) {
-                    Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                BasicTextField(
-                    state = input,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 24.dp)
-                        .focusRequester(focus)
-                        // The first report is "not focused" before the request lands: only a focus lost collapses.
-                        .onFocusChanged {
-                            if (it.isFocused) {
-                                focused = true
-                            } else if (focused && text.isEmpty() && files.isEmpty() && sheet == null) {
-                                expanded = false
-                            }
-                        },
-                )
-            }
-            Row(
-                Modifier.padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                attach(false)
-                Pill(
-                    label = stringResource(R.string.chat_thinking_switch),
-                    leading = Icons.Outlined.Lightbulb,
-                    selected = state.thinking && state.canThink,
-                    role = Role.Switch,
-                    // A switch applies from the next turn; a waiting turn is not over yet.
-                    enabled = state.canThink && !waiting,
-                    onClick = { viewModel.setThinking(!state.thinking) },
-                )
-                // The model choice takes what the row leaves, so the send button stays at the end.
-                Box(Modifier.weight(1f)) {
-                    Pill(
-                        label = listOfNotNull(
-                            state.agentName.takeIf { it != ChatState.DEFAULT_AGENT },
-                            state.modelRef?.substringAfter('/'),
-                        ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
-                        trailing = Icons.Outlined.ExpandMore,
-                        enabled = !waiting,
-                        onClick = { sheet = "model" },
-                    )
-                }
-                if (state.running && text.isBlank() && files.isEmpty()) {
-                    RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
+            // At rest the plus floats beside the bubble; during a run its place stops the run.
+            AnimatedVisibility(visible = !open, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
+                if (state.running) {
+                    RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, floating = true, onClick = viewModel::stop)
                 } else {
-                    RoundButton(
-                        Icons.Filled.ArrowUpward,
-                        stringResource(if (state.running) R.string.chat_interject else R.string.chat_send),
-                        enabled = canSend,
-                        filled = true,
-                        onClick = submit,
-                    )
+                    attach(true)
                 }
             }
+        }
+    }
+    if (sheet == "files") {
+        FilePicker(viewModel, close = { sheet = null }) { paths ->
+            paths.filter { path -> files.none { it.path == path } }.forEach { path ->
+                files += PendingAttachment(uri = null, name = path.substringAfterLast('/'), image = false, path = path)
+            }
+            expanded = true
         }
     }
     if (sheet == "model") {
@@ -689,6 +831,28 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 }
             }
         }
+    }
+}
+
+/** The message being edited, above the input that holds it, with what else the edit replaces. */
+@Composable
+private fun EditBanner(editing: Editing, cancel: () -> Unit) {
+    Row(Modifier.padding(start = 24.dp, end = 12.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.chat_editing), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text(
+                if (editing.later > 0) {
+                    pluralStringResource(R.plurals.chat_edit_removes, editing.later, editing.later)
+                } else {
+                    stringResource(R.string.chat_edit_replaces)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (editing.later > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = cancel) { Icon(Icons.Outlined.Close, stringResource(R.string.chat_edit_cancel)) }
     }
 }
 
@@ -748,8 +912,14 @@ private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, p
     }
 }
 
-/** A keyboard height change larger than this in one step came without the system's animation. */
 private val ATTACHMENTS_MAX_HEIGHT = 96.dp
+/** How far above the input the conversation starts to fade out under it. */
+private val INPUT_FADE = 32.dp
+private const val INPUT_MORPH_MILLIS = 240
+private const val OPEN_FADE_MILLIS = 220
+private const val NEW_CHAT_SLIDE_MILLIS = 220
+private const val ACTIVITY_PULSE_MILLIS = 700
+/** A keyboard height change larger than this in one step came without the system's animation. */
 private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220
 
@@ -831,7 +1001,8 @@ private fun Pill(
     Row(
         modifier
             .clip(shape)
-            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            // Inside the input bubble a capsule takes a tone of its own, never the bubble's.
+            .background(if (selected) colors.primaryContainer else colors.surfaceContainerHighest)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .then(
                 when (role) {
@@ -871,7 +1042,8 @@ private fun RoundButton(
         filled && enabled -> colors.primary
         filled -> colors.surfaceContainerHighest
         floating -> colors.surfaceContainerHigh
-        else -> Color.Transparent
+        // Inside the input bubble a button takes a tone of its own, never the bubble's.
+        else -> colors.surfaceContainerHighest
     }
     val tint = when {
         filled && enabled -> colors.onPrimary

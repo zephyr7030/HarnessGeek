@@ -10,8 +10,11 @@ import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** A file the user picked for the next message, not read yet. */
-data class PendingAttachment(val uri: Uri, val name: String, val image: Boolean)
+/**
+ * A file the user picked for the next message, not read yet: one the system picker shared
+ * ([uri]), uploaded when sent, or one on the phone named by its full [path], sent as that path.
+ */
+data class PendingAttachment(val uri: Uri?, val name: String, val image: Boolean, val path: String? = null)
 
 /** An attachment ready to upload: its file name, bytes, and whether it goes as an image. */
 class PreparedAttachment(val name: String, val bytes: ByteArray, val image: Boolean)
@@ -29,14 +32,15 @@ class AttachmentReader(private val resolver: ContentResolver) {
     }
 
     suspend fun read(attachment: PendingAttachment): PreparedAttachment = withContext(Dispatchers.IO) {
-        val type = resolver.getType(attachment.uri).orEmpty()
+        val uri = attachment.uri ?: throw IOException("${attachment.name}: not a shared file")
+        val type = resolver.getType(uri).orEmpty()
         val prepared = if (attachment.image && type != "image/gif") image(attachment, type) else raw(attachment)
         if (prepared.bytes.size > LIMIT_BYTES) throw IOException("${attachment.name}: larger than 20 MB")
         prepared
     }
 
     private fun raw(attachment: PendingAttachment): PreparedAttachment {
-        val bytes = resolver.openInputStream(attachment.uri)?.use { input ->
+        val bytes = resolver.openInputStream(checkNotNull(attachment.uri))?.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(BUFFER_BYTES)
             while (true) {
@@ -51,7 +55,7 @@ class AttachmentReader(private val resolver: ContentResolver) {
     }
 
     private fun image(attachment: PendingAttachment, type: String): PreparedAttachment {
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, attachment.uri)) { decoder, info, _ ->
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, checkNotNull(attachment.uri))) { decoder, info, _ ->
             val edge = maxOf(info.size.width, info.size.height)
             if (edge > IMAGE_EDGE) {
                 val scale = IMAGE_EDGE.toFloat() / edge
@@ -76,5 +80,9 @@ class AttachmentReader(private val resolver: ContentResolver) {
     }
 }
 
-/** An uploaded attachment's name as the user gave it, without the daemon's `att-`/`img-xxxxxxxx-` prefix. */
-fun attachmentLabel(name: String): String = Regex("^(att|img)-[0-9a-f]{8}-").replace(name.substringAfterLast('/'), "")
+/**
+ * An attachment as the user knows it: a file on the phone by its full path, an upload by the name
+ * the user gave it, without the daemon's `att-`/`img-xxxxxxxx-` prefix.
+ */
+fun attachmentLabel(name: String): String =
+    if (name.startsWith("/")) name else Regex("^(att|img)-[0-9a-f]{8}-").replace(name.substringAfterLast('/'), "")

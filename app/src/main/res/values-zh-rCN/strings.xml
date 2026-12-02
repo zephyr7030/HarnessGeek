@@ -40,7 +40,6 @@
     <string name="chat_rename">重命名</string>
     <string name="chat_result">结果</string>
     <string name="chat_retry">重试</string>
-    <string name="chat_running">正在运行</string>
     <string name="chat_running_tool">正在运行 · %1$s</string>
     <string name="chat_send">发送</string>
     <string name="chat_show_all">显示全部</string>
@@ -156,7 +155,7 @@
     <string name="storage_cleared">已清理 %1$s</string>
     <string name="storage_cleared_skipping">已清理 %1$s，跳过 %2$d 个正在运行的对话</string>
     <plurals name="chat_folded_tools">
-        <item quantity="other">执行了 %1$d 个命令</item>
+        <item quantity="other">处理过程 · %1$d 次工具调用</item>
     </plurals>
     <string name="provider_base_url_gemini">包含版本路径，如 https://generativelanguage.googleapis.com/v1beta</string>
     <string name="thinking_level">thinkingLevel（Gemini 3 及以后）</string>
@@ -179,4 +178,17 @@
     <string name="session_queued">排队中</string>
     <string name="session_waiting">等待回答</string>
     <string name="session_automated">自动化发起</string>
+    <string name="chat_sending">发送中…</string>
+    <string name="chat_waiting_model">等待模型回复…</string>
+    <string name="chat_awaiting">待响应</string>
+    <string name="chat_editing">编辑消息</string>
+    <string name="chat_edit_cancel">取消编辑</string>
+    <string name="chat_folded_process">处理过程</string>
+    <string name="files_title">选择文件</string>
+    <string name="files_done">添加（%1$d）</string>
+    <string name="files_storage">内部存储</string>
+    <string name="files_downloads">下载</string>
+    <string name="files_root">根目录</string>
+    <string name="files_up">上一级</string>
+    <string name="files_truncated">只显示前 %1$d 项</string>
 </resources>

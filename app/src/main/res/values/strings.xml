@@ -41,7 +41,6 @@
     <string name="chat_rename">Rename</string>
     <string name="chat_result">Result</string>
     <string name="chat_retry">Retry</string>
-    <string name="chat_running">Running</string>
     <string name="chat_running_tool">Running · %1$s</string>
     <string name="chat_send">Send</string>
     <string name="chat_show_all">Show all</string>
@@ -159,8 +158,8 @@
     <string name="storage_cleared">Cleared %1$s</string>
     <string name="storage_cleared_skipping">Cleared %1$s; skipped %2$d running conversation(s)</string>
     <plurals name="chat_folded_tools">
-        <item quantity="one">Ran %1$d command</item>
-        <item quantity="other">Ran %1$d commands</item>
+        <item quantity="one">Process · %1$d tool call</item>
+        <item quantity="other">Process · %1$d tool calls</item>
     </plurals>
     <string name="provider_base_url_gemini">Up to the version path, e.g. https://generativelanguage.googleapis.com/v1beta</string>
     <string name="thinking_level">thinkingLevel (Gemini 3+)</string>
@@ -185,4 +184,17 @@
     <string name="session_queued">Queued</string>
     <string name="session_waiting">Waiting for your answer</string>
     <string name="session_automated">Started by an automation</string>
+    <string name="chat_sending">Sending…</string>
+    <string name="chat_waiting_model">Waiting for the model…</string>
+    <string name="chat_awaiting">Waiting for a reply</string>
+    <string name="chat_editing">Editing a message</string>
+    <string name="chat_edit_cancel">Cancel editing</string>
+    <string name="chat_folded_process">Process</string>
+    <string name="files_title">Choose files</string>
+    <string name="files_done">Add (%1$d)</string>
+    <string name="files_storage">Storage</string>
+    <string name="files_downloads">Downloads</string>
+    <string name="files_root">Root</string>
+    <string name="files_up">Up one folder</string>
+    <string name="files_truncated">Only the first %1$d entries are shown</string>
 </resources>

@@ -133,7 +133,11 @@ private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatV
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                pluralStringResource(R.plurals.chat_folded_tools, item.tools, item.tools),
+                if (item.tools > 0) {
+                    pluralStringResource(R.plurals.chat_folded_tools, item.tools, item.tools)
+                } else {
+                    stringResource(R.string.chat_folded_process)
+                },
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -154,7 +158,6 @@ private fun rememberCopy(): (String) -> Unit {
 @OptIn(ExperimentalFoundationApi::class)
 private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatViewModel) {
     var actions by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(horizontalAlignment = Alignment.End) {
@@ -175,54 +178,36 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatVie
             Surface(
                 shape = bubble,
                 color = MaterialTheme.colorScheme.primaryContainer,
-                // A long press selects text; a tap shows the message's actions.
-                modifier = Modifier.widthIn(max = 320.dp).clip(bubble).clickable { actions = !actions },
+                // A long press selects text; a tap shows the message's actions, once it is recorded.
+                modifier = Modifier.widthIn(max = 320.dp).clip(bubble).clickable(enabled = !item.pending) { actions = !actions },
             ) {
                 SelectionContainer {
                     Text(item.text, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                 }
             }
+            // Sent during a run: the note stays until the model replies after it.
+            if (item.awaiting) {
+                Text(
+                    stringResource(R.string.chat_awaiting),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, end = 4.dp),
+                )
+            }
             if (actions) {
                 Row {
                     ActionIcon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy)) { copy(item.text) }
                     // An automation's message and one sent during a run are not the user's to rewrite.
+                    // The edit happens in the input, in place of what it held.
                     if (!item.automated && !running) {
-                        ActionIcon(Icons.Outlined.Edit, stringResource(R.string.chat_edit_resend)) { editing = true }
+                        ActionIcon(Icons.Outlined.Edit, stringResource(R.string.chat_edit_resend)) {
+                            actions = false
+                            viewModel.startEdit(item.seq, item.text)
+                        }
                     }
                 }
             }
         }
-    }
-    if (editing) {
-        var text by remember { mutableStateOf(item.text) }
-        var sending by remember { mutableStateOf(false) }
-        val later = remember { viewModel.turnsAfter(item.seq) }
-        AlertDialog(
-            onDismissRequest = { editing = false },
-            title = { Text(stringResource(R.string.chat_edit_resend)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // What else goes, said before it goes.
-                    Text(
-                        if (later > 0) pluralStringResource(R.plurals.chat_edit_removes, later, later) else stringResource(R.string.chat_edit_replaces),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (later > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                // The dialog stays until the daemon takes the edit, so a failure keeps the text.
-                TextButton(onClick = {
-                    sending = true
-                    viewModel.edit(item.seq, text.trim()) { taken ->
-                        sending = false
-                        if (taken) editing = false
-                    }
-                }, enabled = text.isNotBlank() && !sending) { Text(stringResource(R.string.chat_send)) }
-            },
-            dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.action_cancel)) } },
-        )
     }
 }
 
@@ -268,6 +253,7 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
     val copy = rememberCopy()
     val context = LocalContext.current
     val share = stringResource(R.string.chat_export)
+    val noModel = stringResource(R.string.chat_no_model)
     // A long press selects text with the system's copy tools; the reply's own actions sit below
     // the reply that closes its turn.
     Column(Modifier.fillMaxWidth()) {
@@ -279,7 +265,10 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
             Row {
                 ActionIcon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy)) { copy(item.text) }
                 if (!running) {
-                    ActionIcon(Icons.Outlined.Refresh, stringResource(R.string.chat_regenerate)) { regenerating = true }
+                    ActionIcon(Icons.Outlined.Refresh, stringResource(R.string.chat_regenerate)) {
+                        // With no model to choose, a sheet would open empty: say why instead.
+                        if (viewModel.state.value.hasModel) regenerating = true else viewModel.notice(noModel)
+                    }
                 }
                 ActionIcon(Icons.Outlined.Share, share) {
                     val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_TEXT, item.text)

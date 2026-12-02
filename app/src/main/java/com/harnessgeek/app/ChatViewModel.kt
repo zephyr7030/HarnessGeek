@@ -62,6 +62,14 @@ data class Draft(val agent: String? = null, val model: String? = null, val think
 /** Text and files typed into a conversation's input and not sent yet. */
 data class InputDraft(val text: String, val files: List<PendingAttachment>)
 
+/** A message of the user being edited in the input, to be sent in its place; [later] messages go with it. */
+data class Editing(val seq: Long, val text: String, val later: Int)
+
+/** One entry of a folder on the phone, as the daemon lists it for the file picker. */
+data class FolderEntry(val name: String, val folder: Boolean, val size: Long?, val modifiedMs: Long?)
+
+data class Folder(val path: String, val parent: String?, val entries: List<FolderEntry>, val truncated: Boolean)
+
 data class ChatState(
     val sessions: List<SessionSummary> = emptyList(),
     val providers: List<ProviderInfo> = emptyList(),
@@ -82,6 +90,8 @@ data class ChatState(
      * one, not when a new conversation gets its id. The input is keyed by it.
      */
     val view: Int = 0,
+    /** The message being edited in the input, if any. */
+    val editing: Editing? = null,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
 
@@ -233,7 +243,7 @@ class ChatViewModel(
 
     fun open(id: String) {
         if (id == state.value.sessionId) return
-        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), more = false, draft = Draft(), view = it.view + 1) }
+        mutableState.update { it.copy(sessionId = id, timeline = Timeline(), more = false, draft = Draft(), view = it.view + 1, editing = null) }
         loadSnapshot(id)
     }
 
@@ -241,7 +251,42 @@ class ChatViewModel(
         snapshotJob?.cancel()
         holding = false
         held.clear()
-        mutableState.update { it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft(), view = it.view + 1) }
+        mutableState.update {
+            it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft(), view = it.view + 1, editing = null)
+        }
+    }
+
+    /** Puts the user message at [seq] into the input to be edited and sent in its place. */
+    fun startEdit(seq: Long, text: String) {
+        mutableState.update { it.copy(editing = Editing(seq, text, turnsAfter(seq))) }
+    }
+
+    fun cancelEdit() {
+        mutableState.update { it.copy(editing = null) }
+    }
+
+    /** Says something once, as a refusal is said. */
+    fun notice(text: String) {
+        mutableMessages.trySend(text)
+    }
+
+    /** One folder on the phone for the file picker, read by the daemon as root. */
+    suspend fun listFolder(path: String): Result<Folder> = runCatching {
+        val reply = connection.call("files.list", buildJsonObject { put("path", path) })
+        Folder(
+            path = reply.text("path") ?: path,
+            parent = reply.text("parent"),
+            entries = (reply["entries"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val value = element as? JsonObject ?: return@mapNotNull null
+                FolderEntry(
+                    name = value.text("name") ?: return@mapNotNull null,
+                    folder = value.bool("dir") ?: false,
+                    size = value.long("size"),
+                    modifiedMs = value.long("modified_ms"),
+                )
+            },
+            truncated = reply.bool("truncated") ?: false,
+        )
     }
 
     /** What the user typed but did not send, per conversation (`null`: the new one). */
@@ -268,7 +313,8 @@ class ChatViewModel(
             val reply = runCatching { connection.call("session.snapshot", idPayload(id)) }
             reply.onSuccess { snapshot ->
                 val records = (snapshot["records"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(Records::parse) }
-                var timeline = Timeline()
+                // Messages sent from here before the snapshot stay until their records arrive.
+                var timeline = Timeline(pending = state.value.timeline.pending)
                 records.forEach { timeline = timeline.withRecord(it) }
                 timeline = timeline.copy(lastSeq = snapshot.long("seq") ?: timeline.lastSeq)
                 mutableState.update { it.copy(timeline = timeline, more = snapshot.bool("more") ?: false, loading = false) }
@@ -312,12 +358,21 @@ class ChatViewModel(
     fun send(text: String, files: List<PendingAttachment>, sent: () -> Unit) {
         val current = state.value
         if (current.sending) return
-        mutableState.update { it.copy(sending = true) }
+        // The message shows at once; its record takes its place once the daemon writes it.
+        val message = PendingMessage(
+            id = ++pendingIds,
+            text = text,
+            attachments = files.map { it.path ?: it.name },
+            afterSeq = current.timeline.lastSeq,
+            interjection = current.running,
+        )
+        mutableState.update { it.copy(sending = true, timeline = it.timeline.withPending(message)) }
         viewModelScope.launch {
             runCatching {
-                val prepared = files.map { attachments.read(it) }
+                val prepared = files.filter { it.path == null }.map { attachments.read(it) }
                 val id = current.sessionId ?: createSession(current.draft, current.view)
-                val names = prepared.map { upload(id, it) }
+                // A file picked on the phone goes by its path; anything else is uploaded.
+                val names = prepared.map { upload(id, it) } + files.mapNotNull { it.path }
                 connection.call(
                     "chat.send",
                     buildJsonObject {
@@ -331,10 +386,17 @@ class ChatViewModel(
                 forgetSent(current.sessionId, InputDraft(text, files))
                 if (id != current.sessionId) forgetSent(id, InputDraft(text, files))
                 sent()
-            }.onFailure(::report)
+            }.onFailure { failure ->
+                report(failure)
+                mutableState.update {
+                    if (it.view == current.view) it.copy(timeline = it.timeline.withoutPending(message.id)) else it
+                }
+            }
             mutableState.update { it.copy(sending = false) }
         }
     }
+
+    private var pendingIds = 0L
 
     /** Uploads one attachment in chunks small enough for a link frame; returns its name. */
     private suspend fun upload(id: String, file: PreparedAttachment): String {
@@ -393,7 +455,7 @@ class ChatViewModel(
         var stayed = false
         mutableState.update {
             stayed = it.view == view
-            if (stayed) it.copy(sessionId = id, timeline = Timeline(), draft = Draft()) else it
+            if (stayed) it.copy(sessionId = id, timeline = Timeline(pending = it.timeline.pending), draft = Draft()) else it
         }
         if (stayed) loadSnapshot(id)
         return id

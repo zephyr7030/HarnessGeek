@@ -1,0 +1,170 @@
+package com.harnessgeek.app
+
+import android.text.format.DateUtils
+import android.text.format.Formatter
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+
+/** Where the picker opens: the phone's shared storage, as the agent's tools name it. */
+private const val STORAGE = "/storage/emulated/0"
+
+/**
+ * The App's own file picker (ui.md §2.2): it browses the phone through the daemon, which reads
+ * as root, so it shows the same files as the agent, and it hands back their full paths.
+ */
+@Composable
+fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>) -> Unit) {
+    var path by rememberSaveable { mutableStateOf(STORAGE) }
+    var folder by remember { mutableStateOf<Folder?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val chosen = remember { mutableStateListOf<String>() }
+    LaunchedEffect(path) {
+        folder = null
+        error = null
+        viewModel.listFolder(path)
+            .onSuccess { folder = it }
+            .onFailure { failure -> error = (failure as? LinkRefusal)?.reason?.ifEmpty { null } ?: failure.message ?: failure.toString() }
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = close) { Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel)) }
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.files_title), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            path,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(
+                        enabled = chosen.isNotEmpty(),
+                        onClick = {
+                            pick(chosen.toList())
+                            close()
+                        },
+                    ) { Text(stringResource(R.string.files_done, chosen.size)) }
+                }
+                Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        R.string.files_storage to STORAGE,
+                        R.string.files_downloads to "$STORAGE/Download",
+                        R.string.files_root to "/",
+                    ).forEach { (label, target) ->
+                        FilterChip(selected = path == target, onClick = { path = target }, label = { Text(stringResource(label)) })
+                    }
+                }
+                HorizontalDivider()
+                val shown = folder
+                when {
+                    error != null -> Text(
+                        error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                    shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    else -> FolderList(shown, chosen, open = { path = it })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderList(folder: Folder, chosen: MutableList<String>, open: (String) -> Unit) {
+    val context = LocalContext.current
+    LazyColumn(Modifier.fillMaxSize()) {
+        folder.parent?.let { parent ->
+            item(key = "..") {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.files_up)) },
+                    leadingContent = { Icon(Icons.Outlined.ArrowUpward, null) },
+                    modifier = Modifier.clickable { open(parent) },
+                )
+            }
+        }
+        items(folder.entries, key = { it.name }) { entry ->
+            val full = if (folder.path.endsWith("/")) folder.path + entry.name else "${folder.path}/${entry.name}"
+            val selected = full in chosen
+            val details = if (entry.folder) {
+                null
+            } else {
+                listOfNotNull(
+                    entry.size?.let { Formatter.formatShortFileSize(context, it) },
+                    entry.modifiedMs?.let { DateUtils.formatDateTime(context, it, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME) },
+                ).joinToString(" · ")
+            }
+            ListItem(
+                headlineContent = { Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = details?.let { { Text(it) } },
+                leadingContent = {
+                    Icon(if (entry.folder) Icons.Outlined.Folder else Icons.AutoMirrored.Outlined.InsertDriveFile, null)
+                },
+                trailingContent = if (entry.folder) null else ({ Checkbox(checked = selected, onCheckedChange = null) }),
+                modifier = if (entry.folder) {
+                    Modifier.clickable { open(full) }
+                } else {
+                    Modifier.toggleable(value = selected, role = Role.Checkbox) { on -> if (on) chosen += full else chosen -= full }
+                },
+            )
+        }
+        if (folder.truncated) {
+            item(key = "truncated") {
+                Text(
+                    stringResource(R.string.files_truncated, folder.entries.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+    }
+}
