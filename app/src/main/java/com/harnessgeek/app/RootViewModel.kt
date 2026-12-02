@@ -27,7 +27,7 @@ data class RootUiState(
     val backend: BackendStatus
         get() = when {
             daemon != null && daemon.versionCode != BuildConfig.VERSION_CODE.toLong() -> BackendStatus.Updated
-            daemon != null -> if (daemon.started) BackendStatus.Normal else BackendStatus.Faulty
+            daemon != null -> if (daemon.started && daemon.moduleReady) BackendStatus.Normal else BackendStatus.Faulty
             clientState is ClientState.Unavailable ->
                 if (clientState.reason == DaemonConnection.BACKEND_NOT_CONNECTED) BackendStatus.NotRunning else BackendStatus.Faulty
             else -> BackendStatus.Starting

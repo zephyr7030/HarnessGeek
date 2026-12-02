@@ -505,6 +505,11 @@ impl MagiskHost {
         self.guard_ready
     }
 
+    /// Whether the module is still installed and enabled; root work stops when it is not.
+    pub(crate) fn module_ready(&self) -> bool {
+        self.module_ready
+    }
+
     pub(crate) fn helper_ready(&self) -> bool {
         self.helper.is_some()
     }

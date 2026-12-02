@@ -177,11 +177,20 @@ impl Daemon {
             return;
         }
         slot.refreshed_at = now;
-        let observed = observe_module(&self.module_root, &self.identity);
-        let module_ready = observed
-            .as_ref()
-            .is_ok_and(|observation| observation.readiness(&self.identity, VERSION_CODE).is_ok());
-        slot.observation = observed.ok();
+        // Only the module's presence is rechecked: its version was checked at start, and a
+        // module that cannot be read for a moment keeps the state it had.
+        let observation = match observe_module(&self.module_root, &self.identity) {
+            Ok(observation) => observation,
+            Err(error) => {
+                eprintln!(
+                    "harnessgeekd: module observation failed: {:?} {}",
+                    error.code, error.reason
+                );
+                return;
+            }
+        };
+        let module_ready = observation.presence(&self.identity).is_ok();
+        slot.observation = Some(observation);
         if let Some(host) = slot.host.as_mut()
             && let Err(error) =
                 host.refresh_runtime_facts(&self.module_root, self.sdk_int, module_ready)
@@ -301,6 +310,7 @@ impl Daemon {
             status["runtime_instance_id"] = Value::from(host.instance_id().as_str());
             status["root_guard_ready"] = Value::from(host.guard_ready());
             status["helper_ready"] = Value::from(host.helper_ready());
+            status["module_ready"] = Value::from(host.module_ready());
         }
         if let Some(observation) = &slot.observation {
             status["module_version_code"] = Value::from(observation.module_version_code);

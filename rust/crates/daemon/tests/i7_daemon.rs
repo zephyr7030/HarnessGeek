@@ -89,6 +89,9 @@ fn i7_g01_module_identity_and_readiness_truth_are_exact() {
         incompatible.readiness(&stable, 1000).unwrap_err().code,
         ErrorCode::ProtocolIncompatible,
     );
+    // An update installed while running is not a missing module: versions apply at start.
+    assert!(incompatible.presence(&stable).is_ok());
+    assert!(disabled.presence(&stable).is_err());
 }
 
 #[test]

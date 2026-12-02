@@ -52,6 +52,8 @@ data class DaemonStatus(
     val started: Boolean,
     /** The error code that keeps the Runtime from starting, while it is not started. */
     val startFailure: String?,
+    /** False when the module was disabled or removed after the Runtime started: root work stops. */
+    val moduleReady: Boolean = true,
 )
 
 /**
@@ -300,6 +302,7 @@ class DaemonConnection(
             versionCode = value.text("version_code")!!.toLong(),
             started = value.text("started") == "true",
             startFailure = (value["start_failure"] as? JsonObject)?.text("code"),
+            moduleReady = value.text("module_ready") != "false",
         )
     }.getOrNull()
 

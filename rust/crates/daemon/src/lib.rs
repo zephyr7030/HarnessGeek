@@ -386,6 +386,22 @@ impl ModuleObservation {
         identity: &ModuleIdentity,
         expected_version_code: u64,
     ) -> Result<(), DomainError> {
+        self.presence(identity)?;
+        if self.module_version_code != expected_version_code
+            || self.daemon_version_code != expected_version_code
+        {
+            return Err(DomainError::new(
+                ErrorCode::ProtocolIncompatible,
+                "Magisk backend version is incompatible",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this daemon's module is installed, enabled and alone. Unlike [Self::readiness]
+    /// it ignores versions, which are checked once at start (architecture.md §6): an update
+    /// installed while the daemon runs applies after the reboot.
+    pub fn presence(&self, identity: &ModuleIdentity) -> Result<(), DomainError> {
         if self.stable_present && self.debug_present {
             return Err(DomainError::new(
                 ErrorCode::CapabilityUnavailable,
@@ -401,14 +417,6 @@ impl ModuleObservation {
             return Err(DomainError::new(
                 ErrorCode::CapabilityUnavailable,
                 "Magisk backend is not ready",
-            ));
-        }
-        if self.module_version_code != expected_version_code
-            || self.daemon_version_code != expected_version_code
-        {
-            return Err(DomainError::new(
-                ErrorCode::ProtocolIncompatible,
-                "Magisk backend version is incompatible",
             ));
         }
         Ok(())
