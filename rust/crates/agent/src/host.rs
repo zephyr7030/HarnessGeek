@@ -1569,6 +1569,12 @@ impl TurnTools<'_> {
                 }
                 self.host.stop(&input.id).map_err(text)
             }
+            contract::SessionCall::Delete(input) => {
+                if input.id == *self.id {
+                    return Err("this is your own conversation: it cannot delete itself".into());
+                }
+                self.host.delete(&input.id).map_err(text)
+            }
         }
     }
 }

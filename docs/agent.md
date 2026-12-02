@@ -77,7 +77,7 @@
 | `fetch` | get | 抓取网页，返回 Markdown |
 | `web_search` | query | 有搜索 skill 时由 skill 执行；没有时由 App 在不可见 WebView 里打开 Bing 结果页提取结果（接口见 architecture.md §4.7） |
 | `ask_user` | ask | 向用户提问并给出选项，等用户回答后继续；自动化来源的运行中不可用 |
-| `session` | list、read、create、compact、rename、stop | 管理对话：列出、读取其他对话、新建（可立即在后台开跑）、压缩、改标题、停止 |
+| `session` | list、read、create、compact、rename、stop、delete | 管理对话：列出、读取其他对话、新建（可立即在后台开跑）、压缩、改标题、停止、删除其他对话（运行中的先停止；不能删自己所在的对话） |
 
 - `session.create` 只负责新建和启动，不等待结果、不把结果交回发起方，所以不算子智能体。
 - 不提供删除对话：价值低且不可恢复，留给用户在界面上操作。

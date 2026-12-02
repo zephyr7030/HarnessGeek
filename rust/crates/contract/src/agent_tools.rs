@@ -78,6 +78,7 @@ pub enum SessionCall {
     Rename(SessionRenameInput),
     Compact(SessionTargetInput),
     Stop(SessionTargetInput),
+    Delete(SessionTargetInput),
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

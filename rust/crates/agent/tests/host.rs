@@ -635,6 +635,70 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
 }
 
 #[test]
+fn a_turn_can_delete_another_conversation_but_not_its_own() {
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload)
+            .expect("known operation")
+            .unwrap()
+    };
+    let id = |reply: Value| reply["id"].as_str().unwrap().to_owned();
+    let other = id(call("sessions.create", json!({})));
+    let parent = id(call("sessions.create", json!({})));
+    let delete = |call_id: &str, target: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"choices":[{{"index":0,"delta":{{"tool_calls":[{{"index":0,"id":"{call_id}","type":"function","function":{{"name":"session","arguments":"{{\"action\":\"delete\",\"input\":{{\"id\":\"{target}\"}}}}"}}}}]}},"finish_reason":"tool_calls"}}]}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let (base_url, _) = serve(vec![
+        vec![delete("d1", &other), "[DONE]"],
+        vec![delete("d2", &parent), "[DONE]"],
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+    ]);
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    );
+    call("chat.send", json!({"id": parent, "text": "clean up"}));
+    wait_idle(&host);
+    let sessions = call("sessions.list", json!({}))["sessions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], parent.as_str());
+    let snapshot = call("session.snapshot", json!({"id": parent}));
+    let results: Vec<&Value> = snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|record| record["body"]["kind"] == "tool_result")
+        .collect();
+    assert_eq!(results[0]["body"]["outcome"], "ok");
+    assert_eq!(results[1]["body"]["outcome"], "error");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn manual_compaction_and_a_provider_switch_summarize_the_history() {
     let reply = |text: &'static str| -> Vec<&'static str> {
         let event: &'static str = Box::leak(format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"{text}"}},"finish_reason":"stop"}}]}}"#).into_boxed_str());
