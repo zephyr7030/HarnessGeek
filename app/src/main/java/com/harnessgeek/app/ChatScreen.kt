@@ -1,5 +1,7 @@
 package com.harnessgeek.app
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
@@ -559,7 +561,12 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     InputBox {
         Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
             if (files.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Many attachments scroll in a short strip: the text and the send controls keep their room.
+                FlowRow(
+                    Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     files.forEach { file ->
                         Pill(
                             label = file.name,
@@ -732,6 +739,7 @@ private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, p
 }
 
 /** A keyboard height change larger than this in one step came without the system's animation. */
+private val ATTACHMENTS_MAX_HEIGHT = 96.dp
 private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220
 
