@@ -889,12 +889,13 @@ fn target_path(target: &Value) -> Option<String> {
         .flatten()
 }
 
-/// Command steps inside an automation run as root, as the agent's own commands do.
+/// Command steps inside an automation run as root, as the agent's own commands do. A step
+/// carries its call's fields in `args` (contract `AutomationCompatibleCall`).
 fn root_commands(value: &mut Value) {
     match value {
         Value::Object(object) => {
             if object.get("tool").and_then(Value::as_str) == Some("command")
-                && let Some(Value::Object(input)) = object.get_mut("input")
+                && let Some(Value::Object(input)) = object.get_mut("args")
             {
                 input.insert("run_as".into(), json!("root"));
             }
@@ -1048,13 +1049,17 @@ mod tests {
     #[test]
     fn automation_command_steps_run_as_root() {
         let mut input = json!({"automation": {"action": {"type": "sequence", "children": [
-            {"type": "call", "tool": "command", "action": "run", "input": {"command": "id"}},
-            {"type": "call", "tool": "visual", "action": "observe", "input": {}},
+            {"type": "call", "tool": "command", "action": "run", "args": {"command": "id"}},
+            {"type": "call", "tool": "network", "action": "diagnose", "args": {}},
         ]}}});
         root_commands(&mut input);
         let children = &input["automation"]["action"]["children"];
-        assert_eq!(children[0]["input"]["run_as"], "root");
-        assert!(children[1]["input"].get("run_as").is_none());
+        assert_eq!(children[0]["args"]["run_as"], "root");
+        assert!(children[1]["args"].get("run_as").is_none());
+        // The step the model wrote, with the identity filled in, is one the Runtime accepts.
+        let call: contract::AutomationCompatibleCall =
+            serde_json::from_value(children[0].clone()).unwrap();
+        assert!(matches!(call, contract::AutomationCompatibleCall::Command { .. }));
     }
 
     /// A Runtime whose command never finishes, recording each request.
