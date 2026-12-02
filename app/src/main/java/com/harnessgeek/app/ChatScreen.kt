@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +47,19 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.offset
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Circle
@@ -174,6 +186,19 @@ fun ChatRoute(
             }
         } else {
             BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
+            // The drawer takes the screen as soon as it starts to move: focus and keyboard leave the input.
+            val focusManager = LocalFocusManager.current
+            LaunchedEffect(drawerState) {
+                var closedAt = Float.NaN
+                var cleared = false
+                snapshotFlow { drawerState.currentOffset }.collect { offset ->
+                    if (offset.isNaN()) return@collect
+                    if (closedAt.isNaN() || offset < closedAt) closedAt = offset
+                    val moving = offset > closedAt + 1f
+                    if (moving && !cleared) focusManager.clearFocus(force = true)
+                    cleared = moving
+                }
+            }
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = { ModalDrawerSheet(Modifier.widthIn(max = 320.dp)) { drawer() } },
@@ -244,7 +269,7 @@ private fun ChatPage(
                     .fillMaxWidth()
                     .onSizeChanged { inputHeight = it.height }
                     .navigationBarsPadding()
-                    .imePadding(),
+                    .keyboardPadding(),
             ) {
                 if (state.running) RunningBar(state, viewModel::stop)
                 InputArea(state, viewModel, openSettings)
@@ -338,7 +363,6 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val text = input.text
     var expanded by rememberSaveable { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<String?>(null) }
-    var attachMenu by remember { mutableStateOf(false) }
     val files = remember { mutableStateListOf<PendingAttachment>() }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
@@ -357,19 +381,39 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         }
         return
     }
-    if (!expanded) {
-        InputBox(Modifier.clickable { expanded = true }) {
-            Row(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Outlined.Add, stringResource(R.string.chat_attach), onClick = { expanded = true })
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.chat_tap_to_send), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val waiting = state.session?.state == "waiting"
+    val placeholder = state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
+        ?: stringResource(R.string.chat_tap_to_send)
+    // Attachments go with a new message only, never with an answer or an interjection.
+    val attach: @Composable () -> Unit = {
+        AttachButton(
+            enabled = !waiting && !state.running,
+            vision = state.model?.vision == true,
+            pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            pickFile = { pickFile.launch(arrayOf("*/*")) },
+        )
+    }
+    if (!expanded && text.isEmpty() && files.isEmpty()) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            InputBox(Modifier.weight(1f).clickable { expanded = true }, inset = false) {
+                Text(
+                    placeholder,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                )
             }
+            attach()
         }
         return
     }
     var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    val waiting = state.session?.state == "waiting"
+    LaunchedEffect(Unit) { if (expanded) focus.requestFocus() }
     val canSend = (text.isNotBlank() || files.isNotEmpty()) && !state.sending
     val submit = {
         val message = text.toString().trim()
@@ -402,11 +446,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
             Box {
                 if (text.isEmpty()) {
-                    Text(
-                        state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
-                            ?: stringResource(R.string.chat_tap_to_send),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 BasicTextField(
                     state = input,
@@ -421,7 +461,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                         .onFocusChanged {
                             if (it.isFocused) {
                                 focused = true
-                            } else if (focused && text.isEmpty() && sheet == null) {
+                            } else if (focused && text.isEmpty() && files.isEmpty() && sheet == null) {
                                 expanded = false
                             }
                         },
@@ -432,44 +472,25 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Attachments go with a new message only, never with an answer or an interjection.
-                Box {
-                    RoundButton(
-                        Icons.Outlined.Add,
-                        stringResource(R.string.chat_attach),
-                        enabled = !waiting && !state.running,
-                        onClick = { attachMenu = true },
-                    )
-                    DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_attach_image)) },
-                            leadingIcon = { Icon(Icons.Outlined.Image, null) },
-                            // A model that cannot see images gets no image option (ui.md §2.2).
-                            enabled = state.model?.vision == true,
-                            onClick = {
-                                attachMenu = false
-                                pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_attach_file)) },
-                            leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
-                            onClick = {
-                                attachMenu = false
-                                pickFile.launch(arrayOf("*/*"))
-                            },
-                        )
-                    }
-                }
+                attach()
                 Pill(
                     label = stringResource(R.string.chat_thinking_switch),
+                    leading = Icons.Outlined.Lightbulb,
                     selected = state.thinking && state.canThink,
                     enabled = state.canThink,
                     onClick = { viewModel.setThinking(!state.thinking) },
                 )
-                Pill(label = stringResource(R.string.chat_model), trailing = Icons.Outlined.ExpandMore, onClick = { sheet = "model" })
-                Pill(label = stringResource(R.string.chat_agent), trailing = Icons.Outlined.ExpandMore, onClick = { sheet = "agent" })
-                Spacer(Modifier.weight(1f))
+                // The model choice takes what the row leaves, so the send button stays at the end.
+                Box(Modifier.weight(1f)) {
+                    Pill(
+                        label = listOfNotNull(
+                            state.agentName.takeIf { it != ChatState.DEFAULT_AGENT },
+                            state.modelRef?.substringAfter('/'),
+                        ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
+                        trailing = Icons.Outlined.ExpandMore,
+                        onClick = { sheet = "model" },
+                    )
+                }
                 if (state.running && text.isBlank() && files.isEmpty()) {
                     RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
                 } else {
@@ -484,9 +505,28 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
-    when (sheet) {
-        "model" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
+    if (sheet == "model") {
+        ModalBottomSheet(onDismissRequest = { sheet = null }) {
             LazyColumn(Modifier.navigationBarsPadding()) {
+                if (state.agents.size > 1) {
+                    item { SheetHeader(stringResource(R.string.chat_agent)) }
+                    item {
+                        FlowRow(
+                            Modifier.padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            state.agents.forEach { agent ->
+                                Pill(
+                                    label = agent.name,
+                                    selected = agent.name == state.agentName,
+                                    onClick = { viewModel.chooseAgent(agent.name) },
+                                )
+                            }
+                        }
+                    }
+                    item { SheetHeader(stringResource(R.string.chat_model)) }
+                }
                 state.providers.forEach { provider ->
                     items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
                         val reference = "${provider.name}/${model.name}"
@@ -503,32 +543,91 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 }
             }
         }
-        "agent" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
-            LazyColumn(Modifier.navigationBarsPadding()) {
-                items(state.agents, key = { it.name }) { agent ->
-                    ListItem(
-                        headlineContent = { Text(agent.name) },
-                        supportingContent = { if (agent.description.isNotEmpty()) Text(agent.description) },
-                        trailingContent = { if (agent.name == state.agentName) Icon(Icons.Outlined.Check, null) },
-                        modifier = Modifier.clickable {
-                            viewModel.chooseAgent(agent.name)
-                            sheet = null
-                        },
-                    )
-                }
-            }
+    }
+}
+
+@Composable
+private fun SheetHeader(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+    )
+}
+
+/**
+ * The plus and its menu. The menu takes no focus, so opening it leaves the text field focused and
+ * the keyboard where it is.
+ */
+@Composable
+private fun AttachButton(enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        RoundButton(Icons.Outlined.Add, stringResource(R.string.chat_attach), enabled = enabled, onClick = { open = true })
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            properties = PopupProperties(focusable = false),
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_attach_image)) },
+                leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                // A model that cannot see images gets no image option (ui.md §2.2).
+                enabled = vision,
+                onClick = {
+                    open = false
+                    pickImage()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.chat_attach_file)) },
+                leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                onClick = {
+                    open = false
+                    pickFile()
+                },
+            )
         }
+    }
+}
+
+/** A keyboard height change larger than this in one step came without the system's animation. */
+private const val KEYBOARD_JUMP_PX = 160f
+private const val KEYBOARD_EASE_MILLIS = 220
+
+/**
+ * Room for the keyboard above the navigation bar. It follows the system's keyboard animation frame
+ * by frame; a keyboard that appears at once and reports its height afterwards (some third-party
+ * keyboards do) is eased in instead of jumping the input.
+ */
+@Composable
+private fun Modifier.keyboardPadding(): Modifier {
+    val density = LocalDensity.current
+    val target = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density))
+        .coerceAtLeast(0)
+        .toFloat()
+    val shown = remember { Animatable(target) }
+    LaunchedEffect(target) {
+        if (abs(target - shown.value) > KEYBOARD_JUMP_PX) {
+            shown.animateTo(target, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
+        } else {
+            shown.snapTo(target)
+        }
+    }
+    return layout { measurable, constraints ->
+        val bottom = shown.value.roundToInt()
+        val placeable = measurable.measure(constraints.offset(vertical = -bottom))
+        layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
     }
 }
 
 /** The input's frame: a rounded box with a hairline edge, nothing drawn outside its shape. */
 @Composable
-private fun InputBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun InputBox(modifier: Modifier = Modifier, inset: Boolean = true, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(26.dp)
     Box(
-        Modifier
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .fillMaxWidth()
+        (if (inset) Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth() else Modifier)
             .clip(shape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
@@ -536,10 +635,11 @@ private fun InputBox(modifier: Modifier = Modifier, content: @Composable () -> U
     ) { content() }
 }
 
-/** A capsule in the input: a switch when [selected] is given, a menu or chip otherwise. */
+/** A capsule in the input: on in the theme colour when [selected], a menu or chip otherwise. */
 @Composable
 private fun Pill(
     label: String,
+    modifier: Modifier = Modifier,
     selected: Boolean = false,
     enabled: Boolean = true,
     leading: ImageVector? = null,
@@ -551,14 +651,14 @@ private fun Pill(
     val colors = MaterialTheme.colorScheme
     val content = when {
         !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
-        selected -> colors.primary
+        selected -> colors.onPrimaryContainer
         else -> colors.onSurfaceVariant
     }
     Row(
-        Modifier
+        modifier
             .clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
-            .border(1.dp, if (selected) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant, shape)
+            .background(if (selected) colors.primaryContainer else Color.Transparent)
+            .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -570,7 +670,7 @@ private fun Pill(
             color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 160.dp),
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 200.dp),
         )
         trailing?.let { Icon(it, trailingDescription, Modifier.padding(start = 2.dp).size(16.dp), tint = content) }
     }
