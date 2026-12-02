@@ -1059,7 +1059,10 @@ mod tests {
         // The step the model wrote, with the identity filled in, is one the Runtime accepts.
         let call: contract::AutomationCompatibleCall =
             serde_json::from_value(children[0].clone()).unwrap();
-        assert!(matches!(call, contract::AutomationCompatibleCall::Command { .. }));
+        assert!(matches!(
+            call,
+            contract::AutomationCompatibleCall::Command { .. }
+        ));
     }
 
     /// A Runtime whose command never finishes, recording each request.

@@ -472,7 +472,7 @@ async fn compact_if_needed(
         let pending = over
             .then(|| compact::fallback_boundary(records, thresholds.summary_keep))
             .flatten()
-            .map(|(first, last)| (first, last, compact::render(records, first, last)));
+            .map(|(first, last)| (first, last, compact::render(records, last)));
         (cleared, pending)
     };
     let Some((first_seq, last_seq, text)) = pending else {

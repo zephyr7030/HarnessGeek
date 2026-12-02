@@ -1052,7 +1052,7 @@ impl AgentHost {
             let records = transcript.records();
             let effective = crate::store::effective(records);
             let first = effective.first().map(|record| record.seq);
-            let last = if before_turn {
+            let before = if before_turn {
                 effective
                     .iter()
                     .rposition(|record| {
@@ -1071,10 +1071,10 @@ impl AgentHost {
             } else {
                 effective.last().map(|record| record.seq)
             };
+            // Nothing new since the summary in effect: there is nothing to summarize.
+            let last = before.and_then(|before| compact::summary_end(records, before));
             match (first, last) {
-                (Some(first), Some(last)) if first <= last => {
-                    Some((first, last, compact::render(records, first, last)))
-                }
+                (Some(first), Some(last)) => Some((first, last, compact::render(records, last))),
                 _ => None,
             }
         };

@@ -83,6 +83,26 @@ pub fn cleared_through(records: &[TranscriptRecord], thresholds: &Thresholds) ->
     watermark
 }
 
+/// The summary in effect: the latest, with the last record it replaces. The model sees it and
+/// the records after that one; it is physically after the tail it kept, so a position in the
+/// file says nothing about what it covers.
+pub fn summary_in_effect<'a>(records: &[&'a TranscriptRecord]) -> Option<(&'a str, u64)> {
+    records.iter().rev().find_map(|record| match &record.body {
+        RecordBody::Summary { text, last_seq, .. } => Some((text.as_str(), *last_seq)),
+        _ => None,
+    })
+}
+
+/// The records the model sees besides the summary in effect.
+fn uncovered<'a>(records: &[&'a TranscriptRecord]) -> Vec<&'a TranscriptRecord> {
+    let covered = summary_in_effect(records).map_or(0, |(_, last)| last);
+    records
+        .iter()
+        .copied()
+        .filter(|record| record.seq > covered && !matches!(record.body, RecordBody::Summary { .. }))
+        .collect()
+}
+
 /// The input size of the next request: the last reported size plus what came after it.
 pub fn estimated_input(records: &[TranscriptRecord], system: &str, cleared: u64) -> u64 {
     let records = effective(records);
@@ -109,11 +129,11 @@ pub fn estimated_input(records: &[TranscriptRecord], system: &str, cleared: u64)
         }
         _ => {
             estimate(system)
-                + records
-                    .iter()
-                    .skip(latest_summary.unwrap_or(0))
+                + summary_in_effect(&records).map_or(0, |(text, _)| estimate(text))
+                + uncovered(&records)
+                    .into_iter()
                     .filter(|record| !is_cleared(record, cleared))
-                    .map(|record| record_tokens(record))
+                    .map(record_tokens)
                     .sum::<u64>()
         }
     }
@@ -123,16 +143,13 @@ fn is_cleared(record: &TranscriptRecord, cleared: u64) -> bool {
     matches!(record.body, RecordBody::ToolResult { .. }) && record.seq <= cleared
 }
 
-/// Where a fallback summary ends: the last record before a kept tail of about `keep` tokens.
-/// The tail starts at a user or assistant record, never between a call and its result.
+/// What a fallback summary replaces, `(first, last)`: from the conversation's start up to the
+/// last record before a kept tail of about `keep` tokens. The tail starts at a user or
+/// assistant record, never between a call and its result.
 pub fn fallback_boundary(records: &[TranscriptRecord], keep: u64) -> Option<(u64, u64)> {
     let records = effective(records);
-    let start = records
-        .iter()
-        .rposition(|record| matches!(record.body, RecordBody::Summary { .. }))
-        .map_or(0, |index| index + 1);
-    let records = &records[start..];
     let first = records.first()?.seq;
+    let records = uncovered(&records);
     let mut tail = 0;
     let mut cut = None;
     for (index, record) in records.iter().enumerate().rev() {
@@ -158,19 +175,35 @@ pub fn fallback_boundary(records: &[TranscriptRecord], keep: u64) -> Option<(u64
     Some((first, records[cut - 1].seq))
 }
 
+/// The newest record a summary can replace up to `last`; `None` when the summary in effect
+/// already covers it.
+pub fn summary_end(records: &[TranscriptRecord], last: u64) -> Option<u64> {
+    let records = effective(records);
+    uncovered(&records)
+        .into_iter()
+        .rev()
+        .find(|record| record.seq <= last)
+        .map(|record| record.seq)
+}
+
 const SUMMARY_PROMPT: &str = "\
 Summarize the conversation below so that it can continue from your summary alone. Use these \
 sections: User goals; Decisions made; Files changed (full paths); Current state; Key facts \
 (package names, paths, signing keys, commands that worked); Errors met and how they were \
 handled. Keep every fact needed to continue, drop the rest. Write in the user's language.";
 
-/// The records in `first..=last` as plain text for a summary request.
-pub fn render(records: &[TranscriptRecord], first: u64, last: u64) -> String {
+/// Everything up to `last` as plain text for a summary request: the summary in effect, then
+/// the records after what it covers. A summary always replaces the conversation from its start.
+pub fn render(records: &[TranscriptRecord], last: u64) -> String {
     const RESULT_LIMIT: usize = 2_000;
+    let records = effective(records);
     let mut text = String::new();
-    for record in effective(records)
+    if let Some((summary, _)) = summary_in_effect(&records) {
+        text.push_str(&format!("Earlier summary:\n{summary}\n\n"));
+    }
+    for record in uncovered(&records)
         .into_iter()
-        .filter(|record| (first..=last).contains(&record.seq))
+        .filter(|record| record.seq <= last)
     {
         let line = match &record.body {
             RecordBody::User { text, .. } => format!("User: {text}"),
@@ -190,7 +223,6 @@ pub fn render(records: &[TranscriptRecord], first: u64, last: u64) -> String {
                 }
                 format!("Tool result: {}", &output[..end])
             }
-            RecordBody::Summary { text, .. } => format!("Earlier summary:\n{text}"),
             _ => continue,
         };
         text.push_str(&line);
@@ -406,7 +438,37 @@ mod tests {
         assert_eq!(first, 1);
         // The tail opens at the assistant record 5, never at the call or the result.
         assert_eq!(last, 4);
-        assert!(render(&transcript, first, last).contains("User: old question"));
+        assert!(render(&transcript, last).contains("User: old question"));
+    }
+
+    #[test]
+    fn a_second_summary_keeps_the_first_and_the_tail_it_kept() {
+        // Summary 8 replaced 1..=3 and kept 4..=7 (the tail before it).
+        let transcript = records(vec![
+            user("goal: fix the backup"),
+            assistant(10),
+            result(30),
+            user("kept question"),
+            assistant(10),
+            result(30),
+            assistant(10),
+            RecordBody::Summary {
+                text: "FIRST SUMMARY".into(),
+                first_seq: 1,
+                last_seq: 3,
+            },
+            user("newest question"),
+            assistant(10),
+        ]);
+        let (first, last) = fallback_boundary(&transcript, 10).unwrap();
+        assert_eq!((first, last), (1, 9));
+        let text = render(&transcript, last);
+        assert!(text.starts_with("Earlier summary:\nFIRST SUMMARY"));
+        assert!(text.contains("User: kept question"));
+        assert!(!text.contains("goal: fix the backup"));
+        assert!(text.contains("User: newest question"));
+        assert_eq!(summary_end(&transcript, 3), None);
+        assert_eq!(summary_end(&transcript, 100), Some(10));
     }
 
     #[test]
