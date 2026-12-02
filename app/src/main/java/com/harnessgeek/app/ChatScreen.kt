@@ -1,5 +1,12 @@
 package com.harnessgeek.app
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -135,6 +142,11 @@ private const val FOLLOW_SLACK_PX = 48
 
 private const val RETRY_TICK_MILLIS = 250L
 
+/** How far a swipe away from the drawer goes before it starts a new conversation. */
+private val NEW_CHAT_SWIPE = 120.dp
+/** How much of that swipe the page follows. */
+private const val SWIPE_FOLLOW = 0.35f
+
 /** Waiting for an answer is shown in orange (ui.md §3). */
 private val WaitingColor = Color(0xFFF57C00)
 
@@ -260,7 +272,37 @@ private fun ChatPage(
         // rounded shape is drawn, so the messages show around its corners.
         var inputHeight by remember { mutableIntStateOf(0) }
         val inputSpace = with(LocalDensity.current) { inputHeight.toDp() }
-        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        val offset = remember { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+                .graphicsLayer { translationX = offset.value }
+                // A swipe toward the side away from the drawer starts a new conversation; a swipe
+                // the other way is left alone for the drawer.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var total = 0f
+                        val started = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                            if (over < 0) {
+                                change.consume()
+                                total = over
+                            }
+                        }
+                        if (started == null || total >= 0) return@awaitEachGesture
+                        horizontalDrag(started.id) { change ->
+                            total += change.positionChange().x
+                            change.consume()
+                            scope.launch { offset.snapTo((total * SWIPE_FOLLOW).coerceIn(-threshold, 0f)) }
+                        }
+                        if (total < -threshold) viewModel.newChat()
+                        scope.launch { offset.animateTo(0f) }
+                    }
+                },
+        ) {
             val items = remember(state.timeline) { state.timeline.items() }
             if (items.isEmpty() && !state.loading) {
                 EmptyChat(Modifier.padding(bottom = inputSpace))
@@ -297,6 +339,14 @@ private fun Conversation(
     val list = rememberLazyListState()
     // The list runs bottom-up, so new content stays in view while the reader is at the end.
     val reversed = remember(items) { items.asReversed() }
+    // The reply that closes each turn carries the reply actions.
+    val turnEnds = remember(items) {
+        items.indices.filter { index ->
+            val item = items[index]
+            item is ChatItem.Reply && !item.live &&
+                items.getOrNull(index + 1).let { next -> next == null || next is ChatItem.User || next is ChatItem.Ended || next is ChatItem.Summary }
+        }.map { items[it].key }.toSet()
+    }
     // Read before the new items are laid out: a reader at the end follows new content, which the
     // list would otherwise keep below by anchoring on the item that was in view.
     val follow = remember(items) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX }
@@ -310,10 +360,12 @@ private fun Conversation(
         reverseLayout = true,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = inputSpace + 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+        // Content shorter than the screen starts at the top: a new conversation's first message
+        // stays up there and its reply unfolds below it.
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
     ) {
         items(reversed, key = { it.key }) { item ->
-            ChatItemView(item, state.running, viewModel, openDiff)
+            ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
         }
     }
 }

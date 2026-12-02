@@ -1,5 +1,10 @@
 package com.harnessgeek.app
 
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.foundation.text.selection.SelectionContainer
 import android.content.ClipData
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -98,11 +103,11 @@ private val RemovedColor = Color(0xFFC62828)
 private val PrettyJson = Json { prettyPrint = true }
 
 @Composable
-fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, endsTurn: Boolean = false) {
     when (item) {
         is ChatItem.User -> UserBubble(item, running, viewModel::edit)
         is ChatItem.Thinking -> ThinkingRow(item)
-        is ChatItem.Reply -> ReplyBlock(item, running, viewModel)
+        is ChatItem.Reply -> ReplyBlock(item, running, endsTurn, viewModel)
         is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
         is ChatItem.Ask -> AskCard(item, viewModel::answer)
         is ChatItem.Summary -> SummaryDivider(item)
@@ -137,7 +142,7 @@ private fun rememberCopy(): (String) -> Unit {
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, String) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
+    var actions by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -159,22 +164,21 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, Strin
             Surface(
                 shape = bubble,
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.widthIn(max = 320.dp).clip(bubble).combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                // A long press selects text; a tap shows the message's actions.
+                modifier = Modifier.widthIn(max = 320.dp).clip(bubble).clickable { actions = !actions },
             ) {
-                Text(item.text, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                SelectionContainer {
+                    Text(item.text, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                }
             }
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.action_copy)) }, onClick = {
-                menu = false
-                copy(item.text)
-            })
-            // An automation's message and one sent during a run are not the user's to rewrite.
-            if (!item.automated && !running) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.chat_edit_resend)) }, onClick = {
-                    menu = false
-                    editing = true
-                })
+            if (actions) {
+                Row {
+                    ActionIcon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy)) { copy(item.text) }
+                    // An automation's message and one sent during a run are not the user's to rewrite.
+                    if (!item.automated && !running) {
+                        ActionIcon(Icons.Outlined.Edit, stringResource(R.string.chat_edit_resend)) { editing = true }
+                    }
+                }
             }
         }
     }
@@ -192,6 +196,14 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, Strin
             },
             dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
+    }
+}
+
+/** A small, quiet action button under a message. */
+@Composable
+private fun ActionIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
+        Icon(icon, description, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -224,34 +236,28 @@ private fun ThinkingRow(item: ChatItem.Thinking) {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
-private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, viewModel: ChatViewModel) {
-    var menu by remember { mutableStateOf(false) }
+private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean, viewModel: ChatViewModel) {
     var regenerating by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     val context = LocalContext.current
     val share = stringResource(R.string.chat_export)
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = {}, onLongClick = { menu = true })) {
-        Column {
-            MarkdownText(item.text)
-            if (!item.complete && !item.live) {
-                Text(stringResource(R.string.chat_incomplete), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    // A long press selects text with the system's copy tools; the reply's own actions sit below
+    // the reply that closes its turn.
+    Column(Modifier.fillMaxWidth()) {
+        SelectionContainer { MarkdownText(item.text) }
+        if (!item.complete && !item.live) {
+            Text(stringResource(R.string.chat_incomplete), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(stringResource(R.string.action_copy)) }, onClick = {
-                menu = false
-                copy(item.text)
-            })
-            DropdownMenuItem(text = { Text(share) }, onClick = {
-                menu = false
-                val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_TEXT, item.text)
-                context.startActivity(Intent.createChooser(send, share))
-            })
-            if (!running && !item.live) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.chat_regenerate)) }, onClick = {
-                    menu = false
-                    regenerating = true
-                })
+        if (endsTurn && !item.live) {
+            Row {
+                ActionIcon(Icons.Outlined.ContentCopy, stringResource(R.string.action_copy)) { copy(item.text) }
+                if (!running) {
+                    ActionIcon(Icons.Outlined.Refresh, stringResource(R.string.chat_regenerate)) { regenerating = true }
+                }
+                ActionIcon(Icons.Outlined.Share, share) {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/markdown").putExtra(Intent.EXTRA_TEXT, item.text)
+                    context.startActivity(Intent.createChooser(send, share))
+                }
             }
         }
     }
