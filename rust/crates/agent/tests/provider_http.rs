@@ -157,7 +157,11 @@ async fn gemini_request_uses_its_path_and_key_header() {
     assert_eq!(completion.stop, Some(StopReason::EndTurn));
     let request = server.await.unwrap();
     assert!(request.starts_with("POST /v1beta/models/m:streamGenerateContent?alt=sse HTTP/1.1"));
-    assert!(request.to_ascii_lowercase().contains("x-goog-api-key: secret-key"));
+    assert!(
+        request
+            .to_ascii_lowercase()
+            .contains("x-goog-api-key: secret-key")
+    );
     assert!(request.contains(r#""thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}"#));
 }
 

@@ -32,6 +32,8 @@ pub const MAX_RUNNING: usize = 4;
 const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
 /// Uploaded attachments are named apart from the screenshots in the same folder.
 const UPLOAD_PREFIX: &str = "att-";
+/// How long the App waits for a provider's model list.
+const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DEFAULT_AGENT: &str = "geek";
 /// One page of a session snapshot.
 const SNAPSHOT_PAGE: usize = 200;
@@ -277,6 +279,7 @@ impl AgentHost {
                 .map(|()| json!({"saved": true})),
             "providers.get" => self.config.providers().map(|providers| masked(&providers)),
             "providers.set" => self.set_providers(payload),
+            "providers.models" => self.list_models(payload),
             "agents.list" => Ok(self.agents_view()),
             "storage.usage" => self.storage_usage(),
             "storage.clear" => payload["kind"]
@@ -1186,6 +1189,44 @@ impl AgentHost {
             .map_err(|_| DomainError::invalid("providers are invalid"))?;
         self.config.save_providers(&providers)?;
         Ok(json!({"saved": true}))
+    }
+
+    /// The models a provider offers, read from its list endpoint with the key given, or else the
+    /// one stored for the provider `name`. A failure is answered with its class and message.
+    fn list_models(&self, payload: &Value) -> Result<Value, DomainError> {
+        let protocol: crate::settings::Protocol =
+            serde_json::from_value(payload["protocol"].clone())
+                .map_err(|_| DomainError::invalid("protocol is invalid"))?;
+        let base_url = payload["base_url"]
+            .as_str()
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| DomainError::invalid("base_url is required"))?;
+        let api_key = match payload["api_key"].as_str().filter(|key| !key.is_empty()) {
+            Some(key) => key.to_owned(),
+            None => {
+                let name = payload["name"].as_str().unwrap_or_default();
+                self.config
+                    .providers()?
+                    .0
+                    .into_iter()
+                    .find(|provider| provider.name == name)
+                    .map(|provider| provider.api_key)
+                    .ok_or_else(|| DomainError::invalid("an API key is required"))?
+            }
+        };
+        let listed = self.reactor.block_on(tokio::time::timeout(
+            MODEL_LIST_TIMEOUT,
+            crate::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
+        ));
+        Ok(match listed {
+            Ok(Ok(models)) => json!({"models": models}),
+            Ok(Err(error)) => json!({"models": [], "failure": {
+                "cause": error.failure.code(), "message": error.message,
+            }}),
+            Err(_) => json!({"models": [], "failure": {
+                "cause": "timeout", "message": "the provider did not answer in time",
+            }}),
+        })
     }
 
     fn agents_view(&self) -> Value {

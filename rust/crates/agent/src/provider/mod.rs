@@ -5,6 +5,7 @@
 mod anthropic;
 mod error;
 mod gemini;
+pub mod models;
 mod openai;
 mod sse;
 

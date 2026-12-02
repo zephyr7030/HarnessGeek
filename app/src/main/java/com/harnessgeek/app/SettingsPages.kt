@@ -1,5 +1,8 @@
 package com.harnessgeek.app
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Checkbox
 import android.text.format.Formatter
 import android.content.Intent
 import android.net.Uri
@@ -153,6 +156,42 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                 val removed = result.obj("removed")?.long("bytes") ?: 0
                 mutableMessages.trySend(report(removed, result.long("skipped_running")?.toInt() ?: 0))
                 mutableState.update { it.copy(storage = connection.call("storage.usage")) }
+            }
+        }
+    }
+
+    /**
+     * Reads the models a provider offers from its list endpoint; an empty key uses the one stored
+     * for [name]. [done] gets the models, or the failure's class and message.
+     */
+    fun fetchModels(protocol: String, baseUrl: String, apiKey: String, name: String?, done: (List<ModelSpec>?, String?, String?) -> Unit) {
+        viewModelScope.launch {
+            attempt {
+                val result = connection.call(
+                    "providers.models",
+                    buildJsonObject {
+                        put("protocol", protocol)
+                        put("base_url", baseUrl)
+                        if (apiKey.isNotEmpty()) put("api_key", apiKey)
+                        name?.let { put("name", it) }
+                    },
+                )
+                val failure = result.obj("failure")
+                if (failure != null) {
+                    done(null, failure.text("cause"), failure.text("message"))
+                    return@attempt
+                }
+                val models = (result["models"] as? JsonArray).orEmpty().mapNotNull { element ->
+                    val model = element as? JsonObject ?: return@mapNotNull null
+                    ModelSpec(
+                        name = model.text("name") ?: return@mapNotNull null,
+                        vision = model.bool("vision") ?: false,
+                        thinking = model.text("thinking") ?: "none",
+                        contextWindow = model.long("context_window") ?: 0,
+                        maxOutput = model.long("max_output") ?: 0,
+                    )
+                }
+                done(models, null, null)
             }
         }
     }
@@ -387,6 +426,9 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     var apiKey by remember { mutableStateOf("") }
     val models = remember { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
     var deleting by remember { mutableStateOf(false) }
+    var fetching by remember { mutableStateOf(false) }
+    var fetchFailure by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
     // A renamed provider is a new one to the daemon, which keeps keys by name.
     val needsKey = existing == null || !existing.apiKeySet || existing.name != name.trim()
     val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() } && (!needsKey || apiKey.isNotEmpty())
@@ -452,13 +494,44 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(
+                    enabled = baseUrl.isNotBlank() && (apiKey.isNotEmpty() || !needsKey) && !fetching,
+                    onClick = {
+                        fetching = true
+                        viewModel.fetchModels(protocol, baseUrl.trim(), apiKey, existing?.name) { found, cause, message ->
+                            fetching = false
+                            when {
+                                found == null -> fetchFailure = cause to message
+                                else -> offered = found
+                            }
+                        }
+                    },
+                ) { Text(stringResource(if (fetching) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
                 TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 128_000, maxOutput = 8_192) }) {
                     Text(stringResource(R.string.provider_model_add))
                 }
             }
+            fetchFailure?.let { (cause, message) ->
+                Text(
+                    listOfNotNull(causeText(cause), message).joinToString("\n"),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             models.forEachIndexed { position, model ->
                 ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
             }
+        }
+    }
+    offered?.let { list ->
+        ModelPicker(
+            offered = list,
+            present = models.map { it.name }.toSet(),
+            close = { offered = null },
+        ) { chosen ->
+            offered = null
+            fetchFailure = null
+            models += chosen
         }
     }
     if (deleting && existing != null) {
@@ -474,6 +547,51 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
+    }
+}
+
+/**
+ * The models a provider listed, to tick and add. What the list did not tell (a limit of 0) is
+ * left for the user to fill in the model's editor.
+ */
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun ModelPicker(offered: List<ModelSpec>, present: Set<String>, close: () -> Unit, add: (List<ModelSpec>) -> Unit) {
+    val chosen = remember { mutableStateListOf<String>() }
+    ModalBottomSheet(onDismissRequest = close) {
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.provider_models_found, offered.size),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(enabled = chosen.isNotEmpty(), onClick = { add(offered.filter { it.name in chosen }) }) {
+                Text(stringResource(R.string.provider_models_add_chosen, chosen.size))
+            }
+        }
+        LazyColumn(Modifier.navigationBarsPadding()) {
+            items(offered, key = { it.name }) { model ->
+                val added = model.name in present
+                val checked = added || model.name in chosen
+                ListItem(
+                    headlineContent = { Text(model.name) },
+                    supportingContent = {
+                        val limits = if (model.contextWindow > 0) {
+                            stringResource(R.string.provider_model_limits, model.contextWindow / 1000, model.maxOutput / 1000)
+                        } else {
+                            stringResource(R.string.provider_model_limits_unknown)
+                        }
+                        Text(listOfNotNull(limits, thinkingLabel(model.thinking).takeIf { model.thinking != "none" }).joinToString(" · "))
+                    },
+                    leadingContent = {
+                        Checkbox(checked = checked, enabled = !added, onCheckedChange = { on -> if (on) chosen += model.name else chosen -= model.name })
+                    },
+                    modifier = Modifier.clickable(enabled = !added) {
+                        if (model.name in chosen) chosen -= model.name else chosen += model.name
+                    },
+                )
+            }
+        }
     }
 }
 

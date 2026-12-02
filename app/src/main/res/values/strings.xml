@@ -170,4 +170,10 @@
     <string name="provider_base_url_gemini">Up to the version path, e.g. https://generativelanguage.googleapis.com/v1beta</string>
     <string name="thinking_level">thinkingLevel (Gemini 3+)</string>
     <string name="thinking_budget">thinkingBudget (Gemini 2.5)</string>
+    <string name="provider_models_fetch">Fetch from provider</string>
+    <string name="provider_models_fetching">Fetching…</string>
+    <string name="provider_models_found">%1$d models offered</string>
+    <string name="provider_models_add_chosen">Add %1$d</string>
+    <string name="provider_model_limits">%1$dK context · %2$dK output</string>
+    <string name="provider_model_limits_unknown">Limits not listed: fill them in</string>
 </resources>
