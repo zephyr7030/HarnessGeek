@@ -30,7 +30,8 @@ pub fn messages(
         .rev()
         .find(|record| matches!(&record.body, RecordBody::ToolResult { images, .. } if !images.is_empty()))
         .map_or(0, |record| record.seq);
-    let mut tool_names: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    let mut calls: std::collections::HashMap<&str, (&str, &Value)> =
+        std::collections::HashMap::new();
     let summary = records.iter().rev().find_map(|record| match &record.body {
         RecordBody::Summary { text, last_seq, .. } => Some((text, *last_seq)),
         _ => None,
@@ -86,7 +87,7 @@ pub fn messages(
                 tool,
                 arguments,
             } => {
-                tool_names.insert(call_id, tool);
+                calls.insert(call_id, (tool, arguments));
                 let assistant = builder.assistant.as_mut().ok_or_else(|| {
                     DomainError::new(
                         ErrorCode::InternalError,
@@ -106,13 +107,12 @@ pub fn messages(
                 images,
             } => {
                 let content = if record.seq <= cleared_through {
-                    vec![Part::Text(format!(
-                        "[cleared: output of {}, record #{}; session read can recover it]",
-                        tool_names
-                            .get(call_id.as_str())
-                            .copied()
-                            .unwrap_or("a tool"),
-                        record.seq
+                    let (tool, arguments) = calls
+                        .get(call_id.as_str())
+                        .copied()
+                        .unwrap_or(("a tool", &Value::Null));
+                    vec![Part::Text(folded(
+                        tool, arguments, *outcome, output, record.seq,
                     ))]
                 } else {
                     let mut content = vec![Part::Text(output_text(output))];
@@ -142,6 +142,52 @@ pub fn messages(
 }
 
 /// A tool's output as the model reads it.
+/// A cleared tool result folded to one line: the call, its outcome and how its output began,
+/// with the record that holds the whole output (agent.md §6).
+fn folded(tool: &str, arguments: &Value, outcome: ToolOutcome, output: &Value, seq: u64) -> String {
+    const HEAD_CHARS: usize = 120;
+    let input = arguments.get("input").unwrap_or(arguments);
+    let action = arguments["action"].as_str().unwrap_or_default();
+    let subject = [
+        "command",
+        "path",
+        "url",
+        "query",
+        "package_name",
+        "name",
+        "id",
+    ]
+    .iter()
+    .find_map(|key| input[key].as_str())
+    .or_else(|| input.pointer("/target/value").and_then(Value::as_str))
+    .unwrap_or_default();
+    let call = [tool, action, subject]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let call: String = call.chars().take(HEAD_CHARS).collect();
+    let text = output_text(output);
+    let text = output
+        .get("stdout")
+        .and_then(Value::as_str)
+        .filter(|stdout| !stdout.trim().is_empty())
+        .map_or(text, str::to_owned);
+    let mut head: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if head.chars().count() > HEAD_CHARS {
+        head = head.chars().take(HEAD_CHARS).collect::<String>() + "…";
+    }
+    let outcome = match outcome {
+        ToolOutcome::Ok => "ok",
+        ToolOutcome::Error => "error",
+        ToolOutcome::Cancelled => "cancelled",
+    };
+    format!(
+        "[folded: {call} -> {outcome}; began: {head}; whole output in record #{seq}, session read recovers it]"
+    )
+}
+
 pub fn output_text(output: &Value) -> String {
     match output {
         Value::String(text) => text.clone(),
@@ -393,12 +439,16 @@ mod compaction_tests {
         let call = |id: &str, tool: &str| RecordBody::ToolCall {
             call_id: id.into(),
             tool: tool.into(),
-            arguments: json!({}),
+            arguments: json!({"action": "run", "input": {"command": "uname -r"}}),
         };
         let result = |id: &str, images: &[&str]| RecordBody::ToolResult {
             call_id: id.into(),
             outcome: ToolOutcome::Ok,
-            output: json!(format!("out {id}")),
+            output: if id == "a" {
+                json!({"exit_code": 0, "stdout": "5.15.223\n", "stderr": ""})
+            } else {
+                json!(format!("out {id}"))
+            },
             images: images.iter().map(|name| name.to_string()).collect(),
         };
         let records = vec![
@@ -429,7 +479,7 @@ mod compaction_tests {
         assert_eq!(
             results[0].content,
             [Part::Text(
-                "[cleared: output of command, record #6; session read can recover it]".into()
+                "[folded: command run uname -r -> ok; began: 5.15.223; whole output in record #6, session read recovers it]".into()
             )]
         );
         assert_eq!(
