@@ -1,5 +1,9 @@
 package com.harnessgeek.app
 
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
@@ -207,7 +211,10 @@ fun ChatRoute(
         }
         if (wide) {
             Row(Modifier.fillMaxSize()) {
-                Surface(Modifier.width(300.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) { drawer() }
+                // Edge to edge, the panel's colour runs under the system bars and its content stays clear of them.
+                Surface(Modifier.width(300.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))) { drawer() }
+                }
                 VerticalDivider()
                 Box(Modifier.weight(1f)) { page() }
             }
