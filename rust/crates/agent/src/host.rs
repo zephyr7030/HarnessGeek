@@ -485,7 +485,9 @@ impl AgentHost {
         let live = self.open(id)?;
         let state = self.state_name(&live);
         let transcript = lock(&live.transcript);
-        let records = transcript.records();
+        // Pages hold the records that still count, so a page read later never brings back what
+        // a rewind voided; rewinds arriving as events are applied by the App.
+        let records = crate::store::effective(transcript.records());
         let end = before_seq.map_or(records.len(), |before| {
             records.partition_point(|record| record.seq < before)
         });
@@ -494,7 +496,7 @@ impl AgentHost {
             "meta": meta,
             "seq": transcript.next_seq() - 1,
             "state": state,
-            "records": records[start..end].iter().map(app_view).collect::<Vec<_>>(),
+            "records": records[start..end].iter().copied().map(app_view).collect::<Vec<_>>(),
             "more": start > 0,
         }))
     }

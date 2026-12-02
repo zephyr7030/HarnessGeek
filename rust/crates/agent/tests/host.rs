@@ -712,16 +712,19 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
             .handle("session.snapshot", &json!({"id": id}))
             .unwrap()
             .unwrap();
-        let mut kept: Vec<Value> = Vec::new();
-        for record in snapshot["records"].as_array().unwrap() {
-            if record["body"]["kind"] == "rewind" {
-                let to = record["body"]["to_seq"].as_u64().unwrap();
-                kept.retain(|earlier| earlier["seq"].as_u64().unwrap() <= to);
-            } else {
-                kept.push(record.clone());
-            }
-        }
-        kept
+        let records = snapshot["records"].as_array().unwrap().clone();
+        // Snapshots hold only the records that still count: no rewind, nothing it voided.
+        assert!(
+            records
+                .iter()
+                .all(|record| record["body"]["kind"] != "rewind")
+        );
+        let seqs: Vec<u64> = records
+            .iter()
+            .map(|record| record["seq"].as_u64().unwrap())
+            .collect();
+        assert!(seqs.windows(2).all(|pair| pair[0] < pair[1]));
+        records
     };
     let first = effective(&host);
     assert_eq!(first[1]["body"]["text"], "one");
