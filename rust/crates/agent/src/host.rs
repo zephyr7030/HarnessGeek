@@ -500,37 +500,52 @@ impl AgentHost {
     }
 
     /// `session.read`: the latest summary and up to the last 50 records before `before_seq`,
-    /// within 64 KB (architecture.md §4.7).
+    /// the whole answer within 64 KB (architecture.md §4.7). The newest record always comes
+    /// back, cut to fit when it alone is larger, so reading by seq reaches every record.
     fn read_for_model(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
         const RECORDS: usize = 50;
         const LIMIT_BYTES: usize = 65_536;
+        /// A summary is cut to this much, leaving the rest for records.
+        const SUMMARY_BYTES: usize = 16_384;
         let meta = self.sessions.meta(id)?;
         let live = self.open(id)?;
         let transcript = lock(&live.transcript);
         let records = crate::store::effective(transcript.records());
         let summary = records.iter().rev().find_map(|record| match &record.body {
-            contract::RecordBody::Summary { text, .. } => Some(text.clone()),
+            contract::RecordBody::Summary { text, .. } => Some(cut_text(text, SUMMARY_BYTES)),
             _ => None,
         });
+        let mut answer = json!({
+            "title": meta.title,
+            "agent": meta.agent,
+            "summary": summary,
+            "records": [],
+        });
+        // Each record adds its JSON and a separating comma.
+        let mut room = LIMIT_BYTES.saturating_sub(answer.to_string().len());
         let before = before_seq.unwrap_or(u64::MAX);
-        let mut chosen: Vec<Value> = records
+        let mut chosen = Vec::new();
+        for record in records
             .iter()
             .filter(|record| record.seq < before)
             .rev()
             .take(RECORDS)
-            .map(|record| json!(record))
-            .collect();
-        chosen.reverse();
-        let mut size: usize = chosen.iter().map(|record| record.to_string().len()).sum();
-        while size > LIMIT_BYTES && !chosen.is_empty() {
-            size -= chosen.remove(0).to_string().len();
+        {
+            let mut value = json!(record);
+            let mut size = value.to_string().len() + 1;
+            if size > room {
+                if !chosen.is_empty() {
+                    break;
+                }
+                value = shrink_record(value, room);
+                size = value.to_string().len() + 1;
+            }
+            room = room.saturating_sub(size);
+            chosen.push(value);
         }
-        Ok(json!({
-            "title": meta.title,
-            "agent": meta.agent,
-            "summary": summary,
-            "records": chosen,
-        }))
+        chosen.reverse();
+        answer["records"] = json!(chosen);
+        Ok(answer)
     }
 
     fn stop(&self, id: &UuidV4) -> Result<Value, DomainError> {
@@ -1536,6 +1551,40 @@ fn app_view(record: &TranscriptRecord) -> Value {
     view
 }
 
+/// `text` cut to at most `limit` bytes at a character boundary, marked when cut.
+fn cut_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…[cut at {end} of {} bytes]", &text[..end], text.len())
+}
+
+/// A record cut to about `room` bytes of JSON: its longest text (a tool output, a message) is
+/// shortened and the record marked `cut`.
+fn shrink_record(mut record: Value, room: usize) -> Value {
+    for key in ["output", "text", "arguments"] {
+        let Some(field) = record["body"].get(key) else {
+            continue;
+        };
+        let text = match field {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let over = record.to_string().len().saturating_sub(room);
+        let keep = text.len().saturating_sub(over + 64);
+        record["body"][key] = json!(cut_text(&text, keep));
+        record["cut"] = json!(true);
+        if record.to_string().len() <= room {
+            break;
+        }
+    }
+    record
+}
+
 /// A blob as the model gets it: an image it can see, or text standing in for it.
 fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
     let path = blobs.join(name);
@@ -1743,6 +1792,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_record_is_cut_to_fit_not_dropped() {
+        let record = json!({"seq": 7, "at_ms": 0, "body": {
+            "kind": "tool_result", "call_id": "c", "outcome": "ok", "output": "é".repeat(50_000),
+        }});
+        let cut = shrink_record(record, 10_000);
+        assert!(cut.to_string().len() <= 10_000);
+        assert_eq!(cut["seq"], 7);
+        assert_eq!(cut["cut"], true);
+        assert!(cut["body"]["output"].as_str().unwrap().contains("[cut at"));
+        assert_eq!(cut_text("short", 100), "short");
+    }
 
     #[test]
     fn only_images_and_screenshots_reach_the_model_as_images() {
