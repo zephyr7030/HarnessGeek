@@ -63,7 +63,12 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
     val state by root.state.collectAsStateWithLifecycle()
     HarnessGeekTheme(isSystemInDarkTheme()) {
         val backStack = rememberNavBackStack(Chat)
-        val back: () -> Unit = { backStack.removeLastOrNull() }
+        // Every way back (button, system back, predictive back) comes here; changes made in
+        // settings reach the conversation page when it shows again.
+        val back: () -> Unit = {
+            backStack.removeLastOrNull()
+            if (backStack.lastOrNull() == Chat) chat.refresh()
+        }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { root.recheck() }
         // MaintenanceRecovery is the bootstrap root exactly while a maintenance blocker exists.
         LaunchedEffect(state.maintenance?.recoveryRequired) {
@@ -102,11 +107,7 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                     )
                 }
                 entry<Settings> {
-                    SettingsHome(settings, graph.versionName, open = { backStack.add(SettingsSub(it)) }) {
-                        // Changes made in settings reach the conversation page at once.
-                        chat.refresh()
-                        back()
-                    }
+                    SettingsHome(settings, graph.versionName, open = { backStack.add(SettingsSub(it)) }, back = back)
                 }
                 entry<SettingsSub> { key ->
                     when (key.page) {
