@@ -359,11 +359,14 @@ class ChatViewModel(
             .text("name") ?: upload
     }
 
-    /** Replaces the user message at [seq] and everything after it with [text]. */
-    fun edit(seq: Long, text: String) = sessionCall("chat.edit") {
+    /** Replaces the user message at [seq] and everything after it with [text]; [done] tells whether the daemon took it. */
+    fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.edit", done) {
         put("seq", seq)
         put("text", text)
     }
+
+    /** How many of the user's later messages an edit or a regeneration from [seq] would remove. */
+    fun turnsAfter(seq: Long): Int = state.value.timeline.items().count { it is ChatItem.User && it.seq > seq }
 
     /** Runs the turn of the reply at [seq] again, with [model] when one is chosen. */
     fun regenerate(seq: Long, model: String?) = sessionCall("chat.regenerate") {
@@ -396,7 +399,7 @@ class ChatViewModel(
         return id
     }
 
-    fun answer(text: String) = sessionCall("chat.answer") { put("text", text) }
+    fun answer(text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", done) { put("text", text) }
 
     fun stop() = sessionCall("chat.stop")
 
@@ -439,13 +442,21 @@ class ChatViewModel(
         }.onFailure(::report).getOrNull()?.let(Records::parse)
     }
 
-    private fun sessionCall(operation: String, fields: JsonObjectBuilder.() -> Unit = {}) {
-        val id = state.value.sessionId ?: return
-        call(operation, buildJsonObject { put("id", id); fields() })
+    private fun sessionCall(operation: String, done: (Boolean) -> Unit = {}, fields: JsonObjectBuilder.() -> Unit = {}) {
+        val id = state.value.sessionId ?: return done(false)
+        call(operation, buildJsonObject { put("id", id); fields() }, done)
     }
 
-    private fun call(operation: String, payload: JsonObject) {
-        viewModelScope.launch { runCatching { connection.call(operation, payload) }.onFailure(::report) }
+    /** [done] learns whether the daemon took the request, so a caller can keep what the user typed. */
+    private fun call(operation: String, payload: JsonObject, done: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { connection.call(operation, payload) }
+                .onSuccess { done(true) }
+                .onFailure {
+                    report(it)
+                    done(false)
+                }
+        }
     }
 
     private fun report(failure: Throwable) {

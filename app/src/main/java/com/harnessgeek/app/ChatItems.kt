@@ -116,7 +116,7 @@ private val PrettyJson = Json { prettyPrint = true }
 @Composable
 fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, endsTurn: Boolean = false) {
     when (item) {
-        is ChatItem.User -> UserBubble(item, running, viewModel::edit)
+        is ChatItem.User -> UserBubble(item, running, viewModel)
         is ChatItem.Thinking -> ThinkingRow(item)
         is ChatItem.Reply -> ReplyBlock(item, running, endsTurn, viewModel)
         is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
@@ -152,7 +152,7 @@ private fun rememberCopy(): (String) -> Unit {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, String) -> Unit) {
+private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatViewModel) {
     var actions by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
     val copy = rememberCopy()
@@ -195,15 +195,31 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, Strin
     }
     if (editing) {
         var text by remember { mutableStateOf(item.text) }
+        var sending by remember { mutableStateOf(false) }
+        val later = remember { viewModel.turnsAfter(item.seq) }
         AlertDialog(
             onDismissRequest = { editing = false },
             title = { Text(stringResource(R.string.chat_edit_resend)) },
-            text = { OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth()) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // What else goes, said before it goes.
+                    Text(
+                        if (later > 0) pluralStringResource(R.plurals.chat_edit_removes, later, later) else stringResource(R.string.chat_edit_replaces),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (later > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth())
+                }
+            },
             confirmButton = {
+                // The dialog stays until the daemon takes the edit, so a failure keeps the text.
                 TextButton(onClick = {
-                    editing = false
-                    edit(item.seq, text.trim())
-                }, enabled = text.isNotBlank()) { Text(stringResource(R.string.chat_send)) }
+                    sending = true
+                    viewModel.edit(item.seq, text.trim()) { taken ->
+                        sending = false
+                        if (taken) editing = false
+                    }
+                }, enabled = text.isNotBlank() && !sending) { Text(stringResource(R.string.chat_send)) }
             },
             dismissButton = { TextButton(onClick = { editing = false }) { Text(stringResource(R.string.action_cancel)) } },
         )
@@ -283,6 +299,15 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
+            val later = remember { viewModel.turnsAfter(item.seq) }
+            if (later > 0) {
+                Text(
+                    pluralStringResource(R.plurals.chat_regenerate_removes, later, later),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+            }
             LazyColumn(Modifier.navigationBarsPadding()) {
                 state.providers.forEach { provider ->
                     items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->

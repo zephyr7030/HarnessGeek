@@ -172,4 +172,13 @@
     <string name="provider_model_limits">%1$dK context · %2$dK output</string>
     <string name="model_limits_invalid">Context window must be larger than maximum output, and both above 0</string>
     <string name="provider_model_limits_unknown">Limits not listed: fill them in</string>
+    <string name="chat_edit_replaces">The reply to this message is replaced.</string>
+    <plurals name="chat_edit_removes">
+        <item quantity="one">This message, its reply and the %d later message after it are replaced.</item>
+        <item quantity="other">This message, its reply and the %d later messages after it are replaced.</item>
+    </plurals>
+    <plurals name="chat_regenerate_removes">
+        <item quantity="one">The %d later message after this reply is removed.</item>
+        <item quantity="other">The %d later messages after this reply are removed.</item>
+    </plurals>
 </resources>
