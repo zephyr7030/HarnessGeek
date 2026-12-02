@@ -44,6 +44,8 @@ const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2
 pub const DEFAULT_AGENT: &str = "geek";
 /// One page of a session snapshot.
 const SNAPSHOT_PAGE: usize = 200;
+/// A snapshot page's records in bytes, well inside the 4 MiB link frame.
+const SNAPSHOT_PAGE_BYTES: usize = 1024 * 1024;
 const TOOLKIT: [&str; 13] = [
     "busybox",
     "7zz",
@@ -491,12 +493,31 @@ impl AgentHost {
         let end = before_seq.map_or(records.len(), |before| {
             records.partition_point(|record| record.seq < before)
         });
-        let start = end.saturating_sub(SNAPSHOT_PAGE);
+        // A page is bounded in bytes as well as records, so it always fits a link frame; a
+        // record too large on its own comes cut, and session.record reads it whole.
+        let mut page = Vec::new();
+        let mut room = SNAPSHOT_PAGE_BYTES;
+        let mut start = end;
+        while start > 0 && page.len() < SNAPSHOT_PAGE {
+            let mut view = app_view(records[start - 1]);
+            let mut size = view.to_string().len() + 1;
+            if size > room {
+                if !page.is_empty() {
+                    break;
+                }
+                view = shrink_record(view, room);
+                size = view.to_string().len() + 1;
+            }
+            room = room.saturating_sub(size);
+            page.push(view);
+            start -= 1;
+        }
+        page.reverse();
         Ok(json!({
             "meta": meta,
             "seq": transcript.next_seq() - 1,
             "state": state,
-            "records": records[start..end].iter().copied().map(app_view).collect::<Vec<_>>(),
+            "records": page,
             "more": start > 0,
         }))
     }

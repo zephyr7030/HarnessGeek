@@ -191,8 +191,17 @@ fn serve_requests(
 }
 
 /// A response that cannot be written belongs to a connection that has ended; the read loop
-/// observes that end on its own.
+/// observes that end on its own. A response too large for a frame is refused before anything
+/// is written, and the request is answered with that error instead of never.
 fn respond(writer: &Mutex<UnixStream>, id: u64, payload: Value) {
     let mut stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = send_json(&mut stream, &LinkFrame::Response { id, payload });
+    if let Err(error) = send_json(&mut stream, &LinkFrame::Response { id, payload })
+        && error.code == ErrorCode::ResourceLimit
+    {
+        let payload = error_payload(&DomainError::new(
+            ErrorCode::ResourceLimit,
+            "the answer is larger than a link frame",
+        ));
+        let _ = send_json(&mut stream, &LinkFrame::Response { id, payload });
+    }
 }

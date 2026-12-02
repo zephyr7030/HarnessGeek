@@ -360,6 +360,33 @@ fn a_session_without_providers_fails_with_its_reason() {
     let last = snapshot["records"].as_array().unwrap().last().unwrap();
     assert_eq!(last["body"]["kind"], "turn_end");
     assert_eq!(last["body"]["error"], "no model is configured");
+    // A message larger than a page comes cut, so the page still fits a link frame.
+    host.handle(
+        "chat.send",
+        &json!({"id": id, "text": "x".repeat(3_000_000)}),
+    )
+    .unwrap()
+    .unwrap();
+    wait_idle(&host);
+    let snapshot = host
+        .handle("session.snapshot", &json!({"id": id}))
+        .unwrap()
+        .unwrap();
+    assert!(snapshot.to_string().len() < 2 * 1024 * 1024);
+    let records = snapshot["records"].as_array().unwrap();
+    assert_eq!(records.last().unwrap()["body"]["kind"], "turn_end");
+    assert_eq!(snapshot["more"], true);
+    // The large message leads the next page, where it is the first record and comes cut.
+    let older = host
+        .handle(
+            "session.snapshot",
+            &json!({"id": id, "before_seq": records[0]["seq"]}),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(older.to_string().len() < 2 * 1024 * 1024);
+    let older = older["records"].as_array().unwrap();
+    assert_eq!(older.last().unwrap()["cut"], true);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
