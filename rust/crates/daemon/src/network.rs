@@ -75,6 +75,9 @@ const RTA_DST: u16 = 1;
 const RTA_OIF: u16 = 4;
 const RTA_GATEWAY: u16 = 5;
 const RTA_PRIORITY: u16 = 6;
+const RTA_TABLE: u16 = 15;
+const ENETUNREACH: i32 = 101;
+const EHOSTUNREACH: i32 = 113;
 const AF_INET: u8 = 2;
 const AF_INET6: u8 = 10;
 const IFF_UP: u32 = 0x1;
@@ -110,6 +113,8 @@ pub trait NetworkHostSource: Send + Sync {
     fn link_dump(&self) -> Result<SourceDump, DomainError>;
     fn address_dump(&self) -> Result<SourceDump, DomainError>;
     fn route_dump(&self) -> Result<SourceDump, DomainError>;
+    /// The kernel's own `RTM_GETROUTE` lookup reply for one destination.
+    fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, DomainError>;
     /// `/proc/net/<table>` text, or `None` when this host cannot see that table at all.
     fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError>;
     /// The companion's `LinkProperties` DNS servers, or `None` while no companion answers.
@@ -415,11 +420,14 @@ pub fn route_entries(
         let mut gateway = None;
         let mut output_index = None;
         let mut metric = None;
+        // Tables above 255 are named only by the attribute; the header byte holds the rest.
+        let mut table = u32::from(body[4]);
         for_each_attribute(&body[RTMSG_BYTES..], |kind, value| match kind {
             RTA_DST => destination = Some(value),
             RTA_GATEWAY => gateway = Some(value),
             RTA_OIF => output_index = native_u32(value).or(output_index),
             RTA_PRIORITY => metric = native_u32(value).or(metric),
+            RTA_TABLE => table = native_u32(value).unwrap_or(table),
             _ => {}
         })?;
         let Some(destination) = route_destination(family, prefix_length, destination) else {
@@ -436,6 +444,7 @@ pub fn route_entries(
             gateway: address_text(family, gateway),
             interface,
             metric: metric.map(u64::from),
+            table: Some(table),
         });
         Ok(())
     })?;
@@ -447,32 +456,61 @@ pub fn route_prefix(destination: &str) -> Option<u8> {
     destination.split_once('/')?.1.parse::<u8>().ok()
 }
 
-fn route_contains(destination: &str, target: IpAddr) -> bool {
-    let Some((address, prefix)) = destination.split_once('/') else {
-        return false;
-    };
-    let (Ok(network), Ok(prefix)) = (address.parse::<IpAddr>(), prefix.parse::<u8>()) else {
-        return false;
-    };
-    match (network, target) {
-        (IpAddr::V4(network), IpAddr::V4(target)) if prefix <= 32 => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - u32::from(prefix))
-            };
-            u32::from(network) & mask == u32::from(target) & mask
+/// Where the kernel sends traffic for one destination.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteChoice {
+    pub interface: Option<String>,
+    pub gateway: Option<String>,
+}
+
+/// The output interface and gateway the kernel picks for one destination, from its
+/// `RTM_GETROUTE` lookup reply. The kernel runs the policy rules first, so Android's
+/// per-network tables resolve as this daemon's own traffic would; matching the dumped tables
+/// by prefix cannot, since every network's table has its own default route. `None` is the
+/// kernel's own "no route" answer.
+pub fn looked_up_route(
+    reply: &[u8],
+    links: &[LinkFacts],
+) -> Result<Option<RouteChoice>, DomainError> {
+    if reply.len() >= NLMSG_HEADER_BYTES + 4
+        && u16::from_ne_bytes([reply[4], reply[5]]) == NLMSG_ERROR
+    {
+        let errno = i32::from_ne_bytes([reply[16], reply[17], reply[18], reply[19]]);
+        if errno == -ENETUNREACH || errno == -EHOSTUNREACH {
+            return Ok(None);
         }
-        (IpAddr::V6(network), IpAddr::V6(target)) if prefix <= 128 => {
-            let mask = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - u32::from(prefix))
-            };
-            u128::from(network) & mask == u128::from(target) & mask
-        }
-        _ => false,
     }
+    let mut found = None;
+    walk_netlink(reply, |kind, body| {
+        if kind != RTM_NEWROUTE || found.is_some() {
+            return Ok(());
+        }
+        if body.len() < RTMSG_BYTES {
+            return Err(malformed("netlink route reply is truncated"));
+        }
+        let family = body[0];
+        let mut gateway = None;
+        let mut output_index = None;
+        for_each_attribute(&body[RTMSG_BYTES..], |kind, value| match kind {
+            RTA_GATEWAY => gateway = Some(value),
+            RTA_OIF => output_index = native_u32(value).or(output_index),
+            _ => {}
+        })?;
+        let interface = output_index.and_then(|index| {
+            links
+                .iter()
+                .find(|link| link.index == index)
+                .map(|link| link.name.clone())
+        });
+        found = Some(RouteChoice {
+            interface,
+            gateway: address_text(family, gateway),
+        });
+        Ok(())
+    })?;
+    found
+        .map(Some)
+        .ok_or_else(|| malformed("netlink route lookup was not answered"))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1182,10 +1220,15 @@ impl MagiskNetworkSource {
         Self { helper }
     }
 
-    /// One `RTM_GETLINK`/`RTM_GETADDR`/`RTM_GETROUTE` dump. Every raw syscall pointer stays
-    /// inside this function; its result is bounded Rust-owned bytes plus the completeness fact
-    /// the caller reports.
+    /// One `RTM_GETLINK`/`RTM_GETADDR`/`RTM_GETROUTE` dump.
     fn dump(kind: u16) -> Result<SourceDump, DomainError> {
+        Self::exchange(&netlink_dump_request(kind), false)
+    }
+
+    /// One netlink request and its reply: a dump ends with its end-of-dump message, a [single]
+    /// request with its one answer. Every raw syscall pointer stays inside this function; its
+    /// result is bounded Rust-owned bytes plus the completeness fact the caller reports.
+    fn exchange(request: &[u8], single: bool) -> Result<SourceDump, DomainError> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
         let descriptor = unsafe {
@@ -1230,7 +1273,6 @@ impl MagiskNetworkSource {
         {
             return Err(io_error("daemon netlink socket cannot be bound"));
         }
-        let request = netlink_dump_request(kind);
         if unsafe { libc::send(raw, request.as_ptr().cast(), request.len(), 0) } < 0 {
             return Err(io_error("daemon netlink request cannot be sent"));
         }
@@ -1263,7 +1305,11 @@ impl MagiskNetworkSource {
                 break;
             }
             filled += count as usize;
-            complete = reply_is_complete(&bytes[..filled]);
+            complete = if single {
+                !complete_prefix(&bytes[..filled]).is_empty()
+            } else {
+                reply_is_complete(&bytes[..filled])
+            };
         }
         if filled == 0 {
             // No reply at all establishes nothing, which is not an empty truncated dump.
@@ -1530,6 +1576,11 @@ impl NetworkHostSource for MagiskNetworkSource {
         Self::dump(RTM_GETROUTE)
     }
 
+    fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, DomainError> {
+        let reply = Self::exchange(&netlink_route_lookup_request(target), true)?;
+        Ok(reply.bytes)
+    }
+
     fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError> {
         Self::table(table)
     }
@@ -1578,6 +1629,31 @@ fn netlink_dump_request(kind: u16) -> Vec<u8> {
     request.extend_from_slice(&0_u32.to_ne_bytes());
     request.extend_from_slice(&0_u32.to_ne_bytes());
     request.resize(length, 0);
+    request
+}
+
+/// One route lookup: the netlink header, an `rtmsg` naming the family and a full-length
+/// destination prefix (any table, any type), and the destination itself.
+#[cfg(unix)]
+fn netlink_route_lookup_request(target: IpAddr) -> Vec<u8> {
+    let (family, address) = match target {
+        IpAddr::V4(address) => (AF_INET, address.octets().to_vec()),
+        IpAddr::V6(address) => (AF_INET6, address.octets().to_vec()),
+    };
+    let attribute_length = 4 + address.len();
+    let length = NLMSG_HEADER_BYTES + RTMSG_BYTES + attribute_length;
+    let mut request = Vec::with_capacity(length);
+    request.extend_from_slice(&(length as u32).to_ne_bytes());
+    request.extend_from_slice(&RTM_GETROUTE.to_ne_bytes());
+    request.extend_from_slice(&NLM_F_REQUEST.to_ne_bytes());
+    request.extend_from_slice(&0_u32.to_ne_bytes());
+    request.extend_from_slice(&0_u32.to_ne_bytes());
+    request.push(family);
+    request.push((address.len() * 8) as u8);
+    request.resize(NLMSG_HEADER_BYTES + RTMSG_BYTES, 0);
+    request.extend_from_slice(&(attribute_length as u16).to_ne_bytes());
+    request.extend_from_slice(&RTA_DST.to_ne_bytes());
+    request.extend_from_slice(&address);
     request
 }
 
@@ -1860,9 +1936,8 @@ where
         })
     }
 
-    /// R-NET-009 `route` resolves the destination against this host's own routing table by
-    /// longest-prefix match, which is the match the kernel itself would make. A destination no
-    /// route covers is `no_route` rather than an error.
+    /// R-NET-009 `route` asks the kernel which route it takes to the destination, policy rules
+    /// included. A destination the kernel has no route to is `no_route` rather than an error.
     fn route(&self, destination_ip: &str) -> Result<NetworkDiagnoseResult, ExecutionFailure> {
         let started = Instant::now();
         let target = destination_ip.parse::<IpAddr>().map_err(|_| {
@@ -1871,17 +1946,10 @@ where
             ))
         })?;
         let links = self.observed_links()?;
-        let routes = self.observed_routes(&links)?;
-        let matched = routes
-            .iter()
-            .filter(|route| route_contains(&route.destination, target))
-            .max_by_key(|route| route_prefix(&route.destination));
+        let reply = self.source.route_lookup(target).map_err(pre_start)?;
+        let matched = looked_up_route(complete_prefix(&reply), &links).map_err(pre_start)?;
         let (outcome, interface, gateway) = match matched {
-            Some(route) => (
-                DiagnosticOutcome::Success,
-                route.interface.clone(),
-                route.gateway.clone(),
-            ),
+            Some(route) => (DiagnosticOutcome::Success, route.interface, route.gateway),
             None => (DiagnosticOutcome::NoRoute, None, None),
         };
         Ok(NetworkDiagnoseResult::Route {

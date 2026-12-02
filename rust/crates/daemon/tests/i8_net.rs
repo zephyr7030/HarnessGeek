@@ -13,10 +13,10 @@ use contract::{
 };
 use daemon::network::{
     CaptureActivation, CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress,
-    CaptureRegistry, CaptureStep, LinkFacts, NativeNetworkPort, NetworkHostSource, SOCKET_TABLES,
-    SourceDump, complete_prefix, dns_servers_from_snapshot, interface_entries, link_facts,
-    native_default_event_from_routes, parse_sockets, reply_is_complete, route_entries,
-    route_prefix, socket_protocol_for_table,
+    CaptureRegistry, CaptureStep, LinkFacts, NativeNetworkPort, NetworkHostSource, RouteChoice,
+    SOCKET_TABLES, SourceDump, complete_prefix, dns_servers_from_snapshot, interface_entries,
+    link_facts, looked_up_route, native_default_event_from_routes, parse_sockets,
+    reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -27,6 +27,7 @@ use runtime::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
+    net::IpAddr,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -176,6 +177,25 @@ fn route_dump() -> Vec<u8> {
     dump
 }
 
+/// The kernel's answer to one route lookup: the route it takes, as `ip route get` prints it.
+fn route_lookup_reply(destination: [u8; 4], interface: u32, gateway: Option<[u8; 4]>) -> Vec<u8> {
+    let mut attributes = vec![
+        attribute(1, &destination),
+        attribute(4, &interface.to_ne_bytes()),
+    ];
+    if let Some(gateway) = gateway {
+        attributes.push(attribute(5, &gateway));
+    }
+    route_message(AF_INET, 32, 0x200, &attributes)
+}
+
+/// The kernel's refusal of one route lookup, carrying the negative errno.
+fn route_lookup_error(errno: i32) -> Vec<u8> {
+    let mut body = (-errno).to_ne_bytes().to_vec();
+    body.extend_from_slice(&[0; 16]);
+    netlink_message(2, &body)
+}
+
 /// The row shapes `/proc/net/tcp` and its siblings report, in the kernel's own field order.
 fn socket_table(rows: &[&str]) -> String {
     let mut text = String::from(
@@ -208,6 +228,8 @@ struct Facts {
     link: Option<SourceDump>,
     address: Option<SourceDump>,
     route: Option<SourceDump>,
+    /// The kernel's lookup answers by destination; any other destination has no route.
+    lookups: BTreeMap<IpAddr, Vec<u8>>,
     tables: BTreeMap<String, Option<String>>,
     dns: Option<Vec<String>>,
     /// The execution id the DNS query was asked under, so a test can prove this host asks the
@@ -251,6 +273,14 @@ impl ScriptedSource {
                 bytes: route_dump(),
                 truncated: false,
             });
+            facts.lookups.insert(
+                "198.51.100.7".parse().unwrap(),
+                route_lookup_reply([198, 51, 100, 7], 2, Some([192, 0, 2, 1])),
+            );
+            facts.lookups.insert(
+                "192.0.2.55".parse().unwrap(),
+                route_lookup_reply([192, 0, 2, 55], 2, None),
+            );
         })
     }
 }
@@ -281,6 +311,21 @@ impl NetworkHostSource for ScriptedSource {
             .route
             .clone()
             .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "no route dump"))
+    }
+
+    fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, DomainError> {
+        let facts = self.facts.lock().expect("facts lock");
+        if facts.route.is_none() {
+            return Err(DomainError::new(
+                ErrorCode::InternalError,
+                "no route lookup",
+            ));
+        }
+        Ok(facts
+            .lookups
+            .get(&target)
+            .cloned()
+            .unwrap_or_else(|| route_lookup_error(101)))
     }
 
     fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError> {
@@ -954,6 +999,7 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
     assert_eq!(routes[0].gateway.as_deref(), Some("192.0.2.1"));
     assert_eq!(routes[0].interface.as_deref(), Some("wlan0"));
     assert_eq!(routes[0].metric, Some(100));
+    assert_eq!(routes[0].table, Some(254));
     assert_eq!(route_prefix(&routes[0].destination), Some(0));
     assert_eq!(routes[1].destination, "192.0.2.0/24");
     assert_eq!(routes[1].gateway, None);
@@ -961,6 +1007,43 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
     assert_eq!(routes[2].destination, "::/0");
     assert_eq!(routes[2].gateway.as_deref(), Some("fe80::1"));
     assert_eq!(route_prefix(&routes[2].destination), Some(0));
+
+    // A table above 255 is named by its attribute, as Android names each network's table.
+    let mut per_network = route_message(
+        AF_INET,
+        0,
+        0,
+        &[
+            attribute(4, &2u32.to_ne_bytes()),
+            attribute(15, &1_012u32.to_ne_bytes()),
+        ],
+    );
+    per_network.extend_from_slice(&netlink_done());
+    let entries = route_entries(&per_network, &links).expect("routes");
+    assert_eq!(entries[0].table, Some(1_012));
+
+    // A lookup reply is the route the kernel takes, after its policy rules; its "no route"
+    // answer is no route rather than a failure, and any other refusal is a failure.
+    assert_eq!(
+        looked_up_route(
+            &route_lookup_reply([198, 51, 100, 7], 2, Some([192, 0, 2, 1])),
+            &links
+        )
+        .expect("lookup"),
+        Some(RouteChoice {
+            interface: Some("wlan0".to_owned()),
+            gateway: Some("192.0.2.1".to_owned()),
+        }),
+    );
+    assert_eq!(
+        looked_up_route(&route_lookup_error(101), &links).expect("lookup"),
+        None
+    );
+    assert_eq!(
+        looked_up_route(&route_lookup_error(113), &links).expect("lookup"),
+        None
+    );
+    assert!(looked_up_route(&route_lookup_error(1), &links).is_err());
 
     // A routing-cache entry is not a routing-table entry.
     let mut cloned = route_message(AF_INET, 24, 0x200, &[attribute(4, &2u32.to_ne_bytes())]);
@@ -1883,8 +1966,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
     assert_eq!(active_network_present, Some(false));
     assert_eq!(default_route_present, Some(false));
 
-    // A route test resolves against this host's own routing table by longest prefix, so a
-    // destination the default route covers reports the default route and its gateway.
+    // A route test reports the route the kernel itself takes to the destination.
     let outcome = run(
         &observed,
         NetworkPrimitiveRequest::Diagnose(
@@ -1911,8 +1993,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
     assert_eq!(interface.as_deref(), Some("wlan0"));
     assert_eq!(gateway.as_deref(), Some("192.0.2.1"));
 
-    // A destination the more specific route covers takes that route instead, and a route
-    // without a gateway reports none rather than the default route's.
+    // A route without a gateway reports none.
     let outcome = run(
         &observed,
         NetworkPrimitiveRequest::Diagnose(
@@ -1939,7 +2020,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
     assert_eq!(interface.as_deref(), Some("wlan0"));
     assert_eq!(gateway, None);
 
-    // A destination no route in the table covers is `no_route`, which is an outcome rather
+    // A destination the kernel has no route to is `no_route`, which is an outcome rather
     // than an error.
     let outcome = run(
         &no_route,
@@ -2121,18 +2202,21 @@ fn i8_net_g16_native_default_source_uses_only_direct_route_identity_facts() {
             gateway: None,
             interface: Some("rmnet0".to_owned()),
             metric: Some(1),
+            table: None,
         },
         RouteEntry {
             destination: "0.0.0.0/0".to_owned(),
             gateway: Some("192.0.2.1".to_owned()),
             interface: Some("wlan0".to_owned()),
             metric: Some(20),
+            table: None,
         },
         RouteEntry {
             destination: "::/0".to_owned(),
             gateway: None,
             interface: Some("wlan0".to_owned()),
             metric: Some(30),
+            table: None,
         },
     ];
     let observed = native_default_event_from_routes(&routes).expect("default route");
@@ -2150,6 +2234,7 @@ fn i8_net_g16_native_default_source_uses_only_direct_route_identity_facts() {
         gateway: None,
         interface: None,
         metric: None,
+        table: None,
     }];
     assert_eq!(
         native_default_event_from_routes(&unresolved)

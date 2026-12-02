@@ -719,6 +719,7 @@ fn route(destination: &str) -> RouteEntry {
         gateway: Some("192.168.1.1".to_owned()),
         interface: Some("wlan0".to_owned()),
         metric: Some(600),
+        table: None,
     }
 }
 
