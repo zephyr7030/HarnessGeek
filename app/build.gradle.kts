@@ -1,3 +1,14 @@
+import org.gradle.work.DisableCachingByDefault
+import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.Input
+import org.gradle.api.provider.Property
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.DefaultTask
+import java.net.URI
+import java.net.HttpURLConnection
+import groovy.json.JsonSlurper
+import groovy.json.JsonOutput
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.gradle.api.tasks.Copy
@@ -163,6 +174,61 @@ val helperJars = (33..37).associateWith { api ->
 }
 
 /**
+ * The model catalog the agent fills a provider's model list from (architecture.md §4.1):
+ * models.dev's provider-neutral model facts (MIT, github.com/anomalyco/models.dev), reduced to
+ * the fields HarnessGeek reads. A refreshing task fetches on every run, so a stable module always
+ * carries the newest catalog and fails to build without one; otherwise the last fetch is reused.
+ */
+@DisableCachingByDefault(because = "the catalog is fetched from the network")
+abstract class FetchModelCatalog : DefaultTask() {
+    @get:Input
+    abstract val source: Property<String>
+
+    @get:Input
+    abstract val refresh: Property<Boolean>
+
+    @get:OutputFile
+    abstract val output: RegularFileProperty
+
+    init {
+        outputs.upToDateWhen { !refresh.get() }
+    }
+
+    @TaskAction
+    fun fetch() {
+        val connection = URI(source.get()).toURL().openConnection() as HttpURLConnection
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 60_000
+        connection.setRequestProperty("User-Agent", "HarnessGeek-build")
+        check(connection.responseCode == 200) { "model catalog: ${source.get()} answered ${connection.responseCode}" }
+        val text = connection.inputStream.use { it.readBytes().decodeToString() }
+        @Suppress("UNCHECKED_CAST")
+        val models = JsonSlurper().parseText(text) as Map<String, Map<String, Any?>>
+        val reduced = models.values.mapNotNull { model ->
+            val id = model["id"] as? String ?: return@mapNotNull null
+            val limit = model["limit"] as? Map<*, *>
+            val inputs = (model["modalities"] as? Map<*, *>)?.get("input") as? List<*>
+            linkedMapOf(
+                "id" to id,
+                "context" to (limit?.get("context") as? Number)?.toLong(),
+                "output" to (limit?.get("output") as? Number)?.toLong(),
+                "vision" to inputs?.any { it.toString().startsWith("image") },
+                "reasoning" to model["reasoning"] as? Boolean,
+            ).filterValues { it != null }
+        }.sortedBy { it["id"] as String }
+        check(reduced.size >= MIN_CATALOG_MODELS) { "model catalog: only ${reduced.size} models, refusing it" }
+        val file = output.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(JsonOutput.toJson(mapOf("source" to source.get(), "models" to reduced)) + "\n")
+    }
+
+    private companion object {
+        /** Fewer models than this means the source changed shape, not that models vanished. */
+        const val MIN_CATALOG_MODELS = 100
+    }
+}
+
+/**
  * The module of one build identity. The debug module carries this build's debug frontend; the
  * stable module is staged without it, because the release tooling adds the frontend only once
  * it is signed.
@@ -191,8 +257,16 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
     val stampedVersionName = productVersionName
     val stampedVersionCode = productVersionCode
     val frontendPackage = if (debugModule) "com.harnessgeek.debug" else "com.harnessgeek"
+    val catalog = tasks.register<FetchModelCatalog>("fetch${capitalized}ModelCatalog") {
+        source.set("https://models.dev/models.json")
+        refresh.set(!debugModule)
+        output.set(layout.buildDirectory.file("generated/modelCatalog/$variant/models.json"))
+    }
     val stageModule = tasks.register<Sync>("stage${capitalized}MagiskModule") {
         dependsOn(buildRust)
+        from(catalog.flatMap { it.output }) {
+            into("catalog")
+        }
         dependsOn(helperJars.values)
         from(rootProject.file("magisk")) {
             exclude("framework-src/**")

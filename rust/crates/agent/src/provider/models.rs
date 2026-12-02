@@ -7,6 +7,7 @@ use super::{ProviderError, anthropic, error, join_url};
 use crate::settings::{Protocol, ThinkingStyle};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 
 /// Pages read at most, so a provider that keeps paging cannot hold the request.
 const PAGE_LIMIT: usize = 20;
@@ -124,6 +125,58 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
+/// Fills what a provider's own list left out from the model catalog the module ships
+/// (`catalog/models.json`, made from models.dev at build time). A model matches a catalog entry
+/// by its full id, or by the name after the author when only one entry has that name. The
+/// provider's own answer always wins.
+pub fn fill_from_catalog(models: &mut [ListedModel], protocol: Protocol, catalog: &Value) {
+    let entries = catalog["models"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut by_id = HashMap::new();
+    let mut by_name: HashMap<&str, Option<&Value>> = HashMap::new();
+    for entry in entries {
+        let Some(id) = entry["id"].as_str() else {
+            continue;
+        };
+        by_id.insert(id, entry);
+        let name = id.rsplit('/').next().unwrap_or(id);
+        by_name
+            .entry(name)
+            .and_modify(|found| *found = None)
+            .or_insert(Some(entry));
+    }
+    for model in models {
+        let Some(entry) = by_id
+            .get(model.name.as_str())
+            .copied()
+            .or_else(|| by_name.get(model.name.as_str()).copied().flatten())
+        else {
+            continue;
+        };
+        model.context_window = model.context_window.or(entry["context"].as_u64());
+        model.max_output = model.max_output.or(entry["output"].as_u64());
+        model.vision = model.vision.or(entry["vision"].as_bool());
+        // Anthropic and Gemini lists name their own thinking; only OpenAI-style ones lack it.
+        if model.thinking.is_none() && protocol == Protocol::Openai {
+            model.thinking = entry["reasoning"]
+                .as_bool()
+                .map(|reasons| reasoning_style(reasons, &model.name));
+        }
+    }
+}
+
+/// The thinking style of an OpenAI-protocol model: DeepSeek takes `thinking: {type}`, other
+/// reasoning models `reasoning_effort`.
+fn reasoning_style(reasons: bool, name: &str) -> ThinkingStyle {
+    match reasons {
+        false => ThinkingStyle::None,
+        true if name.contains("deepseek") => ThinkingStyle::ThinkingType,
+        true => ThinkingStyle::ReasoningEffort,
+    }
+}
+
 /// An OpenAI list entry. Plain OpenAI gives only the id; gateways such as OpenCode Go add a
 /// `type`, `limit`, `modalities` and `capabilities`, which are used when present.
 fn openai(model: &Value) -> Option<ListedModel> {
@@ -137,12 +190,8 @@ fn openai(model: &Value) -> Option<ListedModel> {
             .filter_map(Value::as_str)
             .any(|input| input.starts_with("image"))
     });
-    // DeepSeek takes `thinking: {type}`; other reasoning models `reasoning_effort`.
-    let thinking = supported(&model["capabilities"]["reasoning"]).map(|reasons| match reasons {
-        false => ThinkingStyle::None,
-        true if name.contains("deepseek") => ThinkingStyle::ThinkingType,
-        true => ThinkingStyle::ReasoningEffort,
-    });
+    let thinking = supported(&model["capabilities"]["reasoning"])
+        .map(|reasons| reasoning_style(reasons, &name));
     Some(ListedModel {
         vision,
         thinking,
@@ -212,6 +261,49 @@ fn gemini(model: &Value) -> Option<ListedModel> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_catalog_fills_only_what_the_provider_left_out() {
+        let catalog = json!({"models": [
+            {"id": "openai/gpt-x", "context": 400_000, "output": 128_000, "vision": true, "reasoning": true},
+            {"id": "deepseek/deepseek-v9", "context": 1_000_000, "output": 64_000, "vision": false, "reasoning": true},
+            {"id": "a/twin", "context": 1}, {"id": "b/twin", "context": 2},
+        ]});
+        let mut models = vec![
+            ListedModel {
+                name: "gpt-x".into(),
+                ..ListedModel::default()
+            },
+            ListedModel {
+                name: "deepseek/deepseek-v9".into(),
+                max_output: Some(8_000),
+                ..ListedModel::default()
+            },
+            ListedModel {
+                name: "twin".into(),
+                ..ListedModel::default()
+            },
+        ];
+        fill_from_catalog(&mut models, Protocol::Openai, &catalog);
+        assert_eq!(
+            (
+                models[0].context_window,
+                models[0].max_output,
+                models[0].vision,
+                models[0].thinking
+            ),
+            (
+                Some(400_000),
+                Some(128_000),
+                Some(true),
+                Some(ThinkingStyle::ReasoningEffort)
+            )
+        );
+        assert_eq!(models[1].max_output, Some(8_000));
+        assert_eq!(models[1].thinking, Some(ThinkingStyle::ThinkingType));
+        // Two authors share the name: no guess.
+        assert_eq!(models[2].context_window, None);
+    }
 
     #[test]
     fn each_service_fills_what_it_tells() {

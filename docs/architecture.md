@@ -117,6 +117,10 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   | `thinking_level`（Gemini 3 及以后） | `thinkingConfig: {thinkingLevel: HIGH, includeThoughts: true}` | `thinkingLevel: LOW`（Gemini 3 不能关闭思考） |
   | `thinking_budget`（Gemini 2.5） | `thinkingConfig: {thinkingBudget: -1, includeThoughts: true}` | `thinkingBudget: 0` |
 - 每个模型的上下文窗口和最大输出由用户在服务商设置里填写；缺少任一项的模型不能用于对话。
+- 「从服务商获取」读服务商自己的模型列表；列表没给的上限、看图和思考方式，用模块自带的 `catalog/models.json` 补上
+  （按完整 id 匹配，或作者之后的名字只有一条时匹配；服务商自己给的值优先）。这份资料由构建任务
+  `fetch<Variant>ModelCatalog` 从 models.dev 的 `models.json`（与服务商无关的模型资料，MIT）精简生成：正式版每次构建
+  都重新拉取，拉不到就构建失败；调试版沿用上次拉到的。手机上不下载资料库，也不需要手工维护映射。
 - token 用量取上一次响应返回的 usage，加上新增内容的估算。
 - 模型、智能体、思考开关的切换都在下一轮开始时生效。
 - 切换到另一个服务商时，先对会话做一次全量摘要再继续，避免把一家的思考内容交给另一家
@@ -238,6 +242,7 @@ tools/bin/    busybox 7zz rg jq curl sqlite3 aapt2 zipalign apk-keygen
               apktool smali baksmali apksigner      ← 包装脚本，经 app_process 运行
 tools/java/   apktool-art.jar（不含内置框架资源） apksigner.dex
 skills/       内置 skill（清单见 agent.md §3.4）
+catalog/      models.json：构建模块时从 models.dev 生成的模型资料（id、上下文、输出上限、看图、思考）
 agents/       内置智能体 geek.md
 framework/    harnessgeek-framework-api33…37.jar
 run/          运行时创建：framework 辅助进程的 socket（沿用）

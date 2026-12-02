@@ -32,6 +32,8 @@ pub const MAX_RUNNING: usize = 4;
 const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
 /// Uploaded attachments are named apart from the screenshots in the same folder.
 const UPLOAD_PREFIX: &str = "att-";
+/// The model facts the module ships, generated from models.dev when the module is built.
+const MODEL_CATALOG: &str = "catalog/models.json";
 /// How long the App waits for a provider's model list.
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DEFAULT_AGENT: &str = "geek";
@@ -1223,7 +1225,15 @@ impl AgentHost {
             .await
         });
         Ok(match listed {
-            Ok(Ok(models)) => json!({"models": models}),
+            Ok(Ok(mut models)) => {
+                let catalog = std::fs::read(self.module_root.join(MODEL_CATALOG))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if let Some(catalog) = catalog {
+                    crate::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
+                }
+                json!({"models": models})
+            }
             Ok(Err(error)) => json!({"models": [], "failure": {
                 "cause": error.failure.code(), "message": error.message,
             }}),
