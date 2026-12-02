@@ -198,11 +198,20 @@ where
         Ok(())
     }
 
-    /// Publishes `runtime.ready:{host,host_generation}` once for this ready Runtime instance.
+    /// Publishes `runtime.ready:{host,host_generation}` once for this ready Runtime instance. A
+    /// publication that failed is not spent: a later call publishes it.
     pub async fn publish_runtime_ready(&self) -> Result<usize, DomainError> {
         if self.runtime_ready_published.swap(true, Ordering::AcqRel) {
             return Ok(0);
         }
+        let published = self.admit_runtime_ready().await;
+        if published.is_err() {
+            self.runtime_ready_published.store(false, Ordering::Release);
+        }
+        published
+    }
+
+    async fn admit_runtime_ready(&self) -> Result<usize, DomainError> {
         let capability = self.core.capability_snapshot()?;
         let host = match serde_json::to_value(capability.context.host) {
             Ok(serde_json::Value::String(host)) => host,

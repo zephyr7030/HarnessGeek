@@ -143,12 +143,15 @@ fn at_minutes(minutes: i64) -> String {
 /// A wall clock the test moves explicitly; boot time follows it and sleeps complete at once.
 struct ManualClock {
     wall_ms: AtomicU64,
+    /// How many of the next wall readings fail.
+    failing_walls: AtomicU64,
 }
 
 impl ManualClock {
     fn at(timestamp: &str) -> Arc<Self> {
         Arc::new(Self {
             wall_ms: AtomicU64::new(millis(timestamp)),
+            failing_walls: AtomicU64::new(0),
         })
     }
 
@@ -171,6 +174,18 @@ impl AutomationClock for ManualClock {
     }
 
     fn wall(&self) -> Result<(String, u64), DomainError> {
+        if self
+            .failing_walls
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "the wall clock failed",
+            ));
+        }
         let millis = self.wall_ms.load(Ordering::SeqCst);
         let instant = Utc
             .timestamp_millis_opt(i64::try_from(millis).unwrap())
@@ -410,6 +425,9 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
 
     let clock = ManualClock::at(&at_minutes(1));
     let scheduler = AutomationScheduler::new(core.clone(), Arc::clone(&clock));
+    // A publication that failed is not spent; once published, it is never published again.
+    clock.failing_walls.store(1, Ordering::SeqCst);
+    assert!(scheduler.publish_runtime_ready().await.is_err());
     // Integer generation 3 never matches the string "3".
     assert_eq!(scheduler.publish_runtime_ready().await.unwrap(), 1);
     assert_eq!(scheduler.publish_runtime_ready().await.unwrap(), 0);

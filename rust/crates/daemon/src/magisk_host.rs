@@ -31,7 +31,7 @@ use persistence::{
 };
 use runtime::{
     ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
-    CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
+    CompositeExecutionSurface, FaultReport, HostControlPort, NativeAndroidExecutionSurface,
     NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
     NativeVisualExecutionSurface, ProviderToken, RecoveryProof, RuntimeCore, VerticalEnvironment,
 };
@@ -801,18 +801,20 @@ fn spawn_automation_scheduler(
     fault: Arc<StdMutex<Option<DomainError>>>,
 ) {
     // A failed pass is retried by the loop itself; the supervisor keeps this stderr line.
-    let scheduler = AutomationScheduler::new(core, Arc::new(BoottimeClock)).reporting_faults(
-        Arc::new(|error: &DomainError| {
-            eprintln!(
-                "harnessgeekd: automation scheduler pass failed: {:?} {} errno={:?}",
-                error.code, error.reason, error.os_error
-            );
-        }),
-    );
+    let report: FaultReport = Arc::new(|error: &DomainError| {
+        eprintln!(
+            "harnessgeekd: automation scheduler pass failed: {:?} {} errno={:?}",
+            error.code, error.reason, error.os_error
+        );
+    });
+    let scheduler = AutomationScheduler::new(core, Arc::new(BoottimeClock))
+        .reporting_faults(Arc::clone(&report));
     async_runtime.spawn(async move {
         let ended = async {
-            if boot_start {
-                scheduler.publish_runtime_ready().await?;
+            // A failed publication is reported, and the scheduler still serves every due and
+            // every other event.
+            if boot_start && let Err(error) = scheduler.publish_runtime_ready().await {
+                report(&error);
             }
             if wake_alarm_ready {
                 let wake = RealtimeAlarmWake::new()?;
