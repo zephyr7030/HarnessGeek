@@ -612,3 +612,102 @@ fn manual_compaction_and_a_provider_switch_summarize_the_history() {
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn regenerate_and_edit_void_the_old_turn_and_run_again() {
+    let reply = |text: &'static str| {
+        vec![
+            Box::leak(
+                format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"{text}"}},"finish_reason":"stop"}}]}}"#)
+                    .into_boxed_str(),
+            ) as &'static str,
+            "[DONE]",
+        ]
+    };
+    let (base_url, bodies) = serve(vec![reply("one"), reply("two"), reply("three")]);
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [
+                {"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000},
+                {"name": "pro", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000},
+            ],
+        }]}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "a"})).unwrap();
+    wait_idle(&host);
+    let effective = |host: &Arc<AgentHost>| {
+        let snapshot = host
+            .handle("session.snapshot", &json!({"id": id}))
+            .unwrap()
+            .unwrap();
+        let mut kept: Vec<Value> = Vec::new();
+        for record in snapshot["records"].as_array().unwrap() {
+            if record["body"]["kind"] == "rewind" {
+                let to = record["body"]["to_seq"].as_u64().unwrap();
+                kept.retain(|earlier| earlier["seq"].as_u64().unwrap() <= to);
+            } else {
+                kept.push(record.clone());
+            }
+        }
+        kept
+    };
+    let first = effective(&host);
+    assert_eq!(first[1]["body"]["text"], "one");
+
+    // A user message is not a reply, and a reply is not a user message.
+    assert!(call("chat.regenerate", json!({"id": id, "seq": 1})).is_err());
+    assert!(call("chat.edit", json!({"id": id, "seq": 2, "text": "x"})).is_err());
+
+    call(
+        "chat.regenerate",
+        json!({"id": id, "seq": 2, "model": "ds/pro"}),
+    )
+    .unwrap();
+    wait_idle(&host);
+    let regenerated = effective(&host);
+    let texts: Vec<&str> = regenerated
+        .iter()
+        .filter_map(|record| record["body"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["a", "two"]);
+    assert_eq!(regenerated[1]["model"], "ds/pro");
+
+    call("chat.edit", json!({"id": id, "seq": 1, "text": "b"})).unwrap();
+    wait_idle(&host);
+    let edited = effective(&host);
+    let texts: Vec<&str> = edited
+        .iter()
+        .filter_map(|record| record["body"]["text"].as_str())
+        .collect();
+    assert_eq!(texts, ["b", "three"]);
+
+    let bodies = bodies.lock().unwrap();
+    let second: Value = serde_json::from_str(&bodies[1]).unwrap();
+    assert_eq!(second["model"], "pro");
+    assert!(!bodies[1].contains("\"one\""));
+    let third: Value = serde_json::from_str(&bodies[2]).unwrap();
+    let sent = third["messages"].to_string();
+    assert!(sent.contains("\"b\"") && !sent.contains("\"two\""), "{sent}");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}

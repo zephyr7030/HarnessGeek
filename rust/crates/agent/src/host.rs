@@ -209,6 +209,21 @@ impl AgentHost {
                 self.answer(&id, message)
             }),
             "chat.retry" => id().and_then(|id| self.resume(&id)),
+            "chat.edit" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .filter(|seq| *seq > 0)
+                    .ok_or_else(|| DomainError::invalid("seq is missing"))?;
+                let message =
+                    text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
+                self.edit(&id, seq, message)
+            }),
+            "chat.regenerate" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| DomainError::invalid("seq is missing"))?;
+                self.regenerate(&id, seq, text("model"))
+            }),
             "sessions.compact" => id().and_then(|id| self.compact(&id)),
             // The defaults come along so the App can show them without defining its own.
             "settings.get" => self
@@ -408,6 +423,100 @@ impl AgentHost {
         id: &UuidV4,
         record: contract::RecordBody,
     ) -> Result<Value, DomainError> {
+        self.begin(id, None, Some(record))
+    }
+
+    /// Runs the session's turn again from its last complete record (the error's "retry").
+    fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
+        self.begin(id, None, None)
+    }
+
+    /// Edit and resend: voids the user message at `seq` and everything after it, then sends
+    /// `text` in its place with the same attachments.
+    fn edit(self: &Arc<Self>, id: &UuidV4, seq: u64, text: String) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        let attachments = {
+            let transcript = lock(&live.transcript);
+            match crate::store::effective(transcript.records())
+                .into_iter()
+                .find(|record| record.seq == seq)
+                .map(|record| &record.body)
+            {
+                Some(contract::RecordBody::User {
+                    attachments,
+                    source: UserSource::User,
+                    ..
+                }) => attachments.clone(),
+                _ => {
+                    return Err(DomainError::new(
+                        ErrorCode::NotFound,
+                        "no message of the user has that seq",
+                    ));
+                }
+            }
+        };
+        let record = contract::RecordBody::User {
+            text,
+            attachments,
+            source: UserSource::User,
+            answers_call: None,
+        };
+        self.begin(id, Some(seq - 1), Some(record))
+    }
+
+    /// Regenerate: voids the turn that produced the reply at `seq` back to the message that
+    /// opened it and runs that turn again, with `model` when one is given.
+    fn regenerate(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        seq: u64,
+        model: Option<String>,
+    ) -> Result<Value, DomainError> {
+        let live = self.open(id)?;
+        let opening = {
+            let transcript = lock(&live.transcript);
+            let records = crate::store::effective(transcript.records());
+            if !records.iter().any(|record| {
+                record.seq == seq && matches!(record.body, contract::RecordBody::Assistant { .. })
+            }) {
+                return Err(DomainError::new(
+                    ErrorCode::NotFound,
+                    "no reply has that seq",
+                ));
+            }
+            records
+                .iter()
+                .rev()
+                .filter(|record| record.seq < seq)
+                .find(|record| {
+                    matches!(
+                        record.body,
+                        contract::RecordBody::User {
+                            source: UserSource::User | UserSource::Automation | UserSource::Session,
+                            ..
+                        }
+                    )
+                })
+                .map(|record| record.seq)
+                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the reply opens no turn"))?
+        };
+        if model.is_some() {
+            let mut meta = self.sessions.meta(id)?;
+            meta.model = model;
+            self.sessions.save_meta(id, &meta)?;
+        }
+        self.begin(id, Some(opening), None)
+    }
+
+    /// The one way a run starts: under the run lock, voids the records after `rewind_to`,
+    /// appends `record`, and runs the turn. A new message needs a session that, once the rewind
+    /// applies, is not waiting for an answer.
+    fn begin(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        rewind_to: Option<u64>,
+        record: Option<contract::RecordBody>,
+    ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
         let control = {
             let mut run = lock(&live.run);
@@ -418,51 +527,48 @@ impl AgentHost {
                 ));
             }
             let mut transcript = lock(&live.transcript);
-            if let contract::RecordBody::User { source, .. } = &record
+            if let Some(contract::RecordBody::User { source, .. }) = &record
                 && *source != UserSource::Answer
-                && runner::session_state(transcript.records()) != SessionState::Idle
             {
-                return Err(DomainError::new(
-                    ErrorCode::RevisionConflict,
-                    "the session is waiting for an answer",
-                ));
-            }
-            let title = match &record {
-                contract::RecordBody::User { text, source, .. }
-                    if *source != UserSource::Answer =>
-                {
-                    Some(default_title(text))
-                }
-                _ => None,
-            };
-            let appended = transcript.append(runner::now_ms(), None, record)?;
-            self.emit_record(id, appended);
-            // An untitled conversation is named after its first message; the user can rename it.
-            if let Some(title) = title {
-                let mut meta = self.sessions.meta(id)?;
-                if meta.title.is_empty() {
-                    meta.title = title;
-                    self.sessions.save_meta(id, &meta)?;
+                let kept: Vec<TranscriptRecord> = crate::store::effective(transcript.records())
+                    .into_iter()
+                    .filter(|earlier| rewind_to.is_none_or(|to| earlier.seq <= to))
+                    .cloned()
+                    .collect();
+                if runner::session_state(&kept) != SessionState::Idle {
+                    return Err(DomainError::new(
+                        ErrorCode::RevisionConflict,
+                        "the session is waiting for an answer",
+                    ));
                 }
             }
-            let control = Arc::new(Control::default());
-            *run = Some(Arc::clone(&control));
-            control
-        };
-        self.spawn_run(id.clone(), live, control);
-        Ok(json!({"accepted": true}))
-    }
-
-    /// Runs the session's turn again from its last complete record (the error's "retry").
-    fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
-        let live = self.open(id)?;
-        let control = {
-            let mut run = lock(&live.run);
-            if run.is_some() {
-                return Err(DomainError::new(
-                    ErrorCode::RevisionConflict,
-                    "a turn is already running",
-                ));
+            if let Some(to_seq) = rewind_to {
+                let appended = transcript.append(
+                    runner::now_ms(),
+                    None,
+                    contract::RecordBody::Rewind { to_seq },
+                )?;
+                self.emit_record(id, appended);
+            }
+            if let Some(record) = record {
+                let title = match &record {
+                    contract::RecordBody::User { text, source, .. }
+                        if *source != UserSource::Answer =>
+                    {
+                        Some(default_title(text))
+                    }
+                    _ => None,
+                };
+                let appended = transcript.append(runner::now_ms(), None, record)?;
+                self.emit_record(id, appended);
+                // An untitled conversation is named after its first message; the user can rename it.
+                if let Some(title) = title {
+                    let mut meta = self.sessions.meta(id)?;
+                    if meta.title.is_empty() {
+                        meta.title = title;
+                        self.sessions.save_meta(id, &meta)?;
+                    }
+                }
             }
             let control = Arc::new(Control::default());
             *run = Some(Arc::clone(&control));
