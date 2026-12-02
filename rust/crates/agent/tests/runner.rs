@@ -113,7 +113,11 @@ fn reply(text: &str, calls: &[(&str, &str)]) -> Result<Completion, ProviderError
             .map(|(id, name)| ToolCall {
                 id: (*id).into(),
                 name: (*name).into(),
-                arguments: json!({}),
+                arguments: if *name == "ask_user" {
+                    json!({"action": "ask", "input": {"question": "Which?"}})
+                } else {
+                    json!({})
+                },
             })
             .collect(),
         stop: Some(if calls.is_empty() {
@@ -332,6 +336,65 @@ async fn a_question_cut_off_at_the_output_limit_is_not_asked() {
     )));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_question_without_a_question_is_not_asked() {
+    let fixture = Fixture::new("ask me");
+    let empty = Ok(Completion {
+        tool_calls: vec![ToolCall {
+            id: "q1".into(),
+            name: "ask_user".into(),
+            arguments: json!({"action": "ask", "input": {"options": ["Red", "Blue"]}}),
+        }],
+        stop: Some(StopReason::ToolUse),
+        ..Completion::default()
+    });
+    let model = Scripted::new(vec![empty, reply("asked properly next time", &[])]);
+    let tools = tools(Duration::ZERO);
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
+        .await
+        .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    let transcript = fixture.transcript.lock().unwrap();
+    assert!(transcript.records().iter().any(|record| matches!(
+        &record.body,
+        RecordBody::ToolResult { call_id, outcome: ToolOutcome::Error, output, .. }
+            if call_id == "q1" && output.as_str().is_some_and(|text| text.contains("non-empty question"))
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_question_in_a_lenient_shape_is_recorded_in_the_contracts_shape() {
+    let fixture = Fixture::new("ask me");
+    // DeepSeek writes the input at the top level and the options as a string.
+    let lenient = Ok(Completion {
+        tool_calls: vec![ToolCall {
+            id: "q1".into(),
+            name: "ask_user".into(),
+            arguments: json!({"question": "Which?", "options": "[\"Red\", \"Blue\"]"}),
+        }],
+        stop: Some(StopReason::ToolUse),
+        ..Completion::default()
+    });
+    let model = Scripted::new(vec![lenient]);
+    let tools = tools(Duration::ZERO);
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        TurnOutcome::Waiting {
+            call_id: "q1".into()
+        }
+    );
+    let transcript = fixture.transcript.lock().unwrap();
+    assert!(transcript.records().iter().any(|record| matches!(
+        &record.body,
+        RecordBody::ToolCall { call_id, arguments, .. }
+            if call_id == "q1"
+                && *arguments == json!({"action": "ask", "input": {"question": "Which?", "options": ["Red", "Blue"]}})
+    )));
+}
+
 #[test]
 fn a_recorded_question_with_cut_off_arguments_is_recovered_not_awaited() {
     let mut fixture_records = vec![
@@ -357,6 +420,19 @@ fn a_recorded_question_with_cut_off_arguments_is_recovered_not_awaited() {
             },
         },
     ];
+    // A complete question without a question asked nothing either.
+    let mut no_question = fixture_records.clone();
+    no_question[1].body = RecordBody::ToolCall {
+        call_id: "q1".into(),
+        tool: "ask_user".into(),
+        arguments: json!({"action": "ask", "input": {"options": ["Red"]}}),
+    };
+    assert_eq!(
+        session_state(&no_question),
+        SessionState::Interrupted {
+            open_calls: vec!["q1".into()]
+        }
+    );
     assert_eq!(
         session_state(&fixture_records),
         SessionState::Interrupted {
@@ -764,7 +840,7 @@ fn recovery_cancels_open_calls_and_ends_the_turn_interrupted() {
         RecordBody::ToolCall {
             call_id: "q".into(),
             tool: "ask_user".into(),
-            arguments: json!({}),
+            arguments: json!({"action": "ask", "input": {"question": "Which?"}}),
         },
     ] {
         transcript.append(1, None, body).unwrap();

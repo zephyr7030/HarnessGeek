@@ -357,12 +357,19 @@ pub async fn run_turn(
             },
         )?;
         for call in &completion.tool_calls {
+            // A question is kept in the contract's shape, which the App reads it from.
+            let arguments = match asked_question(call) {
+                Some(input) if call.name == ASK_USER => {
+                    json!({"action": "ask", "input": input})
+                }
+                _ => call.arguments.clone(),
+            };
             session.append(
                 model_ref,
                 RecordBody::ToolCall {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
-                    arguments: call.arguments.clone(),
+                    arguments,
                 },
             )?;
         }
@@ -398,9 +405,15 @@ pub async fn run_turn(
             // Arguments that are not a JSON object never run: most often the reply hit the output
             // limit inside the call and its JSON is cut off.
             let malformed = !call.arguments.is_object();
+            let unasked = call.name == ASK_USER && asked_question(call).is_none();
             // One question at a time: an answer names the call it answers, and the App shows
             // one card to answer.
-            if call.name == ASK_USER && setup.can_ask && enabled && !malformed && waiting.is_none()
+            if call.name == ASK_USER
+                && setup.can_ask
+                && enabled
+                && !malformed
+                && !unasked
+                && waiting.is_none()
             {
                 waiting = Some(call.id.clone());
                 continue;
@@ -413,6 +426,10 @@ pub async fn run_turn(
                 } else {
                     "the arguments are not a JSON object; make the call again with valid JSON"
                 })
+            } else if unasked {
+                error_output(
+                    "ask_user needs a non-empty question and at most 6 short options; nothing was asked, make the call again",
+                )
             } else if call.name == ASK_USER && setup.can_ask {
                 error_output(
                     "only one ask_user per reply: this question was not shown; ask it after the user answers the first",
@@ -631,6 +648,15 @@ pub enum SessionState {
     },
 }
 
+/// The question one `ask_user` call asks, read as the contract reads it, the model's lenient
+/// shapes included. A call that names no question asks nothing.
+pub fn asked_question(call: &ToolCall) -> Option<contract::AskUserInput> {
+    match crate::tools::parse_call::<contract::AskUserCall>(call) {
+        Ok(contract::AskUserCall::Ask(input)) if !input.question.trim().is_empty() => Some(input),
+        _ => None,
+    }
+}
+
 pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
     let mut turn_open = false;
     let mut open_calls: Vec<(String, bool)> = Vec::new();
@@ -646,14 +672,21 @@ pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
                 ..
             } => {}
             RecordBody::User { .. } => turn_open = true,
-            // A question whose arguments were cut off was never asked: it is an open call like
-            // any other, which recovery cancels.
+            // A question whose arguments were cut off or ask nothing was never asked: it is an
+            // open call like any other, which recovery cancels.
             RecordBody::ToolCall {
                 call_id,
                 tool,
                 arguments,
             } => {
-                open_calls.push((call_id.clone(), tool == ASK_USER && arguments.is_object()));
+                let asked = tool == ASK_USER
+                    && asked_question(&ToolCall {
+                        id: call_id.clone(),
+                        name: tool.clone(),
+                        arguments: arguments.clone(),
+                    })
+                    .is_some();
+                open_calls.push((call_id.clone(), asked));
             }
             RecordBody::ToolResult { call_id, .. } => open_calls.retain(|(id, _)| id != call_id),
             RecordBody::TurnEnd { .. } => {
