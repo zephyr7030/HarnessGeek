@@ -720,12 +720,12 @@ impl AgentHost {
         id: &UuidV4,
         record: contract::RecordBody,
     ) -> Result<Value, DomainError> {
-        self.begin(id, None, Some(record))
+        self.begin(id, None, Some(record), None)
     }
 
     /// Runs the session's turn again from its last complete record (the error's "retry").
     fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
-        self.begin(id, None, None)
+        self.begin(id, None, None, None)
     }
 
     /// Edit and resend: voids the user message at `seq` and everything after it, then sends
@@ -758,7 +758,7 @@ impl AgentHost {
             source: UserSource::User,
             answers_call: None,
         };
-        self.begin(id, Some(seq - 1), Some(record))
+        self.begin(id, Some(seq - 1), Some(record), None)
     }
 
     /// Regenerate: voids the turn that produced the reply at `seq` back to the message that
@@ -797,22 +797,19 @@ impl AgentHost {
                 .map(|record| record.seq)
                 .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the reply opens no turn"))?
         };
-        if model.is_some() {
-            let mut meta = self.sessions.meta(id)?;
-            meta.model = model;
-            self.sessions.save_meta(id, &meta)?;
-        }
-        self.begin(id, Some(opening), None)
+        self.begin(id, Some(opening), None, model)
     }
 
-    /// The one way a run starts: under the run lock, voids the records after `rewind_to`,
-    /// appends `record`, and runs the turn. A new message needs a session that, once the rewind
-    /// applies, is not waiting for an answer.
+    /// The one way a run starts: under the run lock, switches to `model`, voids the records
+    /// after `rewind_to`, appends `record`, and runs the turn. A new message needs a session
+    /// that, once the rewind applies, is not waiting for an answer. Nothing changes unless the
+    /// run is accepted.
     fn begin(
         self: &Arc<Self>,
         id: &UuidV4,
         rewind_to: Option<u64>,
         record: Option<contract::RecordBody>,
+        model: Option<String>,
     ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
         let control = {
@@ -838,6 +835,11 @@ impl AgentHost {
                         "the session is waiting for an answer",
                     ));
                 }
+            }
+            if model.is_some() {
+                let mut meta = self.sessions.meta(id)?;
+                meta.model = model;
+                self.sessions.save_meta(id, &meta)?;
             }
             if let Some(to_seq) = rewind_to {
                 let appended = transcript.append(

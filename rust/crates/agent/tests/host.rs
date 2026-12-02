@@ -1,6 +1,6 @@
 use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use agent::tools::RuntimePort;
-use contract::UuidV4;
+use contract::{ErrorCode, UuidV4};
 use domain::DomainError;
 use serde_json::{Value, json};
 use std::{
@@ -630,6 +630,63 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"skill") && names.contains(&"session") && names.contains(&"fetch"));
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_refused_regeneration_keeps_the_model() {
+    let dir = scratch();
+    // One reply only: the second turn's request finds no server and keeps retrying.
+    let (base_url, _) = serve(vec![vec![
+        r#"{"choices":[{"index":0,"delta":{"content":"first"},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ]]);
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload).expect("known operation")
+    };
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000},
+                   {"name": "pro", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({"model": "ds/flash"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "one"})).unwrap();
+    wait_idle(&host);
+    let reply = call("session.snapshot", json!({"id": id})).unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["body"]["kind"] == "assistant")
+        .unwrap()["seq"]
+        .clone();
+    call("chat.send", json!({"id": id, "text": "two"})).unwrap();
+    let refused = call(
+        "chat.regenerate",
+        json!({"id": id, "seq": reply, "model": "ds/pro"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RevisionConflict);
+    let sessions = call("sessions.list", json!({})).unwrap()["sessions"].clone();
+    assert_eq!(sessions[0]["model"], "ds/flash");
+    call("chat.stop", json!({"id": id})).unwrap();
+    wait_idle(&host);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }
