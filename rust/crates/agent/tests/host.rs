@@ -820,6 +820,14 @@ fn an_uploaded_attachment_goes_with_the_message() {
     assert_eq!(cleared["removed"], json!({"bytes": 4, "files": 1}));
     assert!(path.exists() && !path.with_file_name("shot.png").exists());
     assert!(call("storage.clear", json!({"kind": "everything"})).is_err());
+    // A provider that cannot be reached answers the model list with its failure class.
+    let listed = call(
+        "providers.models",
+        json!({"protocol": "openai", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}),
+    )
+    .unwrap();
+    assert_eq!(listed["models"], json!([]));
+    assert_eq!(listed["failure"]["cause"], "network");
     call("storage.clear", json!({"kind": "conversations"})).unwrap();
     assert_eq!(
         call("sessions.list", json!({})).unwrap()["sessions"],

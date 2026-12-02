@@ -1214,10 +1214,14 @@ impl AgentHost {
                     .ok_or_else(|| DomainError::invalid("an API key is required"))?
             }
         };
-        let listed = self.reactor.block_on(tokio::time::timeout(
-            MODEL_LIST_TIMEOUT,
-            crate::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
-        ));
+        // The timer is made inside the reactor, which it needs.
+        let listed = self.reactor.block_on(async {
+            tokio::time::timeout(
+                MODEL_LIST_TIMEOUT,
+                crate::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
+            )
+            .await
+        });
         Ok(match listed {
             Ok(Ok(models)) => json!({"models": models}),
             Ok(Err(error)) => json!({"models": [], "failure": {
