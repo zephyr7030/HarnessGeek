@@ -122,7 +122,10 @@ pub struct ToolOutput {
 }
 
 pub trait Tools: Send + Sync {
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput>;
+    /// Runs one call. A stop (`control`) ends it at a point where its effect is known: what
+    /// was already handed to the Runtime finishes and is reported as it happened, a running
+    /// task is cancelled.
+    fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput>;
 }
 
 /// What the App is told while a turn runs.
@@ -206,11 +209,11 @@ impl Control {
         )
     }
 
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
 
-    async fn wait_stop(&self) {
+    pub async fn wait_stop(&self) {
         loop {
             let notified = self.notify.notified();
             if self.stopped() {
@@ -401,10 +404,7 @@ pub async fn run_turn(
             } else if session.control.stopped() {
                 cancelled_output()
             } else {
-                tokio::select! {
-                    output = tools.call(call) => output,
-                    () = session.control.wait_stop() => cancelled_output(),
-                }
+                tools.call(call, session.control).await
             };
             session.append(
                 None,
@@ -714,7 +714,7 @@ fn cancelled_result(call_id: &str) -> RecordBody {
     }
 }
 
-fn cancelled_output() -> ToolOutput {
+pub fn cancelled_output() -> ToolOutput {
     ToolOutput {
         outcome: ToolOutcome::Cancelled,
         output: json!("cancelled before it finished"),

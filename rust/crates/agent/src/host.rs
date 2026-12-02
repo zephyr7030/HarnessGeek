@@ -1335,7 +1335,7 @@ struct TurnTools<'a> {
 }
 
 impl Tools for TurnTools<'_> {
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput> {
+    fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let answer = match call.name.as_str() {
                 "skill" => tools::parse_call::<contract::SkillCall>(call).and_then(|parsed| {
@@ -1343,17 +1343,17 @@ impl Tools for TurnTools<'_> {
                     tools::load_skill(&self.skills, &input.name, input.file.as_deref())
                         .map(Value::from)
                 }),
+                // A read: a stop drops it.
                 "fetch" => match tools::parse_call::<contract::FetchCall>(call) {
-                    Ok(contract::FetchCall::Get(input)) => {
-                        tools::fetch(&self.host.http, &input.url)
-                            .await
-                            .map(Value::from)
-                    }
+                    Ok(contract::FetchCall::Get(input)) => tokio::select! {
+                        fetched = tools::fetch(&self.host.http, &input.url) => fetched.map(Value::from),
+                        () = control.wait_stop() => return runner::cancelled_output(),
+                    },
                     Err(error) => Err(error),
                 },
                 "session" => tools::parse_call::<contract::SessionCall>(call)
                     .and_then(|parsed| self.session(parsed)),
-                _ => return self.runtime.call(call).await,
+                _ => return self.runtime.call(call, control).await,
             };
             let (outcome, output) = match answer {
                 Ok(output) => (contract::ToolOutcome::Ok, output),

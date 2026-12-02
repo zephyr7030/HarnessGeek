@@ -69,10 +69,13 @@ struct FakeTools {
 }
 
 impl Tools for FakeTools {
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput> {
+    fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             self.calls.lock().unwrap().push(call.name.clone());
-            tokio::time::sleep(self.delay).await;
+            tokio::select! {
+                () = tokio::time::sleep(self.delay) => {}
+                () = control.wait_stop() => return agent::runner::cancelled_output(),
+            }
             ToolOutput {
                 outcome: ToolOutcome::Ok,
                 output: json!(format!("{} ran", call.name)),

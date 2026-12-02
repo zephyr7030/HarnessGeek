@@ -6,7 +6,7 @@
 
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
-use crate::runner::{BoxFuture, ToolOutput, Tools};
+use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
 use contract::{ErrorCode, ToolOutcome};
 use domain::DomainError;
 use serde_json::{Map, Value, json};
@@ -273,9 +273,9 @@ pub struct RuntimeTools {
 }
 
 impl Tools for RuntimeTools {
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutput> {
+    fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            match self.dispatch(call).await {
+            match self.dispatch(call, control).await {
                 Ok(output) => output,
                 Err(message) => ToolOutput {
                     outcome: ToolOutcome::Error,
@@ -289,7 +289,7 @@ impl Tools for RuntimeTools {
 }
 
 impl RuntimeTools {
-    async fn dispatch(&self, call: &ToolCall) -> Result<ToolOutput, String> {
+    async fn dispatch(&self, call: &ToolCall, control: &Control) -> Result<ToolOutput, String> {
         let Some((_, actions, _)) = RUNTIME_TOOLS.iter().find(|(name, ..)| *name == call.name)
         else {
             return Err(format!("unknown tool {:?}", call.name));
@@ -333,7 +333,7 @@ impl RuntimeTools {
                     input["timeout_ms"] = json!(COMMAND_TIMEOUT_MS);
                 }
                 let started = self.request(&call.name, action, input).await?;
-                self.follow_task(started).await
+                self.follow_task(started, control).await
             }
             ("automation", "save") => {
                 root_commands(&mut input);
@@ -444,9 +444,9 @@ impl RuntimeTools {
         }
     }
 
-    /// Waits up to the foreground limit for a started task. A turn that is stopped meanwhile
-    /// drops this future, and the guard cancels the task.
-    async fn follow_task(&self, started: Value) -> Result<ToolOutput, String> {
+    /// Waits up to the foreground limit for a started task; a stop cancels it. Should this
+    /// future be dropped instead, the guard cancels the task.
+    async fn follow_task(&self, started: Value, control: &Control) -> Result<ToolOutput, String> {
         let Some(task_id) = started["task_id"].as_str().map(str::to_owned) else {
             return Ok(ToolOutput {
                 outcome: ToolOutcome::Ok,
@@ -493,7 +493,27 @@ impl RuntimeTools {
                     diffs: Vec::new(),
                 });
             }
-            tokio::time::sleep(TASK_POLL).await;
+            tokio::select! {
+                () = tokio::time::sleep(TASK_POLL) => {}
+                () = control.wait_stop() => {
+                    guard.task_id = None;
+                    let cancel = self
+                        .request("task_control", "cancel", json!({"task_id": task_id}))
+                        .await;
+                    return Ok(ToolOutput {
+                        outcome: ToolOutcome::Cancelled,
+                        output: json!({
+                            "task_id": task_id,
+                            "note": match cancel {
+                                Ok(_) => "The user stopped the turn; the command was cancelled.".to_owned(),
+                                Err(error) => format!("The user stopped the turn; cancelling the command failed: {error}"),
+                            },
+                        }),
+                        images: Vec::new(),
+                        diffs: Vec::new(),
+                    });
+                }
+            }
         }
     }
 
@@ -1035,5 +1055,54 @@ mod tests {
         let children = &input["automation"]["action"]["children"];
         assert_eq!(children[0]["input"]["run_as"], "root");
         assert!(children[1]["input"].get("run_as").is_none());
+    }
+
+    /// A Runtime whose command never finishes, recording each request.
+    struct EndlessCommand(std::sync::Mutex<Vec<String>>);
+
+    impl RuntimePort for EndlessCommand {
+        fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+            let envelope: Value = serde_json::from_slice(&envelope).unwrap();
+            let payload = &envelope["payload"];
+            let call = format!(
+                "{}.{}",
+                payload["tool"].as_str().unwrap(),
+                payload["action"].as_str().unwrap()
+            );
+            self.0.lock().unwrap().push(call);
+            let result = json!({"task_id": "t1", "state": "running"});
+            Ok(serde_json::to_vec(&json!({"outcome": "success", "result": result})).unwrap())
+        }
+
+        fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_cancels_the_command_it_finds_running() {
+        let port = Arc::new(EndlessCommand(std::sync::Mutex::default()));
+        let tools = RuntimeTools {
+            port: port.clone(),
+            blobs: PathBuf::new(),
+            foreground_wait: Duration::from_secs(600),
+        };
+        let control = Control::default();
+        let call = ToolCall {
+            id: "c".into(),
+            name: "command".into(),
+            arguments: json!({"action": "run", "input": {"command": "sleep 1000"}}),
+        };
+        let (output, ()) = tokio::join!(tools.call(&call, &control), async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            control.stop();
+        });
+        assert_eq!(output.outcome, ToolOutcome::Cancelled);
+        let calls = port.0.lock().unwrap().clone();
+        assert_eq!(calls.first().map(String::as_str), Some("command.run"));
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("task_control.cancel")
+        );
     }
 }
