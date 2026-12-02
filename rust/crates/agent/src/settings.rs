@@ -71,7 +71,8 @@ pub struct Endpoint<'a> {
 pub struct Settings {
     /// `provider/model`; absent: the first model of the first provider.
     pub default_model: Option<String>,
-    /// `provider/model` for summaries; absent: the session's own model.
+    /// `provider/model` for summaries. Not read and not offered in the App: summaries use the
+    /// session's own model (owner, 2026-12-02); kept for when a summary model returns.
     pub summary_model: Option<String>,
     pub clear_trigger_tokens: u64,
     pub keep_tool_results: u32,

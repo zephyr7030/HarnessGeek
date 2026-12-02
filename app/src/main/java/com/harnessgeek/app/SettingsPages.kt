@@ -268,9 +268,8 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
             Entry(stringResource(R.string.settings_default_model), state.settings?.text("default_model") ?: stringResource(R.string.settings_default_model_unset)) {
                 open(SettingsPage.DefaultModel)
             }
-            Entry(stringResource(R.string.settings_summary_model), state.settings?.text("summary_model") ?: stringResource(R.string.settings_summary_model_unset)) {
-                open(SettingsPage.SummaryModel)
-            }
+            // No summary model entry: summaries use the conversation's own model (owner, 2026-12-02).
+            // The SummaryModel page stays for when it returns.
             Group(R.string.settings_group_agents)
             Entry(stringResource(R.string.settings_agents), state.agents.joinToString { it.name }) { open(SettingsPage.Agents) }
             Entry(stringResource(R.string.settings_skills), stringResource(R.string.settings_skills_count, state.skills.count { it.enabled })) { open(SettingsPage.Skills) }

@@ -817,7 +817,8 @@ impl AgentHost {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
         let model = self.http_model(provider, spec);
-        let summary_model = self.summary_model(&settings, &providers, &model);
+        // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
+        let summary_model = model.clone();
         let thresholds = compact::Thresholds::new(&settings, spec.context_window);
         // Another provider must not receive this one's reasoning: summarize everything before
         // the turn first (architecture.md §4.1).
@@ -930,6 +931,9 @@ impl AgentHost {
     }
 
     /// The model that writes summaries: the configured summary model, else the session's.
+    /// Not used: the owner decided on 2026-12-02 that summaries use the session's own model and
+    /// the App offers no summary model. Kept, with `Settings::summary_model`, to offer it again.
+    #[allow(dead_code)]
     fn summary_model(
         &self,
         settings: &Settings,
@@ -1065,7 +1069,8 @@ impl AgentHost {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
         let model = self.http_model(provider, spec);
-        let summary_model = self.summary_model(&settings, &providers, &model);
+        // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
+        let summary_model = model.clone();
         let thresholds = compact::Thresholds::new(&settings, spec.context_window);
         self.summarize(id, live, &summary_model, thresholds.summary_trigger, false)
             .await
