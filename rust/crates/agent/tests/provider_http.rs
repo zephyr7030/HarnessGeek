@@ -143,6 +143,25 @@ async fn anthropic_request_uses_its_path_and_headers() {
 }
 
 #[tokio::test]
+async fn gemini_request_uses_its_path_and_key_header() {
+    let (base, server) = serve_once(sse_response(&[
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"think","thought":true}]}}]}"#,
+        r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"hey"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":1}}"#,
+    ]))
+    .await;
+    let model = model(ThinkingStyle::ThinkingBudget);
+    let (seen, result) = run(&format!("{base}/v1beta"), Protocol::Gemini, &model).await;
+    let completion = result.unwrap();
+    assert_eq!(seen, ["Thinking(\"think\")", "Text(\"hey\")"]);
+    assert_eq!(completion.text, "hey");
+    assert_eq!(completion.stop, Some(StopReason::EndTurn));
+    let request = server.await.unwrap();
+    assert!(request.starts_with("POST /v1beta/models/m:streamGenerateContent?alt=sse HTTP/1.1"));
+    assert!(request.to_ascii_lowercase().contains("x-goog-api-key: secret-key"));
+    assert!(request.contains(r#""thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}"#));
+}
+
+#[tokio::test]
 async fn rate_limit_is_retryable_with_retry_after() {
     let body = r#"{"error":{"type":"rate_limit_error","message":"slow down"}}"#;
     let (base, _server) = serve_once(format!(

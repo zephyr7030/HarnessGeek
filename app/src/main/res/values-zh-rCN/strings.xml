@@ -163,4 +163,7 @@
     <plurals name="chat_folded_tools">
         <item quantity="other">执行了 %1$d 个命令</item>
     </plurals>
+    <string name="provider_base_url_gemini">包含版本路径，如 https://generativelanguage.googleapis.com/v1beta</string>
+    <string name="thinking_level">thinkingLevel（Gemini 3 及以后）</string>
+    <string name="thinking_budget">thinkingBudget（Gemini 2.5）</string>
 </resources>

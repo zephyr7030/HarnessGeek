@@ -16,6 +16,8 @@ pub enum Protocol {
     Openai,
     /// Anthropic Messages.
     Anthropic,
+    /// Google Gemini `streamGenerateContent`.
+    Gemini,
 }
 
 /// How the thinking switch maps onto a request (architecture.md §4.1).
@@ -31,6 +33,10 @@ pub enum ThinkingStyle {
     Adaptive,
     /// Anthropic `budget_tokens` (older models and compatible services).
     BudgetTokens,
+    /// Gemini 3 and later `thinkingLevel`.
+    ThinkingLevel,
+    /// Gemini 2.5 `thinkingBudget`.
+    ThinkingBudget,
 }
 
 impl ThinkingStyle {
@@ -40,6 +46,7 @@ impl ThinkingStyle {
             Self::None => true,
             Self::ThinkingType | Self::ReasoningEffort => matches!(protocol, Protocol::Openai),
             Self::Adaptive | Self::BudgetTokens => matches!(protocol, Protocol::Anthropic),
+            Self::ThinkingLevel | Self::ThinkingBudget => matches!(protocol, Protocol::Gemini),
         }
     }
 }

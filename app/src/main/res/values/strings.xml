@@ -167,4 +167,7 @@
         <item quantity="one">Ran %1$d command</item>
         <item quantity="other">Ran %1$d commands</item>
     </plurals>
+    <string name="provider_base_url_gemini">Up to the version path, e.g. https://generativelanguage.googleapis.com/v1beta</string>
+    <string name="thinking_level">thinkingLevel (Gemini 3+)</string>
+    <string name="thinking_budget">thinkingBudget (Gemini 2.5)</string>
 </resources>

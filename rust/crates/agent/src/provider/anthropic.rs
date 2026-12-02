@@ -38,6 +38,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
                         ThinkingBlock::Redacted { data } => {
                             blocks.push(json!({"type": "redacted_thinking", "data": data}));
                         }
+                        ThinkingBlock::Signature { .. } => {}
                     }
                 }
                 if !text.is_empty() {

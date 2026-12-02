@@ -1568,7 +1568,10 @@ fn files_in(directory: &Path) -> impl Iterator<Item = (String, u64)> {
         .flatten()
         .filter_map(|entry| {
             let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            Some((entry.file_name().to_string_lossy().into_owned(), metadata.len()))
+            Some((
+                entry.file_name().to_string_lossy().into_owned(),
+                metadata.len(),
+            ))
         })
 }
 

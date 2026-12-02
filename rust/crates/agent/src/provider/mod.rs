@@ -4,6 +4,7 @@
 
 mod anthropic;
 mod error;
+mod gemini;
 mod openai;
 mod sse;
 
@@ -129,6 +130,7 @@ pub async fn complete(
     let mut stream: Box<dyn ProtocolStream + Send> = match endpoint.protocol {
         Protocol::Openai => Box::new(openai::Stream::default()),
         Protocol::Anthropic => Box::new(anthropic::Stream::default()),
+        Protocol::Gemini => Box::new(gemini::Stream::default()),
     };
     let builder = match endpoint.protocol {
         Protocol::Openai => client
@@ -140,6 +142,16 @@ pub async fn complete(
             .header("x-api-key", endpoint.api_key)
             .header("anthropic-version", anthropic::API_VERSION)
             .json(&anthropic::body(endpoint, request)),
+        Protocol::Gemini => client
+            .post(format!(
+                "{}?alt=sse",
+                join_url(
+                    endpoint.base_url,
+                    &format!("models/{}:streamGenerateContent", endpoint.model.name)
+                )
+            ))
+            .header("x-goog-api-key", endpoint.api_key)
+            .json(&gemini::body(endpoint, request)),
     };
     let mut response = builder
         .header(reqwest::header::ACCEPT, "text/event-stream")

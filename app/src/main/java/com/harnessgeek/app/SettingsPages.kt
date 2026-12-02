@@ -349,11 +349,18 @@ fun ProvidersPage(viewModel: SettingsViewModel, edit: (Int) -> Unit, back: () ->
     }
 }
 
-private fun protocolLabel(protocol: String) = if (protocol == "anthropic") "Anthropic" else "OpenAI"
+private fun protocolLabel(protocol: String) = when (protocol) {
+    "anthropic" -> "Anthropic"
+    "gemini" -> "Gemini"
+    else -> "OpenAI"
+}
+
+private val PROTOCOLS = listOf("openai", "anthropic", "gemini")
 
 private val THINKING_STYLES = mapOf(
     "openai" to listOf("none", "thinking_type", "reasoning_effort"),
     "anthropic" to listOf("none", "adaptive", "budget_tokens"),
+    "gemini" to listOf("none", "thinking_level", "thinking_budget"),
 )
 
 @Composable
@@ -363,6 +370,8 @@ private fun thinkingLabel(style: String): String = stringResource(
         "reasoning_effort" -> R.string.thinking_reasoning_effort
         "adaptive" -> R.string.thinking_adaptive
         "budget_tokens" -> R.string.thinking_budget_tokens
+        "thinking_level" -> R.string.thinking_level
+        "thinking_budget" -> R.string.thinking_budget
         else -> R.string.thinking_none
     },
 )
@@ -398,7 +407,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("openai", "anthropic").forEachIndexed { position, value ->
+                PROTOCOLS.forEachIndexed { position, value ->
                     SegmentedButton(
                         selected = protocol == value,
                         onClick = {
@@ -406,7 +415,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                             // A thinking style of the other protocol does not apply any more.
                             models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(value)) it else it.copy(thinking = "none") }
                         },
-                        shape = SegmentedButtonDefaults.itemShape(position, 2),
+                        shape = SegmentedButtonDefaults.itemShape(position, PROTOCOLS.size),
                     ) { Text(protocolLabel(value)) }
                 }
             }
@@ -415,7 +424,17 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                 baseUrl,
                 { baseUrl = it },
                 label = { Text(stringResource(R.string.provider_base_url)) },
-                supportingText = { Text(stringResource(if (protocol == "anthropic") R.string.provider_base_url_anthropic else R.string.provider_base_url_openai)) },
+                supportingText = {
+                    Text(
+                        stringResource(
+                            when (protocol) {
+                                "anthropic" -> R.string.provider_base_url_anthropic
+                                "gemini" -> R.string.provider_base_url_gemini
+                                else -> R.string.provider_base_url_openai
+                            },
+                        ),
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),

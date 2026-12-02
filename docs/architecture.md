@@ -98,7 +98,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `screen` | 屏幕操作的先进先出队列（§4.5） |
 | `settings` | 服务商、模型、阈值等设置，所有默认值只在这里定义；密钥只写不读（§5.2） |
 
-- 两种协议各自实现，不引入通用 LLM 框架；HTTP 复用已有的 reqwest + rustls。
+- 三种协议（OpenAI Chat Completions、Anthropic Messages、Gemini `streamGenerateContent`）各自实现，不引入通用 LLM 框架；HTTP 复用已有的 reqwest + rustls。
 - 新增依赖（开工时选定具体 crate、核实许可后固定版本）：HTML 转 Markdown（`fetch`）、YAML 解析（智能体定义和
   `SKILL.md` 的头部）、文本 diff；`app_native` 引入 rcgen（`apk-keygen`）。
 
@@ -114,6 +114,8 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   | `reasoning_effort`（OpenAI 兼容） | `reasoning_effort: high` | `reasoning_effort: low` |
   | `adaptive`（Anthropic 当前模型） | `thinking: {type: adaptive, display: summarized}` | 不发 `thinking`，`output_config.effort: low` |
   | `budget_tokens`（Anthropic 旧模型及兼容接口） | `thinking: {type: enabled, budget_tokens: 最大输出的一半，至少 1024}` | 不发 `thinking` |
+  | `thinking_level`（Gemini 3 及以后） | `thinkingConfig: {thinkingLevel: HIGH, includeThoughts: true}` | `thinkingLevel: LOW`（Gemini 3 不能关闭思考） |
+  | `thinking_budget`（Gemini 2.5） | `thinkingConfig: {thinkingBudget: -1, includeThoughts: true}` | `thinkingBudget: 0` |
 - 每个模型的上下文窗口和最大输出由用户在服务商设置里填写；缺少任一项的模型不能用于对话。
 - token 用量取上一次响应返回的 usage，加上新增内容的估算。
 - 模型、智能体、思考开关的切换都在下一轮开始时生效。
@@ -143,6 +145,10 @@ Magisk / KernelSU / APatch 模块 harnessgeek
     拒绝 `budget_tokens`（返回 400），只用 `thinking: {type: adaptive}`，深度由 `output_config.effort` 控制；
     Opus 5.5、Sonnet 5.5 不能关闭思考，`{type: disabled}` 返回 400；思考文本默认不返回，需 `display: summarized`；
     思考块（含签名）在同一模型上原样回传。提示词缓存在 system 末块和最后一条消息末块上加 `cache_control: {type: ephemeral}`。
+  - Gemini（2026-12-02 查阅 ai.google.dev 的 generate-content、thinking、models）：`POST {地址}/models/{模型}:streamGenerateContent?alt=sse`，
+    密钥放 `x-goog-api-key`；工具用 `functionDeclarations` 的 `parametersJsonSchema`；思考签名 `thoughtSignature` 可能出现在
+    任何 part 上，原样放回同一个 part 回传（带签名的思考块存在思考块里，正文和函数调用上的签名存为 `signature` 思考块，
+    记下所属调用 id）；Gemini 没给 id 的函数调用由本地生成 id，回传时不带。未用真实密钥验证过。
 
 ### 4.2 会话原文
 

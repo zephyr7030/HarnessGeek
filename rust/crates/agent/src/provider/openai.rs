@@ -112,7 +112,11 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
             // Reasoning models refuse `max_tokens`.
             body["max_completion_tokens"] = endpoint.model.max_output.into();
         }
-        ThinkingStyle::None | ThinkingStyle::Adaptive | ThinkingStyle::BudgetTokens => {
+        ThinkingStyle::None
+        | ThinkingStyle::Adaptive
+        | ThinkingStyle::BudgetTokens
+        | ThinkingStyle::ThinkingLevel
+        | ThinkingStyle::ThinkingBudget => {
             body["max_tokens"] = endpoint.model.max_output.into();
         }
     }
@@ -143,7 +147,7 @@ fn reasoning_text(thinking: &[ThinkingBlock]) -> String {
         .iter()
         .filter_map(|block| match block {
             ThinkingBlock::Thinking { text, .. } => Some(text.as_str()),
-            ThinkingBlock::Redacted { .. } => None,
+            ThinkingBlock::Redacted { .. } | ThinkingBlock::Signature { .. } => None,
         })
         .collect()
 }
