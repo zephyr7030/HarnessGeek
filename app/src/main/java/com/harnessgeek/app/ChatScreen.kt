@@ -704,6 +704,9 @@ private fun SheetHeader(text: String) {
 @Composable
 private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    // The menu does not take focus (the keyboard stays), so it gets no back press of its own:
+    // the page's handler closes it first.
+    BackHandler(enabled = open) { open = false }
     Box {
         RoundButton(
             Icons.Outlined.Add,
