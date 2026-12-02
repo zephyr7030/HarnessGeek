@@ -836,6 +836,14 @@ impl AgentHost {
             std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
         });
         let device = self.device.fixed();
+        // Only what the module really ships is named: a missing tool sends the model searching.
+        let toolkit_dir = self.module_root.join("tools/bin");
+        let toolkit: Vec<&str> = TOOLKIT
+            .iter()
+            .copied()
+            .filter(|name| toolkit_dir.join(name).is_file())
+            .collect();
+        let toolkit_dir = toolkit_dir.display().to_string();
         let system = prompt::system_prompt(
             &agent,
             &FixedFacts {
@@ -845,7 +853,8 @@ impl AgentHost {
                 harnessgeek_version: &self.version,
                 timezone: &device.timezone,
                 vision: spec.vision,
-                toolkit: &TOOLKIT,
+                toolkit: &toolkit,
+                toolkit_dir: &toolkit_dir,
             },
             &skills.iter().collect::<Vec<_>>(),
             workspace_rules.as_deref(),
