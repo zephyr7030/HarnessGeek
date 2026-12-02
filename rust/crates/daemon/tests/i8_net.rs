@@ -8,15 +8,16 @@
 
 use contract::{
     Availability, CapabilityState, DiagnosticOutcome, ErrorCode, FileTarget, FileTargetType,
-    GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, RouteEntry,
-    RuntimeReadiness, UuidV4,
+    GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, RuntimeReadiness,
+    UuidV4,
 };
 use daemon::network::{
     CaptureActivation, CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress,
-    CaptureRegistry, CaptureStep, LinkFacts, NativeNetworkPort, NetworkHostSource, RouteChoice,
-    SOCKET_TABLES, SourceDump, complete_prefix, dns_servers_from_snapshot, interface_entries,
-    link_facts, looked_up_route, native_default_event_from_routes, parse_sockets,
-    reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
+    CaptureRegistry, CaptureStep, DEFAULT_NETWORK_PROBES, LinkFacts, NativeNetworkPort,
+    NetworkHostSource, RouteChoice, SOCKET_TABLES, SourceDump, complete_prefix,
+    dns_servers_from_snapshot, interface_entries, link_facts, looked_up_route,
+    native_default_event_from_lookups, parse_sockets, reply_is_complete, route_entries,
+    route_prefix, socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -2195,51 +2196,41 @@ fn i8_net_g15_the_port_owns_one_device_seam_and_closes_it_on_every_path() {
 }
 
 #[test]
-fn i8_net_g16_native_default_source_uses_only_direct_route_identity_facts() {
-    let routes = vec![
-        RouteEntry {
-            destination: "192.0.2.0/24".to_owned(),
-            gateway: None,
-            interface: Some("rmnet0".to_owned()),
-            metric: Some(1),
-            table: None,
-        },
-        RouteEntry {
-            destination: "0.0.0.0/0".to_owned(),
-            gateway: Some("192.0.2.1".to_owned()),
-            interface: Some("wlan0".to_owned()),
-            metric: Some(20),
-            table: None,
-        },
-        RouteEntry {
-            destination: "::/0".to_owned(),
-            gateway: None,
-            interface: Some("wlan0".to_owned()),
-            metric: Some(30),
-            table: None,
-        },
-    ];
-    let observed = native_default_event_from_routes(&routes).expect("default route");
+fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_traffic_to() {
+    let links = link_facts(&link_dump(), &address_dump()).expect("link facts");
+    // The kernel's answer names the default network, whatever the dumped tables hold.
+    let mut asked = Vec::new();
+    let observed = native_default_event_from_lookups(&links, |target| {
+        asked.push(target);
+        Ok(route_lookup_reply([1, 1, 1, 1], 2, Some([192, 0, 2, 1])))
+    })
+    .expect("default route");
     assert_eq!(observed.network_id.as_deref(), Some("wlan0"));
     assert_eq!(
         observed.transport, None,
         "netlink does not establish Android transport"
     );
+    assert_eq!(asked, [DEFAULT_NETWORK_PROBES[0]]);
 
-    let lost = native_default_event_from_routes(&[]).expect("established route loss");
+    // No IPv4 route falls back to IPv6; no route in either family is an established loss.
+    let mut asked = Vec::new();
+    let lost = native_default_event_from_lookups(&links, |target| {
+        asked.push(target);
+        Ok(route_lookup_error(101))
+    })
+    .expect("established route loss");
     assert_eq!((lost.network_id, lost.transport), (None, None));
+    assert_eq!(asked, DEFAULT_NETWORK_PROBES);
 
-    let unresolved = vec![RouteEntry {
-        destination: "0.0.0.0/0".to_owned(),
-        gateway: None,
-        interface: None,
-        metric: None,
-        table: None,
-    }];
+    // A route through an interface this host did not enumerate is not an established loss.
     assert_eq!(
-        native_default_event_from_routes(&unresolved)
-            .expect_err("an unresolved interface is not an established loss")
-            .code,
+        native_default_event_from_lookups(&links, |_| Ok(route_lookup_reply(
+            [1, 1, 1, 1],
+            99,
+            None
+        )))
+        .expect_err("an unresolved interface is not an established loss")
+        .code,
         ErrorCode::IoError,
     );
 }

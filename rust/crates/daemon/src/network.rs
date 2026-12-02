@@ -1342,42 +1342,43 @@ impl MagiskNetworkSource {
 /// Projects the daemon's directly observed preferred default route into the event tuple.
 /// The route's interface name is the native source identity; transport is omitted because
 /// netlink does not establish Android's transport classification.
-pub fn native_default_event_from_routes(
-    routes: &[RouteEntry],
+/// Internet destinations, one per family: the kernel resolves any global address through the
+/// default network's table, so the interface it picks for these is the default network's.
+pub const DEFAULT_NETWORK_PROBES: [IpAddr; 2] = [
+    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+];
+
+/// The default network as the interface the kernel routes Internet traffic through: IPv4
+/// first, IPv6 when IPv4 has no route, none when neither has. Each network keeps its own
+/// table with its own default route, so the dumped tables cannot say which one is in use.
+pub fn native_default_event_from_lookups(
+    links: &[LinkFacts],
+    mut lookup: impl FnMut(IpAddr) -> Result<Vec<u8>, DomainError>,
 ) -> Result<NetworkDefaultChangedEvent, DomainError> {
-    let defaults = routes
-        .iter()
-        .filter(|route| route_prefix(&route.destination) == Some(0))
-        .collect::<Vec<_>>();
-    if defaults.is_empty() {
-        return Ok(NetworkDefaultChangedEvent::new(None, None));
-    }
-    let selected = defaults
-        .into_iter()
-        .filter_map(|route| {
-            route
+    for target in DEFAULT_NETWORK_PROBES {
+        let reply = lookup(target)?;
+        if let Some(route) = looked_up_route(complete_prefix(&reply), links)? {
+            let interface = route
                 .interface
-                .as_ref()
-                .map(|interface| (route.metric.unwrap_or(u64::MAX), interface))
-        })
-        .min_by(|left, right| left.cmp(right))
-        .ok_or_else(|| io_error("default route interface is unavailable"))?;
-    Ok(NetworkDefaultChangedEvent::new(
-        Some(selected.1.clone()),
-        None,
-    ))
+                .ok_or_else(|| io_error("default route interface is unavailable"))?;
+            return Ok(NetworkDefaultChangedEvent::new(Some(interface), None));
+        }
+    }
+    Ok(NetworkDefaultChangedEvent::new(None, None))
 }
 
 #[cfg(unix)]
 fn observe_native_default() -> Result<NetworkDefaultChangedEvent, DomainError> {
     let links = MagiskNetworkSource::dump(RTM_GETLINK)?;
     let addresses = MagiskNetworkSource::dump(RTM_GETADDR)?;
-    let routes = MagiskNetworkSource::dump(RTM_GETROUTE)?;
-    if links.truncated || addresses.truncated || routes.truncated {
+    if links.truncated || addresses.truncated {
         return Err(io_error("native default route observation is incomplete"));
     }
     let links = link_facts(&links.bytes, &addresses.bytes)?;
-    native_default_event_from_routes(&route_entries(&routes.bytes, &links)?)
+    native_default_event_from_lookups(&links, |target| {
+        Ok(MagiskNetworkSource::exchange(&netlink_route_lookup_request(target), true)?.bytes)
+    })
 }
 
 #[cfg(unix)]
