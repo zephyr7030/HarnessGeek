@@ -121,6 +121,10 @@ impl SessionStore {
 pub struct Transcript {
     file: File,
     records: Vec<TranscriptRecord>,
+    /// The file's length after the last complete record.
+    length: u64,
+    /// A failed append left bytes after `length` that could not be cut yet.
+    torn: bool,
 }
 
 impl Transcript {
@@ -186,7 +190,12 @@ impl Transcript {
                 .and_then(|()| file.seek(SeekFrom::End(0)).map(drop))
                 .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
         }
-        Ok(Self { file, records })
+        Ok(Self {
+            file,
+            records,
+            length: good_length,
+            torn: false,
+        })
     }
 
     pub fn records(&self) -> &[TranscriptRecord] {
@@ -210,16 +219,34 @@ impl Transcript {
             model,
             body,
         };
+        if self.torn {
+            self.cut_torn_tail()
+                .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
+        }
         let mut line = serde_json::to_vec(&record).map_err(|_| {
             DomainError::new(ErrorCode::InternalError, "record serialization failed")
         })?;
         line.push(b'\n');
-        self.file
+        if let Err(error) = self
+            .file
             .write_all(&line)
             .and_then(|()| self.file.sync_data())
-            .map_err(|error| io_error("cannot append to transcript", &error))?;
+        {
+            // Whatever part of the line reached the file is cut, so the next record starts on
+            // a line of its own; if that fails too, the next append cuts it first.
+            self.torn = self.cut_torn_tail().is_err();
+            return Err(io_error("cannot append to transcript", &error));
+        }
+        self.length += line.len() as u64;
         self.records.push(record);
         Ok(self.records.last().expect("just pushed"))
+    }
+
+    fn cut_torn_tail(&mut self) -> std::io::Result<()> {
+        self.file.set_len(self.length)?;
+        self.file.seek(SeekFrom::Start(self.length))?;
+        self.torn = false;
+        Ok(())
     }
 }
 
@@ -321,6 +348,24 @@ mod tests {
         let reloaded = Transcript::open(&path).unwrap();
         assert_eq!(reloaded.records().len(), 3);
         assert_eq!(reloaded.next_seq(), 4);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn an_append_after_a_torn_write_starts_on_its_own_line() {
+        let base = scratch("torn");
+        let path = base.join(TRANSCRIPT);
+        let mut transcript = Transcript::open(&path).unwrap();
+        transcript.append(1, None, user("a")).unwrap();
+        // What a write that failed midway leaves: part of a line after the last record.
+        transcript.file.write_all(b"{\"seq\":2,\"at").unwrap();
+        transcript.torn = true;
+        assert_eq!(transcript.append(2, None, user("b")).unwrap().seq, 2);
+        transcript.append(3, None, user("c")).unwrap();
+        drop(transcript);
+        let reloaded = Transcript::open(&path).unwrap();
+        let seqs: Vec<u64> = reloaded.records().iter().map(|record| record.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
         fs::remove_dir_all(base).unwrap();
     }
 
