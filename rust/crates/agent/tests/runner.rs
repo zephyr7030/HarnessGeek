@@ -306,6 +306,71 @@ async fn a_tool_the_agent_lacks_is_refused_not_run() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_question_cut_off_at_the_output_limit_is_not_asked() {
+    let fixture = Fixture::new("ask me");
+    // The reply ran out of output tokens inside the call: its JSON never closed.
+    let cut = Ok(Completion {
+        tool_calls: vec![ToolCall {
+            id: "q1".into(),
+            name: "ask_user".into(),
+            arguments: json!("{\"action\": \"ask\", \"input\": {\"question\": \"选项:逗号。选项:"),
+        }],
+        stop: Some(StopReason::MaxTokens),
+        ..Completion::default()
+    });
+    let model = Scripted::new(vec![cut, reply("asked properly next time", &[])]);
+    let tools = tools(Duration::ZERO);
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
+        .await
+        .unwrap();
+    assert_eq!(outcome, TurnOutcome::Completed);
+    let transcript = fixture.transcript.lock().unwrap();
+    assert!(transcript.records().iter().any(|record| matches!(
+        &record.body,
+        RecordBody::ToolResult { call_id, outcome: ToolOutcome::Error, output, .. }
+            if call_id == "q1" && output.as_str().is_some_and(|text| text.contains("cut off"))
+    )));
+}
+
+#[test]
+fn a_recorded_question_with_cut_off_arguments_is_recovered_not_awaited() {
+    let mut fixture_records = vec![
+        TranscriptRecord {
+            seq: 1,
+            at_ms: 0,
+            model: None,
+            body: RecordBody::User {
+                text: "ask me".into(),
+                attachments: vec![],
+                source: UserSource::User,
+                answers_call: None,
+            },
+        },
+        TranscriptRecord {
+            seq: 2,
+            at_ms: 0,
+            model: None,
+            body: RecordBody::ToolCall {
+                call_id: "q1".into(),
+                tool: "ask_user".into(),
+                arguments: json!("{\"input\": {\"question\": \"选项:"),
+            },
+        },
+    ];
+    assert_eq!(
+        session_state(&fixture_records),
+        SessionState::Interrupted {
+            open_calls: vec!["q1".into()]
+        }
+    );
+    fixture_records.truncate(1);
+    assert_eq!(
+        session_state(&fixture_records),
+        SessionState::Interrupted { open_calls: vec![] }
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn only_the_first_question_of_a_reply_waits() {
     let fixture = Fixture::new("plan it");
     let model = Scripted::new(vec![reply("", &[("q1", "ask_user"), ("q2", "ask_user")])]);

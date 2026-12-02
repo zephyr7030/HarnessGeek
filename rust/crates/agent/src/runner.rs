@@ -395,17 +395,27 @@ pub async fn run_turn(
         for call in &completion.tool_calls {
             // The agent's tool list binds what runs, not only what the model is shown.
             let enabled = setup.tools.iter().any(|spec| spec.name == call.name);
+            // Arguments that are not a JSON object never run: most often the reply hit the output
+            // limit inside the call and its JSON is cut off.
+            let malformed = !call.arguments.is_object();
             // One question at a time: an answer names the call it answers, and the App shows
             // one card to answer.
-            if call.name == ASK_USER && setup.can_ask && enabled && waiting.is_none() {
+            if call.name == ASK_USER && setup.can_ask && enabled && !malformed && waiting.is_none()
+            {
                 waiting = Some(call.id.clone());
                 continue;
             }
             let output = if !enabled {
                 error_output(&format!("{} is not one of this agent's tools", call.name))
+            } else if malformed {
+                error_output(if completion.stop == Some(StopReason::MaxTokens) {
+                    "the reply reached the maximum output length inside this call, so its arguments are cut off; make the call again, much shorter"
+                } else {
+                    "the arguments are not a JSON object; make the call again with valid JSON"
+                })
             } else if call.name == ASK_USER && setup.can_ask {
                 error_output(
-                    "only one ask_user per reply: this question was not shown; ask it after the                      user answers the first",
+                    "only one ask_user per reply: this question was not shown; ask it after the user answers the first",
                 )
             } else if call.name == ASK_USER {
                 error_output(
@@ -636,8 +646,14 @@ pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
                 ..
             } => {}
             RecordBody::User { .. } => turn_open = true,
-            RecordBody::ToolCall { call_id, tool, .. } => {
-                open_calls.push((call_id.clone(), tool == ASK_USER));
+            // A question whose arguments were cut off was never asked: it is an open call like
+            // any other, which recovery cancels.
+            RecordBody::ToolCall {
+                call_id,
+                tool,
+                arguments,
+            } => {
+                open_calls.push((call_id.clone(), tool == ASK_USER && arguments.is_object()));
             }
             RecordBody::ToolResult { call_id, .. } => open_calls.retain(|(id, _)| id != call_id),
             RecordBody::TurnEnd { .. } => {
