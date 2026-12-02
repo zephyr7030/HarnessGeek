@@ -173,5 +173,6 @@
     <string name="provider_models_found">%1$d models offered</string>
     <string name="provider_models_add_chosen">Add %1$d</string>
     <string name="provider_model_limits">%1$dK context · %2$dK output</string>
+    <string name="model_limits_invalid">Context window must be larger than maximum output, and both above 0</string>
     <string name="provider_model_limits_unknown">Limits not listed: fill them in</string>
 </resources>

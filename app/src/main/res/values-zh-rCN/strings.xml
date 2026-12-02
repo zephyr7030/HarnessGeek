@@ -169,5 +169,6 @@
     <string name="provider_models_found">服务商提供 %1$d 个模型</string>
     <string name="provider_models_add_chosen">添加 %1$d 个</string>
     <string name="provider_model_limits">上下文 %1$dK · 输出 %2$dK</string>
+    <string name="model_limits_invalid">上下文窗口须大于最大输出，且都大于 0</string>
     <string name="provider_model_limits_unknown">未提供上下文和输出上限，需手动填写</string>
 </resources>

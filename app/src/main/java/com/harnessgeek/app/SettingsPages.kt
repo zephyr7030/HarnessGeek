@@ -296,6 +296,9 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
     }
 }
 
+/** The limits the daemon accepts: a context window larger than a maximum output above zero. */
+val ModelSpec.limitsValid: Boolean get() = maxOutput in 1 until contextWindow
+
 /** The pages under settings (ui.md §4). */
 enum class SettingsPage {
     Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Tasks, Diagnostics, About, Licenses,
@@ -449,7 +452,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
     // A renamed provider keeps its stored key: the daemon is told the name it had.
     val needsKey = existing == null || !existing.apiKeySet
-    val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() } && (!needsKey || apiKey.isNotEmpty())
+    val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() && it.limitsValid } && (!needsKey || apiKey.isNotEmpty())
     Page(
         existing?.name ?: stringResource(R.string.settings_provider_add),
         back,
@@ -654,6 +657,10 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NumberField(stringResource(R.string.model_context_window), model.contextWindow, Modifier.weight(1f)) { change(model.copy(contextWindow = it)) }
                 NumberField(stringResource(R.string.model_max_output), model.maxOutput, Modifier.weight(1f)) { change(model.copy(maxOutput = it)) }
+            }
+            // The daemon refuses limits like these; saying which model keeps the user from hunting for it.
+            if (!model.limitsValid) {
+                Text(stringResource(R.string.model_limits_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

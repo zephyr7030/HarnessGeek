@@ -156,7 +156,15 @@ pub fn fill_from_catalog(models: &mut [ListedModel], protocol: Protocol, catalog
             continue;
         };
         model.context_window = model.context_window.or(entry["context"].as_u64());
-        model.max_output = model.max_output.or(entry["output"].as_u64());
+        // Some entries give the whole window as the output limit; settings need room for input,
+        // so such a value is left for the user to fill.
+        model.max_output = model
+            .max_output
+            .or(entry["output"].as_u64().filter(|output| {
+                model
+                    .context_window
+                    .is_some_and(|context| *output < context)
+            }));
         model.vision = model.vision.or(entry["vision"].as_bool());
         // Anthropic and Gemini lists name their own thinking; only OpenAI-style ones lack it.
         if model.thinking.is_none() && protocol == Protocol::Openai {
@@ -268,6 +276,7 @@ mod tests {
             {"id": "openai/gpt-x", "context": 400_000, "output": 128_000, "vision": true, "reasoning": true},
             {"id": "deepseek/deepseek-v9", "context": 1_000_000, "output": 64_000, "vision": false, "reasoning": true},
             {"id": "a/twin", "context": 1}, {"id": "b/twin", "context": 2},
+            {"id": "alibaba/whole-window", "context": 32_768, "output": 32_768},
         ]});
         let mut models = vec![
             ListedModel {
@@ -301,6 +310,16 @@ mod tests {
         );
         assert_eq!(models[1].max_output, Some(8_000));
         assert_eq!(models[1].thinking, Some(ThinkingStyle::ThinkingType));
+        // An output limit as large as the window is not taken: settings would refuse it.
+        let mut whole = vec![ListedModel {
+            name: "whole-window".into(),
+            ..ListedModel::default()
+        }];
+        fill_from_catalog(&mut whole, Protocol::Openai, &catalog);
+        assert_eq!(
+            (whole[0].context_window, whole[0].max_output),
+            (Some(32_768), None)
+        );
         // Two authors share the name: no guess.
         assert_eq!(models[2].context_window, None);
     }
