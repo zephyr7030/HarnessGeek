@@ -5,7 +5,8 @@
 //! (`run-as`) while the App is stopped. Each script line is `{"operation", "payload"}` and is
 //! sent after the previous one is answered; `"until_turn_end": true` also waits for that
 //! session's `turn_end` record. A payload string `"$id"` is replaced by the last created
-//! session id. Every frame received is printed.
+//! session id. `"answer"` answers the turn's `ask_user` question. Every frame received except
+//! streaming deltas is printed.
 
 #[cfg(target_os = "android")]
 fn main() {
@@ -80,6 +81,22 @@ fn main() {
         let mut turn_ended = !step["until_turn_end"].as_bool().unwrap_or(false);
         while !(answered && turn_ended) {
             let frame = receive(&mut stream);
+            // Streaming deltas repeat what the records hold.
+            if frame["event"] == "delta" {
+                continue;
+            }
+            // A question gets the step's "answer", sent like the App's answer.
+            if frame["event"] == "record"
+                && frame["payload"]["body"]["tool"] == "ask_user"
+                && let Some(text) = step["answer"].as_str()
+            {
+                next_id += 1;
+                send(
+                    &mut stream,
+                    &json!({"kind": "request", "id": next_id, "operation": "chat.answer", "payload": {"id": session, "text": text}}),
+                );
+                answered = false;
+            }
             let shown = frame.to_string();
             println!(
                 "<< {}",
