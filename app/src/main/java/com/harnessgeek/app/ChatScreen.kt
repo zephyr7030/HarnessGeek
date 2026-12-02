@@ -405,8 +405,9 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val placeholder = state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
         ?: stringResource(R.string.chat_tap_to_send)
     // Attachments go with a new message only, never with an answer or an interjection.
-    val attach: @Composable () -> Unit = {
+    val attach: @Composable (Boolean) -> Unit = { floating ->
         AttachButton(
+            floating = floating,
             enabled = !waiting && !state.running,
             vision = state.model?.vision == true,
             pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -428,7 +429,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                 )
             }
-            attach()
+            attach(true)
         }
         return
     }
@@ -492,7 +493,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                attach()
+                attach(false)
                 Pill(
                     label = stringResource(R.string.chat_thinking_switch),
                     leading = Icons.Outlined.Lightbulb,
@@ -581,10 +582,17 @@ private fun SheetHeader(text: String) {
  * the keyboard where it is.
  */
 @Composable
-private fun AttachButton(enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
+private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        RoundButton(Icons.Outlined.Add, stringResource(R.string.chat_attach), enabled = enabled, onClick = { open = true })
+        RoundButton(
+            Icons.Outlined.Add,
+            stringResource(R.string.chat_attach),
+            enabled = enabled,
+            // Beside the collapsed bubble it floats over the conversation, so it is opaque like the bubble.
+            floating = floating,
+            onClick = { open = true },
+        )
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
@@ -703,12 +711,14 @@ private fun RoundButton(
     description: String,
     enabled: Boolean = true,
     filled: Boolean = false,
+    floating: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val background = when {
         filled && enabled -> colors.primary
         filled -> colors.surfaceContainerHighest
+        floating -> colors.surfaceContainerHigh
         else -> Color.Transparent
     }
     val tint = when {
@@ -718,7 +728,7 @@ private fun RoundButton(
     }
     Box(
         Modifier
-            .size(36.dp)
+            .size(if (floating) 48.dp else 36.dp)
             .clip(CircleShape)
             .background(background)
             .then(if (filled) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
