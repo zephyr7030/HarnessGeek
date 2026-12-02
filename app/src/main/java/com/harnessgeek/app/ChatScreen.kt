@@ -1,5 +1,8 @@
 package com.harnessgeek.app
 
+import androidx.compose.ui.unit.Density
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material3.SmallFloatingActionButton
@@ -279,6 +282,9 @@ private fun ChatPage(
         // rounded shape is drawn, so the messages show around its corners.
         var inputHeight by remember { mutableIntStateOf(0) }
         val inputSpace = with(LocalDensity.current) { inputHeight.toDp() }
+        // The list and the input take the keyboard's room from one source in the same layout
+        // pass, so they move together; the list's padding covers only the input itself.
+        val keyboard = rememberKeyboardInset()
         val offset = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
@@ -312,18 +318,20 @@ private fun ChatPage(
                 },
         ) {
             val items = remember(state.timeline) { state.timeline.items() }
-            if (items.isEmpty() && !state.loading) {
-                EmptyChat(Modifier.padding(bottom = inputSpace))
-            } else {
-                Conversation(items, state, viewModel, openDiff, inputSpace)
+            Box(Modifier.fillMaxSize().keyboardPadding(keyboard)) {
+                if (items.isEmpty() && !state.loading) {
+                    EmptyChat(Modifier.padding(bottom = inputSpace))
+                } else {
+                    Conversation(items, state, viewModel, openDiff, inputSpace)
+                }
             }
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .keyboardPadding(keyboard)
                     .onSizeChanged { inputHeight = it.height }
-                    .navigationBarsPadding()
-                    .keyboardPadding(),
+                    .navigationBarsPadding(),
             ) {
                 if (state.running) RunningBar(state, viewModel::stop)
                 key(state.view) { InputArea(state, viewModel, openSettings) }
@@ -717,29 +725,44 @@ private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220
 
 /**
- * Room for the keyboard above the navigation bar. It follows the system's keyboard animation frame
- * by frame; a keyboard that appears at once and reports its height afterwards (some third-party
- * keyboards do) is eased in instead of jumping the input.
+ * The keyboard's room above the navigation bar. The system's keyboard animation is followed in
+ * the layout pass, frame by frame; a keyboard that appears at once and reports its height
+ * afterwards (some third-party keyboards do) is eased in by [eased] instead of jumping.
  */
+@Stable
+private class KeyboardInset(
+    val ime: WindowInsets,
+    val navigation: WindowInsets,
+    val eased: Animatable<Float, AnimationVector1D>,
+) {
+    fun bottom(density: Density): Int {
+        val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+        val easing = eased.isRunning || abs(raw - eased.value) > KEYBOARD_JUMP_PX
+        return if (easing) eased.value.roundToInt() else raw
+    }
+}
+
 @Composable
-private fun Modifier.keyboardPadding(): Modifier {
+private fun rememberKeyboardInset(): KeyboardInset {
     val density = LocalDensity.current
-    val target = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density))
-        .coerceAtLeast(0)
-        .toFloat()
-    val shown = remember { Animatable(target) }
+    val ime = WindowInsets.ime
+    val navigation = WindowInsets.navigationBars
+    val target = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0).toFloat()
+    val eased = remember { Animatable(target) }
     LaunchedEffect(target) {
-        if (abs(target - shown.value) > KEYBOARD_JUMP_PX) {
-            shown.animateTo(target, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
+        if (abs(target - eased.value) > KEYBOARD_JUMP_PX) {
+            eased.animateTo(target, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
         } else {
-            shown.snapTo(target)
+            eased.snapTo(target)
         }
     }
-    return layout { measurable, constraints ->
-        val bottom = shown.value.roundToInt()
-        val placeable = measurable.measure(constraints.offset(vertical = -bottom))
-        layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
-    }
+    return remember(ime, navigation) { KeyboardInset(ime, navigation, eased) }
+}
+
+private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { measurable, constraints ->
+    val bottom = inset.bottom(this)
+    val placeable = measurable.measure(constraints.offset(vertical = -bottom))
+    layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
 }
 
 /** The input's frame: a rounded box with a hairline edge, nothing drawn outside its shape. */
