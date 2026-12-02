@@ -40,6 +40,14 @@ val rustWorkspaceVersion = Regex("""(?m)^version = "([^"]+)"""")
 check(rustWorkspaceVersion == productVersionName) {
     "rust/Cargo.toml version $rustWorkspaceVersion does not carry the product version $productVersionName"
 }
+// The daemon derives its versionCode from the crate version (daemon VERSION_CODE) and refuses a
+// module.prop with another one, so the code stamped here must be the same derivation.
+val derivedVersionCode = productVersionName.split('.').map(String::toInt).let { (major, minor, patch) ->
+    major * 1_000_000 + minor * 1_000 + patch
+}
+check(derivedVersionCode == productVersionCode) {
+    "harnessgeekVersionCode $productVersionCode is not $derivedVersionCode, the code the daemon derives from $productVersionName"
+}
 
 fun quoted(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
