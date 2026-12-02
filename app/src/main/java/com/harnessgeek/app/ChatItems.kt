@@ -120,7 +120,7 @@ fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, ope
         is ChatItem.Thinking -> ThinkingRow(item)
         is ChatItem.Reply -> ReplyBlock(item, running, endsTurn, viewModel)
         is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
-        is ChatItem.Ask -> AskCard(item, viewModel::answer)
+        is ChatItem.Ask -> AskCard(item) { text, done -> viewModel.answer(text, item.callId, done) }
         is ChatItem.Summary -> SummaryDivider(item)
         is ChatItem.Ended -> EndedRow(item, running, viewModel::retry)
         is ChatItem.Folded -> FoldedRows(item, running, viewModel, openDiff)

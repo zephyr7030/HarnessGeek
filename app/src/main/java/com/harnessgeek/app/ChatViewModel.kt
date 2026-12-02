@@ -399,7 +399,11 @@ class ChatViewModel(
         return id
     }
 
-    fun answer(text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", done) { put("text", text) }
+    /** Answers the question [callId]; the daemon refuses it once another question is the open one. */
+    fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", done) {
+        put("text", text)
+        callId?.let { put("call_id", it) }
+    }
 
     fun stop() = sessionCall("chat.stop")
 

@@ -550,7 +550,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         when {
             !canSend -> Unit
             // The answer leaves the input only once the daemon takes it.
-            waiting -> viewModel.answer(message) { taken ->
+            waiting -> viewModel.answer(message, state.timeline.openQuestion()) { taken ->
                 if (taken && input.text.toString().trim() == message) input.clearText()
             }
             else -> {

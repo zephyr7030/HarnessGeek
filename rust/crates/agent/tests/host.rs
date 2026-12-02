@@ -635,6 +635,73 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
 }
 
 #[test]
+fn an_answer_for_a_question_no_longer_open_is_refused() {
+    let dir = scratch();
+    let ask = |call_id: &str, question: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"choices":[{{"index":0,"delta":{{"tool_calls":[{{"index":0,"id":"{call_id}","type":"function","function":{{"name":"ask_user","arguments":"{{\"question\":\"{question}\"}}"}}}}]}},"finish_reason":"tool_calls"}}]}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let (base_url, _) = serve(vec![
+        vec![ask("q1", "First?"), "[DONE]"],
+        vec![ask("q2", "Second?"), "[DONE]"],
+    ]);
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload).expect("known operation")
+    };
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "ask twice"})).unwrap();
+    wait_idle(&host);
+    call(
+        "chat.answer",
+        json!({"id": id, "text": "one", "call_id": "q1"}),
+    )
+    .unwrap();
+    wait_idle(&host);
+    // The first answer sent again arrives after the second question: it is refused, not
+    // recorded as the second one's answer.
+    let refused = call(
+        "chat.answer",
+        json!({"id": id, "text": "one", "call_id": "q1"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::StaleReference);
+    let answers: Vec<Value> = call("session.snapshot", json!({"id": id})).unwrap()["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|record| record["body"]["source"] == "answer")
+        .map(|record| record["body"]["answers_call"].clone())
+        .collect();
+    assert_eq!(answers, [json!("q1")]);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_refused_regeneration_keeps_the_model() {
     let dir = scratch();
     // One reply only: the second turn's request finds no server and keeps retrying.

@@ -234,6 +234,10 @@ data class Timeline(
         }?.let { (it.body as RecordBody.ToolCall).tool }
     }
 
+    /** The call id of the question still open: asked, and neither answered nor closed. */
+    fun openQuestion(): String? = items().lastOrNull { it is ChatItem.Ask && it.answer == null && !it.cancelled }
+        ?.let { (it as ChatItem.Ask).callId }
+
     fun items(): List<ChatItem> {
         val results = HashMap<String, Pair<Long, RecordBody.ToolResult>>()
         val answers = HashMap<String, String>()

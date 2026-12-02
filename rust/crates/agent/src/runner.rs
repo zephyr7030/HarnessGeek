@@ -657,7 +657,36 @@ pub fn asked_question(call: &ToolCall) -> Option<contract::AskUserInput> {
     }
 }
 
+/// The question open now: an asked `ask_user` call no answer or result closed yet, whether or
+/// not the turn has stopped to wait for it.
+pub fn open_question(records: &[TranscriptRecord]) -> Option<String> {
+    let (_, open_calls) = open_calls(records);
+    open_calls
+        .into_iter()
+        .find(|(_, asks)| *asks)
+        .map(|(id, _)| id)
+}
+
 pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
+    let (turn_open, open_calls) = open_calls(records);
+    let waiting = open_calls
+        .iter()
+        .find(|(_, asks)| *asks)
+        .map(|(id, _)| id.clone());
+    let others: Vec<String> = open_calls
+        .into_iter()
+        .filter(|(_, asks)| !asks)
+        .map(|(id, _)| id)
+        .collect();
+    match waiting {
+        Some(call_id) if others.is_empty() => SessionState::Waiting { call_id },
+        _ if turn_open || !others.is_empty() => SessionState::Interrupted { open_calls: others },
+        _ => SessionState::Idle,
+    }
+}
+
+/// Whether a turn is open, and its calls no result closed yet, each with whether it asks.
+fn open_calls(records: &[TranscriptRecord]) -> (bool, Vec<(String, bool)>) {
     let mut turn_open = false;
     let mut open_calls: Vec<(String, bool)> = Vec::new();
     for record in effective(records) {
@@ -696,20 +725,7 @@ pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
             _ => {}
         }
     }
-    let waiting = open_calls
-        .iter()
-        .find(|(_, asks)| *asks)
-        .map(|(id, _)| id.clone());
-    let others: Vec<String> = open_calls
-        .into_iter()
-        .filter(|(_, asks)| !asks)
-        .map(|(id, _)| id)
-        .collect();
-    match waiting {
-        Some(call_id) if others.is_empty() => SessionState::Waiting { call_id },
-        _ if turn_open || !others.is_empty() => SessionState::Interrupted { open_calls: others },
-        _ => SessionState::Idle,
-    }
+    (turn_open, open_calls)
 }
 
 /// Makes a loaded transcript valid again after the process ended mid-turn: open calls get a

@@ -268,7 +268,7 @@ impl AgentHost {
             "chat.answer" => id().and_then(|id| {
                 let message =
                     text("text").ok_or_else(|| DomainError::invalid("text is missing"))?;
-                self.answer(&id, message)
+                self.answer(&id, message, text("call_id"))
             }),
             "chat.retry" => id().and_then(|id| self.resume(&id)),
             "chat.edit" => id().and_then(|id| {
@@ -704,11 +704,29 @@ impl AgentHost {
         Ok(json!({"size": size + data.len() as u64}))
     }
 
-    fn answer(self: &Arc<Self>, id: &UuidV4, text: String) -> Result<Value, DomainError> {
+    /// Answers the open question. A `call` names the question answered: an answer sent for a
+    /// question that is no longer the open one is refused rather than given to the next.
+    fn answer(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        text: String,
+        call: Option<String>,
+    ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
-        if let Some(control) = lock(&live.run).as_ref() {
-            control.answer(text);
-            return Ok(json!({"accepted": true}));
+        {
+            let run = lock(&live.run);
+            if let Some(call) = &call
+                && runner::open_question(lock(&live.transcript).records()).as_ref() != Some(call)
+            {
+                return Err(DomainError::new(
+                    ErrorCode::StaleReference,
+                    "that question is no longer open",
+                ));
+            }
+            if let Some(control) = run.as_ref() {
+                control.answer(text);
+                return Ok(json!({"accepted": true}));
+            }
         }
         let answer = runner::answer_record(lock(&live.transcript).records(), text)?;
         self.start(id, answer)
