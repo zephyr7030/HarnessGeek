@@ -33,7 +33,7 @@
     <string name="chat_model">Model</string>
     <string name="chat_new">New chat</string>
     <string name="chat_no_model">Add a model provider in Settings first</string>
-    <string name="chat_placeholder">Message HarnessGeek (%1$s)…</string>
+    <string name="chat_placeholder">Message %1$s…</string>
     <string name="chat_queued">Queued</string>
     <string name="chat_rename">Rename</string>
     <string name="chat_result">Result</string>

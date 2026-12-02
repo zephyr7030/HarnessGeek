@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -64,6 +65,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -135,10 +137,11 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, edit: (Long, Strin
                     Text(attachmentLabel(name), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            val bubble = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp)
             Surface(
-                shape = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp),
+                shape = bubble,
                 color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.widthIn(max = 320.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                modifier = Modifier.widthIn(max = 320.dp).clip(bubble).combinedClickable(onClick = {}, onLongClick = { menu = true }),
             ) {
                 Text(item.text, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
             }
@@ -209,7 +212,7 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, viewModel: ChatVi
     val copy = rememberCopy()
     val context = LocalContext.current
     val share = stringResource(R.string.chat_export)
-    Box(Modifier.fillMaxWidth().combinedClickable(onClick = {}, onLongClick = { menu = true })) {
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = {}, onLongClick = { menu = true })) {
         Column {
             MarkdownText(item.text)
             if (!item.complete && !item.live) {
@@ -456,10 +459,38 @@ fun MarkdownText(source: String) {
                     Text(block.marker, modifier = Modifier.widthIn(min = 20.dp).padding(end = 6.dp), style = MaterialTheme.typography.bodyLarge)
                     Text(annotated(block.text, linkColor, codeBackground), style = MaterialTheme.typography.bodyLarge)
                 }
-                is Markdown.Block.Table -> Box(Modifier.horizontalScroll(rememberScrollState())) {
-                    Text(block.text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                }
+                is Markdown.Block.Table -> MarkdownTable(block, linkColor, codeBackground)
                 Markdown.Block.Rule -> HorizontalDivider()
+            }
+        }
+    }
+}
+
+/** A pipe table: columns sized to their longest cell, scrolling sideways when wide. */
+@Composable
+private fun MarkdownTable(table: Markdown.Block.Table, linkColor: Color, codeBackground: Color) {
+    val rows = listOf(table.header) + table.rows
+    val columns = rows.maxOf { it.size }
+    val widths = (0 until columns).map { column ->
+        val longest = rows.maxOf { row -> row.getOrNull(column)?.length ?: 0 }
+        (longest * 9 + 24).coerceIn(56, 240).dp
+    }
+    val border = MaterialTheme.colorScheme.outlineVariant
+    val shape = RoundedCornerShape(8.dp)
+    Box(Modifier.horizontalScroll(rememberScrollState()).clip(shape).border(1.dp, border, shape)) {
+        Column {
+            rows.forEachIndexed { index, row ->
+                if (index > 0) HorizontalDivider(Modifier.width(widths.fold(0.dp) { sum, width -> sum + width }), color = border)
+                Row(Modifier.background(if (index == 0) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)) {
+                    widths.forEachIndexed { column, width ->
+                        Text(
+                            annotated(Markdown.inline(row.getOrNull(column).orEmpty()), linkColor, codeBackground),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (index == 0) FontWeight.SemiBold else null,
+                            modifier = Modifier.width(width).padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
         }
     }

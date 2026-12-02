@@ -12,7 +12,8 @@ object Markdown {
         data class Code(val language: String, val text: String) : Block
         data class Quote(val text: List<Span>) : Block
         data class Item(val marker: String, val depth: Int, val text: List<Span>) : Block
-        data class Table(val text: String) : Block
+        /** A pipe table: its header cells, then each row's cells, as written. */
+        data class Table(val header: List<String>, val rows: List<List<String>>) : Block
         data object Rule : Block
     }
 
@@ -64,9 +65,12 @@ object Markdown {
                 }
                 trimmed.startsWith("|") -> {
                     flush()
-                    val rows = ArrayList<String>()
-                    while (index < lines.size && lines[index].trimStart().startsWith("|")) rows += lines[index++].trim()
-                    blocks += Block.Table(rows.joinToString("\n"))
+                    val rows = ArrayList<List<String>>()
+                    while (index < lines.size && lines[index].trimStart().startsWith("|")) {
+                        val row = lines[index++].trim()
+                        if (!TABLE_RULE.matches(row)) rows += row.trim('|').split('|').map(String::trim)
+                    }
+                    if (rows.isNotEmpty()) blocks += Block.Table(rows.first(), rows.drop(1))
                     continue
                 }
                 ITEM.matches(line) -> {
@@ -135,6 +139,7 @@ object Markdown {
         return spans
     }
 
+    private val TABLE_RULE = Regex("""\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?""")
     private val FENCE = Regex("""(`{3,}|~{3,})(.*)""")
     private val HEADING = Regex("""(#{1,6})\s+(.*)""")
     private val RULE = Regex("""(-{3,}|\*{3,}|_{3,})""")

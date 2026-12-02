@@ -9,11 +9,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material3.InputChip
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,18 +55,15 @@ import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -223,19 +226,28 @@ private fun ChatPage(
                 },
             )
         },
-        bottomBar = {
-            Column(Modifier.navigationBarsPadding().imePadding()) {
-                if (state.running) RunningBar(state, viewModel::stop)
-                InputArea(state, viewModel, openSettings)
-            }
-        },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        // The input floats over the conversation, which scrolls on beneath it: only its own
+        // rounded shape is drawn, so the messages show around its corners.
+        var inputHeight by remember { mutableIntStateOf(0) }
+        val inputSpace = with(LocalDensity.current) { inputHeight.toDp() }
+        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             val items = remember(state.timeline) { state.timeline.items() }
             if (items.isEmpty() && !state.loading) {
-                EmptyChat()
+                EmptyChat(Modifier.padding(bottom = inputSpace))
             } else {
-                Conversation(items, state, viewModel, openDiff)
+                Conversation(items, state, viewModel, openDiff, inputSpace)
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { inputHeight = it.height }
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                if (state.running) RunningBar(state, viewModel::stop)
+                InputArea(state, viewModel, openSettings)
             }
         }
     }
@@ -246,7 +258,13 @@ private fun ChatPage(
 }
 
 @Composable
-private fun Conversation(items: List<ChatItem>, state: ChatState, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+private fun Conversation(
+    items: List<ChatItem>,
+    state: ChatState,
+    viewModel: ChatViewModel,
+    openDiff: (List<Long>) -> Unit,
+    inputSpace: Dp,
+) {
     val list = rememberLazyListState()
     // The list runs bottom-up, so new content stays in view while the reader is at the end.
     val reversed = remember(items) { items.asReversed() }
@@ -262,7 +280,7 @@ private fun Conversation(items: List<ChatItem>, state: ChatState, viewModel: Cha
         state = list,
         reverseLayout = true,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = inputSpace + 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
         items(reversed, key = { it.key }) { item ->
@@ -272,9 +290,9 @@ private fun Conversation(items: List<ChatItem>, state: ChatState, viewModel: Cha
 }
 
 @Composable
-private fun EmptyChat() {
+private fun EmptyChat(modifier: Modifier) {
     Column(
-        Modifier.fillMaxSize(),
+        modifier.fillMaxSize(),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -298,13 +316,18 @@ private fun RunningBar(state: ChatState, stop: () -> Unit) {
         else -> stringResource(R.string.chat_running)
     }
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp),
+        Modifier
+            .padding(horizontal = 12.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Filled.Circle, null, Modifier.size(10.dp), tint = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Filled.Circle, null, Modifier.size(8.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
         Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        IconButton(onClick = stop) { Icon(Icons.Filled.Stop, stringResource(R.string.chat_stop)) }
+        RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), onClick = stop)
     }
 }
 
@@ -324,15 +347,8 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         uri?.let { files += viewModel.describe(it, image = false) }
     }
     val focus = remember { FocusRequester() }
-    val shape = RoundedCornerShape(24.dp)
-    val container = MaterialTheme.colorScheme.surfaceContainerHigh
     if (!state.hasModel && state.loaded) {
-        Surface(
-            onClick = openSettings,
-            shape = shape,
-            color = container,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
+        InputBox(Modifier.clickable(onClick = openSettings)) {
             Text(
                 stringResource(R.string.chat_no_model),
                 color = MaterialTheme.colorScheme.primary,
@@ -342,15 +358,10 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         return
     }
     if (!expanded) {
-        Surface(
-            onClick = { expanded = true },
-            shape = shape,
-            color = container,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Add, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(12.dp))
+        InputBox(Modifier.clickable { expanded = true }) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                RoundButton(Icons.Outlined.Add, stringResource(R.string.chat_attach), onClick = { expanded = true })
+                Spacer(Modifier.width(8.dp))
                 Text(stringResource(R.string.chat_tap_to_send), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -374,17 +385,17 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
-    Surface(shape = shape, color = container, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+    InputBox {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
             if (files.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     files.forEach { file ->
-                        InputChip(
-                            selected = false,
+                        Pill(
+                            label = file.name,
+                            leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                            trailing = Icons.Outlined.Close,
+                            trailingDescription = stringResource(R.string.chat_remove_attachment),
                             onClick = { files.remove(file) },
-                            label = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            leadingIcon = { Icon(if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile, null, Modifier.size(18.dp)) },
-                            trailingIcon = { Icon(Icons.Outlined.Close, stringResource(R.string.chat_remove_attachment), Modifier.size(18.dp)) },
                         )
                     }
                 }
@@ -392,7 +403,8 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             Box {
                 if (text.isEmpty()) {
                     Text(
-                        stringResource(R.string.chat_placeholder, state.modelRef?.substringAfter('/') ?: "—"),
+                        state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
+                            ?: stringResource(R.string.chat_tap_to_send),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -415,12 +427,19 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                         },
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 // Attachments go with a new message only, never with an answer or an interjection.
                 Box {
-                    IconButton(onClick = { attachMenu = true }, enabled = !waiting && !state.running) {
-                        Icon(Icons.Outlined.Add, stringResource(R.string.chat_attach))
-                    }
+                    RoundButton(
+                        Icons.Outlined.Add,
+                        stringResource(R.string.chat_attach),
+                        enabled = !waiting && !state.running,
+                        onClick = { attachMenu = true },
+                    )
                     DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_attach_image)) },
@@ -442,40 +461,25 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                         )
                     }
                 }
-                FilterChip(
+                Pill(
+                    label = stringResource(R.string.chat_thinking_switch),
                     selected = state.thinking && state.canThink,
-                    onClick = { viewModel.setThinking(!state.thinking) },
                     enabled = state.canThink,
-                    label = { Text(stringResource(R.string.chat_thinking_switch)) },
+                    onClick = { viewModel.setThinking(!state.thinking) },
                 )
-                AssistChip(
-                    onClick = { sheet = "model" },
-                    label = { Text(stringResource(R.string.chat_model)) },
-                    trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
-                )
-                AssistChip(
-                    onClick = { sheet = "agent" },
-                    label = { Text(stringResource(R.string.chat_agent)) },
-                    trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
-                )
+                Pill(label = stringResource(R.string.chat_model), trailing = Icons.Outlined.ExpandMore, onClick = { sheet = "model" })
+                Pill(label = stringResource(R.string.chat_agent), trailing = Icons.Outlined.ExpandMore, onClick = { sheet = "agent" })
                 Spacer(Modifier.weight(1f))
                 if (state.running && text.isBlank() && files.isEmpty()) {
-                    IconButton(onClick = viewModel::stop) { Icon(Icons.Filled.Stop, stringResource(R.string.chat_stop)) }
+                    RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
                 } else {
-                    val enabled = canSend
-                    IconButton(
+                    RoundButton(
+                        Icons.Filled.ArrowUpward,
+                        stringResource(if (state.running) R.string.chat_interject else R.string.chat_send),
+                        enabled = canSend,
+                        filled = true,
                         onClick = submit,
-                        enabled = enabled,
-                        modifier = Modifier.clip(CircleShape).background(
-                            if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        ),
-                    ) {
-                        Icon(
-                            Icons.Filled.ArrowUpward,
-                            stringResource(if (state.running) R.string.chat_interject else R.string.chat_send),
-                            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -515,6 +519,92 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
+}
+
+/** The input's frame: a rounded box with a hairline edge, nothing drawn outside its shape. */
+@Composable
+private fun InputBox(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(26.dp)
+    Box(
+        Modifier
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .then(modifier),
+    ) { content() }
+}
+
+/** A capsule in the input: a switch when [selected] is given, a menu or chip otherwise. */
+@Composable
+private fun Pill(
+    label: String,
+    selected: Boolean = false,
+    enabled: Boolean = true,
+    leading: ImageVector? = null,
+    trailing: ImageVector? = null,
+    trailingDescription: String? = null,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(50)
+    val colors = MaterialTheme.colorScheme
+    val content = when {
+        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+        selected -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    Row(
+        Modifier
+            .clip(shape)
+            .background(if (selected) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .border(1.dp, if (selected) colors.primary.copy(alpha = 0.5f) else colors.outlineVariant, shape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading?.let { Icon(it, null, Modifier.size(16.dp).padding(end = 2.dp), tint = content) }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 160.dp),
+        )
+        trailing?.let { Icon(it, trailingDescription, Modifier.padding(start = 2.dp).size(16.dp), tint = content) }
+    }
+}
+
+/** A round icon button: [filled] for send and stop, outlined for the rest. */
+@Composable
+private fun RoundButton(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    filled: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val background = when {
+        filled && enabled -> colors.primary
+        filled -> colors.surfaceContainerHighest
+        else -> Color.Transparent
+    }
+    val tint = when {
+        filled && enabled -> colors.onPrimary
+        enabled -> colors.onSurface
+        else -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+    }
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(background)
+            .then(if (filled) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, Modifier.size(20.dp), tint = tint) }
 }
 
 @Composable

@@ -25,6 +25,7 @@ class MarkdownTest {
             > quoted
             | a | b |
             |---|---|
+            | 1 | **2** |
             ---
             """.trimIndent(),
         )
@@ -37,7 +38,7 @@ class MarkdownTest {
                 Block.Item("1.", 0, listOf(Span("first"))),
                 Block.Code("sh", "echo hi"),
                 Block.Quote(listOf(Span("quoted"))),
-                Block.Table("| a | b |\n|---|---|"),
+                Block.Table(listOf("a", "b"), listOf(listOf("1", "**2**"))),
                 Block.Rule,
             ),
             blocks,
