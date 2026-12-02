@@ -181,4 +181,8 @@
         <item quantity="one">The %d later message after this reply is removed.</item>
         <item quantity="other">The %d later messages after this reply are removed.</item>
     </plurals>
+    <string name="session_running">Running</string>
+    <string name="session_queued">Queued</string>
+    <string name="session_waiting">Waiting for your answer</string>
+    <string name="session_automated">Started by an automation</string>
 </resources>

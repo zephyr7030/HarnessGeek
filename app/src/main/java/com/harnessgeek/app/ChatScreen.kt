@@ -1,5 +1,8 @@
 package com.harnessgeek.app
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -613,6 +616,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                     label = stringResource(R.string.chat_thinking_switch),
                     leading = Icons.Outlined.Lightbulb,
                     selected = state.thinking && state.canThink,
+                    role = Role.Switch,
                     // A switch applies from the next turn; a waiting turn is not over yet.
                     enabled = state.canThink && !waiting,
                     onClick = { viewModel.setThinking(!state.thinking) },
@@ -661,6 +665,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                                 Pill(
                                     label = agent.name,
                                     selected = agent.name == state.agentName,
+                                    role = Role.RadioButton,
                                     onClick = { viewModel.chooseAgent(agent.name) },
                                 )
                             }
@@ -812,6 +817,8 @@ private fun Pill(
     leading: ImageVector? = null,
     trailing: ImageVector? = null,
     trailingDescription: String? = null,
+    /** A switch (the thinking pill) or one choice of several: read out with its state. */
+    role: Role? = null,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(50)
@@ -826,7 +833,13 @@ private fun Pill(
             .clip(shape)
             .background(if (selected) colors.primaryContainer else Color.Transparent)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .then(
+                when (role) {
+                    Role.Switch -> Modifier.toggleable(value = selected, enabled = enabled, role = role) { onClick() }
+                    Role.RadioButton -> Modifier.selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
+                    else -> Modifier.clickable(enabled = enabled, onClick = onClick)
+                },
+            )
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -993,13 +1006,15 @@ private fun Drawer(
 
 @Composable
 private fun SessionBadge(session: SessionSummary) {
-    val (icon, tint) = when {
-        session.state == "running" || session.state == "queued" -> Icons.Filled.Circle to MaterialTheme.colorScheme.primary
-        session.state == "waiting" -> Icons.Filled.Contrast to WaitingColor
-        session.automated -> Icons.Outlined.Schedule to MaterialTheme.colorScheme.onSurfaceVariant
+    // The badge's meaning is read out with the row, not only shown as a colour.
+    val (icon, tint, meaning) = when {
+        session.state == "running" -> Triple(Icons.Filled.Circle, MaterialTheme.colorScheme.primary, R.string.session_running)
+        session.state == "queued" -> Triple(Icons.Filled.Circle, MaterialTheme.colorScheme.primary, R.string.session_queued)
+        session.state == "waiting" -> Triple(Icons.Filled.Contrast, WaitingColor, R.string.session_waiting)
+        session.automated -> Triple(Icons.Outlined.Schedule, MaterialTheme.colorScheme.onSurfaceVariant, R.string.session_automated)
         else -> return
     }
-    Icon(icon, null, Modifier.size(if (icon == Icons.Filled.Circle) 10.dp else 16.dp), tint = tint)
+    Icon(icon, stringResource(meaning), Modifier.size(if (icon == Icons.Filled.Circle) 10.dp else 16.dp), tint = tint)
     Spacer(Modifier.width(10.dp))
 }
 

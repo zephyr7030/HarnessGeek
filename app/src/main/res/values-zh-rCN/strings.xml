@@ -175,4 +175,8 @@
     <plurals name="chat_regenerate_removes">
         <item quantity="other">这条回复之后的 %d 条消息会被移除。</item>
     </plurals>
+    <string name="session_running">运行中</string>
+    <string name="session_queued">排队中</string>
+    <string name="session_waiting">等待回答</string>
+    <string name="session_automated">自动化发起</string>
 </resources>
