@@ -306,6 +306,9 @@ impl AgentHost {
                 .ok_or_else(|| DomainError::invalid("kind is required"))
                 .and_then(|kind| self.storage_clear(kind)),
             "skills.list" => self.skills_view(),
+            "files.list" => text("path")
+                .ok_or_else(|| DomainError::invalid("path is missing"))
+                .and_then(|path| list_directory(Path::new(&path))),
             _ => return None,
         })
     }
@@ -612,10 +615,16 @@ impl AgentHost {
         let live = self.open(id)?;
         let blobs = self.sessions.blobs(id);
         for name in &attachments {
-            if !is_upload_name(name) || !blobs.join(name).is_file() {
+            // An upload in the session's blobs, or a file on the phone named by its full path.
+            let found = if is_device_file(name) {
+                Path::new(name).is_file()
+            } else {
+                is_upload_name(name) && blobs.join(name).is_file()
+            };
+            if !found {
                 return Err(DomainError::new(
                     ErrorCode::NotFound,
-                    "an attachment was not uploaded",
+                    "an attachment was not uploaded or no longer exists",
                 ));
             }
         }
@@ -1706,6 +1715,10 @@ fn shrink_record(mut record: Value, room: usize) -> Value {
 
 /// A blob as the model gets it: an image it can see, or text standing in for it.
 fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
+    // A file picked on the phone reaches the model as its path, which its tools can open.
+    if is_device_file(name) {
+        return Part::Text(format!("[attached file: {name}]"));
+    }
     let path = blobs.join(name);
     // A file the user sent as a file stays a file, whatever its extension.
     let extension = Path::new(name)
@@ -1843,6 +1856,70 @@ impl Usage {
 }
 
 /// The regular files directly in `directory`, with their sizes; none when it is missing.
+/// An attachment the App's file picker named by its full path on the phone, not an upload.
+fn is_device_file(name: &str) -> bool {
+    Path::new(name).is_absolute()
+}
+
+/// The most entries one folder listing returns; the rest are reported as left out.
+const LIST_LIMIT: usize = 3000;
+
+/// One folder for the App's file picker (ui.md §2.2): folders first, then files, each by name.
+/// The daemon runs as root, so the picker sees the same files as the agent.
+fn list_directory(path: &Path) -> Result<Value, DomainError> {
+    if !path.is_absolute() {
+        return Err(DomainError::invalid("path must be absolute"));
+    }
+    let read = std::fs::read_dir(path)
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    for entry in read.flatten() {
+        // A name that is not UTF-8 cannot be named back to the daemon, so it is not offered.
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if entries.len() == LIST_LIMIT {
+            truncated = true;
+            break;
+        }
+        // Links are followed: a link to a folder opens like a folder.
+        let metadata = std::fs::metadata(entry.path()).ok();
+        let folder = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let modified_ms = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64);
+        entries.push((
+            folder,
+            name,
+            (!folder)
+                .then(|| metadata.as_ref().map(std::fs::Metadata::len))
+                .flatten(),
+            modified_ms,
+        ));
+    }
+    entries.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.to_lowercase().cmp(&right.1.to_lowercase()))
+    });
+    let entries: Vec<Value> = entries
+        .into_iter()
+        .map(|(folder, name, size, modified_ms)| {
+            json!({"name": name, "dir": folder, "size": size, "modified_ms": modified_ms})
+        })
+        .collect();
+    Ok(json!({
+        "path": path.to_string_lossy(),
+        "parent": path.parent().map(|parent| parent.to_string_lossy().into_owned()),
+        "entries": entries,
+        "truncated": truncated,
+    }))
+}
+
 fn files_in(directory: &Path) -> impl Iterator<Item = (String, u64)> {
     std::fs::read_dir(directory)
         .into_iter()

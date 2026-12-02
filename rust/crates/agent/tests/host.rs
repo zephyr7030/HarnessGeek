@@ -702,6 +702,79 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
 }
 
 #[test]
+fn a_file_picked_on_the_phone_reaches_the_model_as_its_path() {
+    let dir = scratch();
+    let picked = dir.join("picked");
+    std::fs::create_dir_all(picked.join("b")).unwrap();
+    std::fs::write(picked.join("a.txt"), "hello").unwrap();
+    std::fs::write(picked.join("C.md"), "# c").unwrap();
+    let (base_url, bodies) = serve(vec![vec![
+        r#"{"choices":[{"index":0,"delta":{"content":"read it"},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ]]);
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| {
+        host.handle(operation, &payload).expect("known operation")
+    };
+    // Folders first, then files, each by name whatever its case.
+    let listing = call("files.list", json!({"path": picked.to_str().unwrap()})).unwrap();
+    let names: Vec<&str> = listing["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["b", "a.txt", "C.md"]);
+    assert_eq!(listing["entries"][0]["dir"], true);
+    assert_eq!(listing["entries"][1]["size"], 5);
+    assert!(call("files.list", json!({"path": "relative"})).is_err());
+
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": true, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = picked.join("a.txt").to_str().unwrap().to_owned();
+    let missing = picked.join("gone.txt").to_str().unwrap().to_owned();
+    let refused = call(
+        "chat.send",
+        json!({"id": id, "text": "read this", "attachments": [missing]}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotFound);
+    call(
+        "chat.send",
+        json!({"id": id, "text": "read this", "attachments": [file]}),
+    )
+    .unwrap();
+    wait_idle(&host);
+    let request: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert!(
+        request["messages"]
+            .to_string()
+            .contains(&format!("[attached file: {}]", file.replace('\\', "\\\\"))),
+        "{request}"
+    );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_refused_regeneration_keeps_the_model() {
     let dir = scratch();
     // One reply only: the second turn's request finds no server and keeps retrying.
