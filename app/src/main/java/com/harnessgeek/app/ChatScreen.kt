@@ -212,7 +212,6 @@ fun ChatRoute(
                 Box(Modifier.weight(1f)) { page() }
             }
         } else {
-            BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
             // The drawer takes the screen as soon as it starts to move: focus and keyboard leave the input.
             val focusManager = LocalFocusManager.current
             LaunchedEffect(drawerState) {
@@ -228,7 +227,8 @@ fun ChatRoute(
             }
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                drawerContent = { ModalDrawerSheet(Modifier.widthIn(max = 320.dp)) { drawer() } },
+                // Given the drawer's state, the sheet follows a predictive back gesture and closes on it.
+                drawerContent = { ModalDrawerSheet(drawerState, Modifier.widthIn(max = 320.dp)) { drawer() } },
             ) { page() }
         }
     }

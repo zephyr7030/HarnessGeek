@@ -26,6 +26,7 @@ import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.settings.AboutRoute
 import com.harnessgeek.ui.settings.LicensesRoute
 import com.harnessgeek.ui.theme.HarnessGeekTheme
+import androidx.navigationevent.NavigationEvent
 import kotlinx.serialization.Serializable
 
 @Serializable data object Chat : NavKey
@@ -49,6 +50,13 @@ private val PushTransition = ContentTransform(
 private val PopTransition = ContentTransform(
     targetContentEnter = EnterTransition.None,
     initialContentExit = slideOutHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> width },
+    targetContentZIndex = -1f,
+)
+
+/** A back gesture from the right edge slides the page out to the left, the way the finger goes. */
+private val PopLeftTransition = ContentTransform(
+    targetContentEnter = EnterTransition.None,
+    initialContentExit = slideOutHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> -width },
     targetContentZIndex = -1f,
 )
 
@@ -81,7 +89,7 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
             ),
             transitionSpec = { PushTransition },
             popTransitionSpec = { PopTransition },
-            predictivePopTransitionSpec = { PopTransition },
+            predictivePopTransitionSpec = { edge -> if (edge == NavigationEvent.EDGE_RIGHT) PopLeftTransition else PopTransition },
             entryProvider = entryProvider {
                 entry<Chat> {
                     if (!state.ready) {
