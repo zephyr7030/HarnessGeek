@@ -84,6 +84,8 @@ pub struct TurnDeviceFacts {
     pub network: Option<String>,
 }
 
+/// Lock order: `run`, then `transcript`, then `running`. Never take `run` while holding
+/// `transcript`.
 struct Live {
     transcript: Mutex<Transcript>,
     /// Present while a run is queued or running.
@@ -297,6 +299,7 @@ impl AgentHost {
         let mut sessions = Vec::new();
         for (id, meta) in self.sessions.list()? {
             let live = self.open(&id)?;
+            let state = self.state_name(&live);
             let transcript = lock(&live.transcript);
             let updated_ms = transcript
                 .records()
@@ -310,7 +313,7 @@ impl AgentHost {
                 "thinking": meta.thinking,
                 "created_ms": meta.created_ms,
                 "updated_ms": updated_ms,
-                "state": self.state_name(&live, transcript.records()),
+                "state": state,
                 "source": first_source(transcript.records()),
             }));
         }
@@ -442,6 +445,7 @@ impl AgentHost {
     fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
         let meta = self.sessions.meta(id)?;
         let live = self.open(id)?;
+        let state = self.state_name(&live);
         let transcript = lock(&live.transcript);
         let records = transcript.records();
         let end = before_seq.map_or(records.len(), |before| {
@@ -451,7 +455,7 @@ impl AgentHost {
         Ok(json!({
             "meta": meta,
             "seq": transcript.next_seq() - 1,
-            "state": self.state_name(&live, records),
+            "state": state,
             "records": records[start..end].iter().map(app_view).collect::<Vec<_>>(),
             "more": start > 0,
         }))
@@ -1288,15 +1292,18 @@ impl AgentHost {
         Ok(session)
     }
 
-    fn state_name(&self, live: &Live, records: &[TranscriptRecord]) -> &'static str {
-        if lock(&live.run).is_some() {
+    /// Takes the run lock before the transcript's, the order every path that starts or ends a
+    /// run uses; callers must not hold the transcript.
+    fn state_name(&self, live: &Live) -> &'static str {
+        let run = lock(&live.run);
+        if run.is_some() {
             return if *lock(&live.running) {
                 "running"
             } else {
                 "queued"
             };
         }
-        match runner::session_state(records) {
+        match runner::session_state(lock(&live.transcript).records()) {
             SessionState::Waiting { .. } => "waiting",
             SessionState::Idle | SessionState::Interrupted { .. } => "idle",
         }
