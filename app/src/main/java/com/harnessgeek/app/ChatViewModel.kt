@@ -310,7 +310,7 @@ class ChatViewModel(
 
     /** Uploads one attachment in chunks small enough for a link frame; returns its name. */
     private suspend fun upload(id: String, file: PreparedAttachment): String {
-        val upload = connection.call("attachments.begin", buildJsonObject { put("id", id); put("name", file.name) })
+        val upload = connection.call("attachments.begin", buildJsonObject { put("id", id); put("name", file.name); put("image", file.image) })
             .text("upload") ?: throw IOException("the daemon returned no upload name")
         var offset = 0
         while (offset < file.bytes.size) {

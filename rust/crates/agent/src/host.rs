@@ -31,7 +31,10 @@ pub const MAX_RUNNING: usize = 4;
 /// One attachment's limit (architecture.md §6).
 const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
 /// Uploaded attachments are named apart from the screenshots in the same folder.
+/// An upload the user sent as a file: the model gets its path, whatever its extension.
 const UPLOAD_PREFIX: &str = "att-";
+/// An upload the user sent as an image (scaled by the App): the model sees it.
+const IMAGE_UPLOAD_PREFIX: &str = "img-";
 /// The model facts the module ships, generated from models.dev when the module is built.
 const MODEL_CATALOG: &str = "catalog/models.json";
 /// Sessions kept open while idle; see `open`.
@@ -234,7 +237,7 @@ impl AgentHost {
             }),
             "attachments.begin" => id().and_then(|id| {
                 let name = text("name").ok_or_else(|| DomainError::invalid("name is missing"))?;
-                self.begin_upload(&id, &name)
+                self.begin_upload(&id, &name, payload["image"] == true)
             }),
             "attachments.append" => id().and_then(|id| {
                 let upload = upload_name(payload)?;
@@ -414,7 +417,7 @@ impl AgentHost {
         for (id, _) in self.sessions.list()? {
             let blobs = self.sessions.blobs(&id);
             for (name, size) in files_in(&blobs) {
-                if name.starts_with(UPLOAD_PREFIX) {
+                if is_upload(&name) {
                     attachments.add(size);
                 } else {
                     screenshots.add(size);
@@ -451,7 +454,7 @@ impl AgentHost {
                 "screenshots" | "attachments" => {
                     let blobs = self.sessions.blobs(&id);
                     for (name, size) in files_in(&blobs) {
-                        if name.starts_with(UPLOAD_PREFIX) == (kind == "attachments")
+                        if is_upload(&name) == (kind == "attachments")
                             && std::fs::remove_file(blobs.join(&name)).is_ok()
                         {
                             removed.add(size);
@@ -600,7 +603,7 @@ impl AgentHost {
     }
 
     /// Starts an upload into the session's blobs; the name it returns is the attachment's.
-    fn begin_upload(&self, id: &UuidV4, name: &str) -> Result<Value, DomainError> {
+    fn begin_upload(&self, id: &UuidV4, name: &str, image: bool) -> Result<Value, DomainError> {
         self.sessions.meta(id)?;
         let blobs = self.sessions.blobs(id);
         std::fs::create_dir_all(&blobs).map_err(|error| {
@@ -611,7 +614,12 @@ impl AgentHost {
             )
         })?;
         let upload = format!(
-            "{UPLOAD_PREFIX}{}-{}",
+            "{}{}-{}",
+            if image {
+                IMAGE_UPLOAD_PREFIX
+            } else {
+                UPLOAD_PREFIX
+            },
             &uuid::Uuid::new_v4().simple().to_string()[..8],
             safe_file_name(name)
         );
@@ -1531,10 +1539,12 @@ fn app_view(record: &TranscriptRecord) -> Value {
 /// A blob as the model gets it: an image it can see, or text standing in for it.
 fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
     let path = blobs.join(name);
-    let media_type = match Path::new(name)
+    // A file the user sent as a file stays a file, whatever its extension.
+    let extension = Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
-    {
+        .filter(|_| !name.starts_with(UPLOAD_PREFIX));
+    let media_type = match extension {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),
         Some("webp") => Some("image/webp"),
@@ -1695,8 +1705,12 @@ fn tree_usage(directory: &Path) -> Usage {
     usage
 }
 
+fn is_upload(name: &str) -> bool {
+    name.starts_with(UPLOAD_PREFIX) || name.starts_with(IMAGE_UPLOAD_PREFIX)
+}
+
 fn is_upload_name(name: &str) -> bool {
-    name.starts_with(UPLOAD_PREFIX)
+    is_upload(name)
         && !name.ends_with(".part")
         && name
             .chars()
@@ -1724,4 +1738,31 @@ fn not_running() -> DomainError {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_images_and_screenshots_reach_the_model_as_images() {
+        let blobs = std::env::temp_dir().join(format!(
+            "harnessgeek-blobs-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&blobs).unwrap();
+        for name in [
+            "att-0123abcd-photo.png",
+            "img-0123abcd-photo.png",
+            "shot.png",
+        ] {
+            std::fs::write(blobs.join(name), b"png").unwrap();
+        }
+        let is_image = |name: &str| matches!(resolve_blob(&blobs, true, name), Part::Image { .. });
+        assert!(!is_image("att-0123abcd-photo.png"));
+        assert!(is_image("img-0123abcd-photo.png"));
+        assert!(is_image("shot.png"));
+        assert!(is_upload_name("img-0123abcd-photo.png"));
+        std::fs::remove_dir_all(blobs).unwrap();
+    }
 }

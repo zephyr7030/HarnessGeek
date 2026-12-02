@@ -13,8 +13,8 @@ import kotlinx.coroutines.withContext
 /** A file the user picked for the next message, not read yet. */
 data class PendingAttachment(val uri: Uri, val name: String, val image: Boolean)
 
-/** An attachment ready to upload: its file name and bytes. */
-class PreparedAttachment(val name: String, val bytes: ByteArray)
+/** An attachment ready to upload: its file name, bytes, and whether it goes as an image. */
+class PreparedAttachment(val name: String, val bytes: ByteArray, val image: Boolean)
 
 /**
  * Reads picked files for upload (architecture.md §6): an image is scaled so its long edge is at
@@ -47,7 +47,7 @@ class AttachmentReader(private val resolver: ContentResolver) {
             }
             output.toByteArray()
         } ?: throw IOException("${attachment.name}: cannot be read")
-        return PreparedAttachment(attachment.name, bytes)
+        return PreparedAttachment(attachment.name, bytes, attachment.image)
     }
 
     private fun image(attachment: PendingAttachment, type: String): PreparedAttachment {
@@ -65,7 +65,7 @@ class AttachmentReader(private val resolver: ContentResolver) {
         bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
         bitmap.recycle()
         val base = attachment.name.substringBeforeLast('.')
-        return PreparedAttachment("$base.${if (png) "png" else "jpg"}", output.toByteArray())
+        return PreparedAttachment("$base.${if (png) "png" else "jpg"}", output.toByteArray(), image = true)
     }
 
     companion object {
@@ -76,5 +76,5 @@ class AttachmentReader(private val resolver: ContentResolver) {
     }
 }
 
-/** An uploaded attachment's name as the user gave it, without the daemon's `att-xxxxxxxx-` prefix. */
-fun attachmentLabel(name: String): String = Regex("^att-[0-9a-f]{8}-").replace(name.substringAfterLast('/'), "")
+/** An uploaded attachment's name as the user gave it, without the daemon's `att-`/`img-xxxxxxxx-` prefix. */
+fun attachmentLabel(name: String): String = Regex("^(att|img)-[0-9a-f]{8}-").replace(name.substringAfterLast('/'), "")
