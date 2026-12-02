@@ -294,12 +294,13 @@ private fun ChatPage(
                             }
                         }
                         if (started == null || total >= 0) return@awaitEachGesture
-                        horizontalDrag(started.id) { change ->
+                        // False when another gesture took the pointer: then the swipe did not finish.
+                        val finished = horizontalDrag(started.id) { change ->
                             total += change.positionChange().x
                             change.consume()
                             scope.launch { offset.snapTo((total * SWIPE_FOLLOW).coerceIn(-threshold, 0f)) }
                         }
-                        if (total < -threshold) viewModel.newChat()
+                        if (finished && total < -threshold) viewModel.newChat()
                         scope.launch { offset.animateTo(0f) }
                     }
                 },
