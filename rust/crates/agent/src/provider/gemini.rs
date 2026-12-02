@@ -131,7 +131,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
 /// its own part. Unsigned thoughts are summaries Gemini does not need again.
 fn model_parts(thinking: &[ThinkingBlock], text: &str, tool_calls: &[ToolCall]) -> Vec<Value> {
     let mut parts = Vec::new();
-    let mut text_signature = None;
+    let mut text_parts = Vec::new();
     let mut call_signatures = HashMap::new();
     for block in thinking {
         match block {
@@ -142,22 +142,34 @@ fn model_parts(thinking: &[ThinkingBlock], text: &str, tool_calls: &[ToolCall]) 
             ThinkingBlock::Signature {
                 signature,
                 call_id: Some(call_id),
+                ..
             } => {
                 call_signatures.insert(call_id.as_str(), signature);
             }
             ThinkingBlock::Signature {
                 signature,
                 call_id: None,
-            } => text_signature = Some(signature),
+                text_end,
+            } => text_parts.push((signature, *text_end)),
             ThinkingBlock::Thinking { .. } | ThinkingBlock::Redacted { .. } => {}
         }
     }
-    if !text.is_empty() || text_signature.is_some() {
-        let mut part = json!({"text": text});
-        if let Some(signature) = text_signature {
-            part["thoughtSignature"] = json!(signature);
+    // Each signed text part goes back as it came, its signature on it; unsigned text after
+    // the last one is a part of its own.
+    let mut start = 0;
+    for (signature, end) in text_parts {
+        let mut end = end
+            .and_then(|end| usize::try_from(end).ok())
+            .unwrap_or(text.len())
+            .clamp(start, text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
-        parts.push(part);
+        parts.push(json!({"text": &text[start..end], "thoughtSignature": signature}));
+        start = end;
+    }
+    if start < text.len() {
+        parts.push(json!({"text": &text[start..]}));
     }
     for call in tool_calls {
         let args = match &call.arguments {
@@ -314,6 +326,7 @@ impl ProtocolStream for Stream {
                     self.thinking.push(ThinkingBlock::Signature {
                         signature: signature.to_owned(),
                         call_id: Some(id.clone()),
+                        text_end: None,
                     });
                 }
                 let arguments = match &call["args"] {
@@ -330,10 +343,13 @@ impl ProtocolStream for Stream {
                     sink(StreamEvent::Text(text));
                     self.text.push_str(text);
                 }
+                // A signature closes the text part it arrived on; the stream's chunks before
+                // it are that part's text.
                 if let Some(signature) = signature {
                     self.thinking.push(ThinkingBlock::Signature {
                         signature: signature.to_owned(),
                         call_id: None,
+                        text_end: Some(self.text.len() as u64),
                     });
                 }
             }
@@ -400,6 +416,39 @@ mod tests {
             let _ = stream.accept(chunk, &mut |event| seen.push(format!("{event:?}")));
         }
         seen
+    }
+
+    #[test]
+    fn signed_text_parts_go_back_one_by_one() {
+        let mut stream = Stream::default();
+        feed(
+            &mut stream,
+            &[
+                r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"first "},{"text":"part","thoughtSignature":"T1"}]}}]}"#,
+                r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"second","thoughtSignature":"T2"},{"text":" tail"}]},"finishReason":"STOP"}]}"#,
+            ],
+        );
+        let completion = stream.finish(None).unwrap();
+        assert_eq!(completion.text, "first partsecond tail");
+        let parts = model_parts(&completion.thinking, &completion.text, &[]);
+        assert_eq!(
+            parts,
+            [
+                json!({"text": "first part", "thoughtSignature": "T1"}),
+                json!({"text": "second", "thoughtSignature": "T2"}),
+                json!({"text": " tail"}),
+            ]
+        );
+        // A signature stored before parts were told apart still covers the whole text.
+        let old = [ThinkingBlock::Signature {
+            signature: "T".into(),
+            call_id: None,
+            text_end: None,
+        }];
+        assert_eq!(
+            model_parts(&old, "all", &[]),
+            [json!({"text": "all", "thoughtSignature": "T"})]
+        );
     }
 
     #[test]

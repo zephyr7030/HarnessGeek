@@ -152,7 +152,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   - Gemini（2026-12-02 查阅 ai.google.dev 的 generate-content、thinking、models）：`POST {地址}/models/{模型}:streamGenerateContent?alt=sse`，
     密钥放 `x-goog-api-key`；工具用 `functionDeclarations` 的 `parametersJsonSchema`；思考签名 `thoughtSignature` 可能出现在
     任何 part 上，原样放回同一个 part 回传（带签名的思考块存在思考块里，正文和函数调用上的签名存为 `signature` 思考块，
-    记下所属调用 id）；Gemini 没给 id 的函数调用由本地生成 id，回传时不带。未用真实密钥验证过。
+    记下所属调用 id 或该正文 part 在正文中的结束位置，回传时正文按签名逐段还原成各自的 part）；Gemini 没给 id 的函数调用由本地生成 id，回传时不带。未用真实密钥验证过。
 
 ### 4.2 会话原文
 

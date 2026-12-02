@@ -102,11 +102,14 @@ pub enum ThinkingBlock {
     /// An Anthropic `redacted_thinking` block.
     Redacted { data: String },
     /// A Gemini thought signature on a text part (`call_id` absent) or on the function call
-    /// `call_id`, sent back on that same part.
+    /// `call_id`, sent back on that same part. A text part's signature names where in the
+    /// reply's text that part ends (`text_end`, bytes); absent, it ends with the text.
     Signature {
         signature: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         call_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_end: Option<u64>,
     },
 }
 
