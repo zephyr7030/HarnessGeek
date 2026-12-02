@@ -306,6 +306,39 @@ async fn a_tool_the_agent_lacks_is_refused_not_run() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_the_first_question_of_a_reply_waits() {
+    let fixture = Fixture::new("plan it");
+    let model = Scripted::new(vec![reply("", &[("q1", "ask_user"), ("q2", "ask_user")])]);
+    let tools = tools(Duration::ZERO);
+    let outcome = run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        TurnOutcome::Waiting {
+            call_id: "q1".into()
+        }
+    );
+    let mut transcript = fixture.transcript.lock().unwrap();
+    assert!(transcript.records().iter().any(|record| matches!(
+        &record.body,
+        RecordBody::ToolResult { call_id, outcome: ToolOutcome::Error, .. } if call_id == "q2"
+    )));
+    assert_eq!(
+        session_state(transcript.records()),
+        SessionState::Waiting {
+            call_id: "q1".into()
+        }
+    );
+    // The one answer the App sends pairs with the question that waits.
+    let answer = answer_record(transcript.records(), "yes".into()).unwrap();
+    transcript.append(0, None, answer).unwrap();
+    // Every call has its result, so the next request can be made.
+    let resolve = |name: &str| Part::Text(name.to_owned());
+    assert!(agent::context::messages(transcript.records(), &resolve, 0).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn retried_attempts_leave_no_partial_output_and_honour_retry_after() {
     let fixture = Fixture::new("hi");
     let model = Scripted::new(vec![

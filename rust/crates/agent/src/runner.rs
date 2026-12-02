@@ -395,12 +395,18 @@ pub async fn run_turn(
         for call in &completion.tool_calls {
             // The agent's tool list binds what runs, not only what the model is shown.
             let enabled = setup.tools.iter().any(|spec| spec.name == call.name);
-            if call.name == ASK_USER && setup.can_ask && enabled {
+            // One question at a time: an answer names the call it answers, and the App shows
+            // one card to answer.
+            if call.name == ASK_USER && setup.can_ask && enabled && waiting.is_none() {
                 waiting = Some(call.id.clone());
                 continue;
             }
             let output = if !enabled {
                 error_output(&format!("{} is not one of this agent's tools", call.name))
+            } else if call.name == ASK_USER && setup.can_ask {
+                error_output(
+                    "only one ask_user per reply: this question was not shown; ask it after the                      user answers the first",
+                )
             } else if call.name == ASK_USER {
                 error_output(
                     "ask_user is not available in automation runs; stop and explain why instead",
