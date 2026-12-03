@@ -267,7 +267,7 @@ agents/<名字>.md          用户智能体；与内置同名时覆盖内置，�
 skills/<名字>/SKILL.md    用户 skill
 tool-home/                Java 类工具的 HOME 和临时目录；apktool 由包装脚本用文件锁串行执行
 sessions/<会话 id>/
-    meta.json             标题、智能体、模型、状态、来源、时间
+    meta.json             标题、标题来源（旧文件按默认标题读取）、智能体、模型、状态、来源、时间
     transcript.jsonl      原文（§4.2）
     blobs/                截图、附件（截图到期删除，上下文中以文字占位代替）
 ```

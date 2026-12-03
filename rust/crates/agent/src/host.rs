@@ -5,14 +5,13 @@
 use crate::catalog::{self, AgentDef, SkillSource};
 use crate::compact;
 use crate::prompt::{self, FixedFacts, TurnFacts};
-use crate::provider::ToolCall;
-use crate::provider::{Part, StreamEvent};
+use crate::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
 use crate::runner::{
     self, Control, Events, HttpModel, Session, SessionState, TurnOutcome, TurnSetup, user_record,
 };
-use crate::runner::{BoxFuture, ToolOutput, Tools};
+use crate::runner::{BoxFuture, Model, ToolOutput, Tools};
 use crate::settings::{ConfigStore, Providers, Settings};
-use crate::store::{SessionMeta, SessionStore, Transcript};
+use crate::store::{SessionMeta, SessionStore, TitleOrigin, Transcript};
 use crate::tools::{self, RuntimePort, RuntimeTools, tool_specs};
 use contract::{ErrorCode, TranscriptRecord, UserSource, UuidV4};
 use domain::DomainError;
@@ -180,7 +179,7 @@ impl AgentHost {
             "sessions.rename" => id().and_then(|id| {
                 let title =
                     text("title").ok_or_else(|| DomainError::invalid("title is missing"))?;
-                self.update_meta(&id, |meta| meta.title = title)
+                self.rename(&id, title)
             }),
             // A switch applies from the next turn; a turn waiting for an answer is not over, and
             // its answer would run on the new choice (architecture.md §4.1).
@@ -371,6 +370,11 @@ impl AgentHost {
         title: Option<String>,
     ) -> Result<UuidV4, DomainError> {
         let meta = SessionMeta {
+            title_origin: if title.as_ref().is_some_and(|title| !title.is_empty()) {
+                TitleOrigin::Manual
+            } else {
+                TitleOrigin::Default
+            },
             title: title.unwrap_or_default(),
             agent: agent.unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
             model,
@@ -387,11 +391,19 @@ impl AgentHost {
         id: &UuidV4,
         change: impl FnOnce(&mut SessionMeta),
     ) -> Result<Value, DomainError> {
-        let mut meta = self.sessions.meta(id)?;
-        change(&mut meta);
-        self.sessions.save_meta(id, &meta)?;
+        self.sessions.change_meta(id, |meta| {
+            change(meta);
+            true
+        })?;
         self.sessions_changed();
         Ok(json!({"saved": true}))
+    }
+
+    fn rename(&self, id: &UuidV4, title: String) -> Result<Value, DomainError> {
+        self.update_meta(id, |meta| {
+            meta.title = title;
+            meta.title_origin = TitleOrigin::Manual;
+        })
     }
 
     fn delete(&self, id: &UuidV4) -> Result<Value, DomainError> {
@@ -864,9 +876,10 @@ impl AgentHost {
                 }
             }
             if model.is_some() {
-                let mut meta = self.sessions.meta(id)?;
-                meta.model = model;
-                self.sessions.save_meta(id, &meta)?;
+                self.sessions.change_meta(id, |meta| {
+                    meta.model = model;
+                    true
+                })?;
             }
             if let Some(to_seq) = rewind_to {
                 let appended = transcript.append(
@@ -889,11 +902,13 @@ impl AgentHost {
                 self.emit_record(id, appended);
                 // An untitled conversation is named after its first message; the user can rename it.
                 if let Some(title) = title {
-                    let mut meta = self.sessions.meta(id)?;
-                    if meta.title.is_empty() {
+                    self.sessions.change_meta(id, |meta| {
+                        if !meta.title.is_empty() || meta.title_origin != TitleOrigin::Default {
+                            return false;
+                        }
                         meta.title = title;
-                        self.sessions.save_meta(id, &meta)?;
-                    }
+                        true
+                    })?;
                 }
             }
             let control = Arc::new(Control::default());
@@ -1003,7 +1018,7 @@ impl AgentHost {
     async fn run(
         self: &Arc<Self>,
         id: &UuidV4,
-        live: &Live,
+        live: &Arc<Live>,
         control: &Control,
     ) -> Result<TurnOutcome, DomainError> {
         let meta = self.sessions.meta(id)?;
@@ -1126,7 +1141,71 @@ impl AgentHost {
             events: &events,
             control,
         };
-        runner::run_turn(&session, &setup, &model, &summary_model, &tools).await
+        let outcome = runner::run_turn(&session, &setup, &model, &summary_model, &tools).await?;
+        if matches!(outcome, TurnOutcome::Completed)
+            && meta.title_origin == TitleOrigin::Default
+            && let Some(input) = first_title_input(lock(&live.transcript).records())
+        {
+            self.spawn_title(id.clone(), Arc::clone(live), model, input);
+        }
+        Ok(outcome)
+    }
+
+    fn spawn_title(
+        self: &Arc<Self>,
+        id: UuidV4,
+        live: Arc<Live>,
+        mut model: HttpModel,
+        input: TitleInput,
+    ) {
+        let host = Arc::clone(self);
+        self.reactor.spawn(async move {
+            model.spec.max_output = model.spec.max_output.min(TITLE_OUTPUT_TOKENS);
+            let contents =
+                json!({"first_message": input.user, "last_reply": input.answer}).to_string();
+            let messages = [Message::User(vec![Part::Text(contents)])];
+            let request = ChatRequest {
+                session_id: id.as_str(),
+                system: TITLE_PROMPT,
+                messages: &messages,
+                tools: &[],
+                thinking: false,
+            };
+            let mut ignore = |_: StreamEvent<'_>| {};
+            let completion = match model.complete(request, &mut ignore).await {
+                Ok(completion) => completion,
+                Err(error) => {
+                    eprintln!(
+                        "harnessgeekd: cannot generate session title: {}",
+                        error.failure.code()
+                    );
+                    return;
+                }
+            };
+            let title = trim_title(&completion.text);
+            if title.is_empty() {
+                eprintln!("harnessgeekd: model returned an empty session title");
+                return;
+            }
+            let transcript = lock(&live.transcript);
+            if !crate::store::effective(transcript.records())
+                .iter()
+                .any(|record| record.seq == input.end_seq)
+            {
+                return;
+            }
+            let changed = host.sessions.set_generated_title(&id, title);
+            drop(transcript);
+            match changed {
+                Ok(true) => host.sessions_changed(),
+                Ok(false) => {}
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => eprintln!(
+                    "harnessgeekd: cannot save generated session title: {}",
+                    error.reason
+                ),
+            }
+        });
     }
 
     fn http_model(
@@ -1366,11 +1445,19 @@ impl AgentHost {
             settings.summary_model = summary_model;
             self.config.save_settings(&settings)?;
         }
-        for (id, mut meta) in self.sessions.list()? {
-            let model = repaired(&meta.model);
-            if model != meta.model {
+        for (id, _) in self.sessions.list()? {
+            let updated = self.sessions.change_meta(&id, |meta| {
+                let model = repaired(&meta.model);
+                if model == meta.model {
+                    return false;
+                }
                 meta.model = model;
-                self.sessions.save_meta(&id, &meta)?;
+                true
+            });
+            match updated {
+                Ok(_) => {}
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         self.sessions_changed();
@@ -1588,10 +1675,9 @@ impl TurnTools<'_> {
                     .map_err(text)?;
                 Ok(json!({"id": id, "state": "started"}))
             }
-            contract::SessionCall::Rename(input) => self
-                .host
-                .update_meta(&input.id, |meta| meta.title = input.title)
-                .map_err(text),
+            contract::SessionCall::Rename(input) => {
+                self.host.rename(&input.id, input.title).map_err(text)
+            }
             contract::SessionCall::Compact(input) => {
                 if input.id == *self.id {
                     self.control.compact_after();
@@ -1809,6 +1895,121 @@ fn first_source(records: &[TranscriptRecord]) -> Option<UserSource> {
     })
 }
 
+const TITLE_PROMPT: &str = "Return only a short title for the conversation, in its language. \
+    Use up to 12 Chinese characters of width. Omit quotation marks, markdown and final punctuation.";
+const TITLE_OUTPUT_TOKENS: u64 = 64;
+
+struct TitleInput {
+    end_seq: u64,
+    user: String,
+    answer: String,
+}
+
+/// Only the first conversational exchange may supply an automatic title.
+fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
+    use contract::{RecordBody, TurnEndStatus};
+    let records = crate::store::effective(records);
+    let end = records.last()?;
+    if !matches!(
+        end.body,
+        RecordBody::TurnEnd {
+            status: TurnEndStatus::Completed,
+            error: None,
+            ..
+        }
+    ) {
+        return None;
+    }
+    if records.iter().any(|record| {
+        record.seq < end.seq
+            && matches!(
+                record.body,
+                RecordBody::TurnEnd {
+                    status: TurnEndStatus::Completed,
+                    ..
+                }
+            )
+    }) {
+        return None;
+    }
+    let mut openings = records.iter().filter_map(|record| match &record.body {
+        RecordBody::User {
+            text,
+            source: UserSource::User | UserSource::Automation | UserSource::Session,
+            ..
+        } => Some(text),
+        _ => None,
+    });
+    let user = openings.next()?.clone();
+    if openings.next().is_some() {
+        return None;
+    }
+    let answer = records.iter().rev().find_map(|record| match &record.body {
+        RecordBody::Assistant {
+            text,
+            complete: true,
+            ..
+        } if !text.trim().is_empty() => Some(text.clone()),
+        _ => None,
+    })?;
+    Some(TitleInput {
+        end_seq: end.seq,
+        user,
+        answer,
+    })
+}
+
+fn trim_title(text: &str) -> String {
+    const MAX_HALF_WIDTHS: u32 = 24;
+    let trim = |ch: char| {
+        ch.is_whitespace()
+            || matches!(ch, '"' | '\'' | '\u{0060}' | '\u{2018}'..='\u{201f}' | '\u{300c}'..='\u{300f}')
+    };
+    let line = text
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_matches(trim);
+    let mut remaining = MAX_HALF_WIDTHS;
+    let mut title = String::new();
+    for ch in line.chars() {
+        let width = if matches!(ch as u32,
+            0x3000 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x323AF
+        ) {
+            2
+        } else {
+            1
+        };
+        if width > remaining {
+            break;
+        }
+        remaining -= width;
+        title.push(ch);
+    }
+    title
+        .trim_end_matches(|ch| {
+            trim(ch)
+                || matches!(
+                    ch,
+                    '.' | ','
+                        | '!'
+                        | '?'
+                        | ':'
+                        | ';'
+                        | '\u{3001}'
+                        | '\u{3002}'
+                        | '\u{ff01}'
+                        | '\u{ff0c}'
+                        | '\u{ff1a}'
+                        | '\u{ff1b}'
+                        | '\u{ff1f}'
+                )
+        })
+        .to_owned()
+}
+
 /// The first line of a message, cut to [TITLE_CHARS] characters.
 fn default_title(text: &str) -> String {
     const TITLE_CHARS: usize = 40;
@@ -2008,6 +2209,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_title_respects_half_widths_and_removes_punctuation() {
+        assert_eq!(
+            trim_title("\u{201c}\u{4efb}\u{52a1} ABC\u{3002}\u{201d}"),
+            "\u{4efb}\u{52a1} ABC"
+        );
+        assert_eq!(
+            trim_title("abcdefghijklmnopqrstuvwxyz"),
+            "abcdefghijklmnopqrstuvwx"
+        );
+        assert_eq!(
+            trim_title(&format!("a{}tail", "\u{ff21}".repeat(12))),
+            format!("a{}", "\u{ff21}".repeat(11)),
+        );
+    }
 
     #[test]
     fn an_oversized_record_is_cut_to_fit_not_dropped() {

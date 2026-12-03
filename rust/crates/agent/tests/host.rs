@@ -83,18 +83,27 @@ impl EventPort for Sink {
 /// An OpenAI-compatible server answering each request with the next scripted SSE body and
 /// keeping the request bodies.
 fn serve(replies: Vec<Vec<&'static str>>) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_with_title(replies, None)
+}
+
+fn serve_with_title(
+    replies: Vec<Vec<&'static str>>,
+    mut title: Option<Vec<&'static str>>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let bodies = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&bodies);
     std::thread::spawn(move || {
-        for (reply, stream) in replies.into_iter().zip(listener.incoming()) {
-            let mut stream = stream.unwrap();
+        let mut replies: std::collections::VecDeque<_> = replies.into();
+        while !replies.is_empty() || title.is_some() {
+            let (mut stream, _) = listener.accept().unwrap();
             let mut received = Vec::new();
             let mut buffer = [0_u8; 65536];
-            loop {
+            let request = loop {
                 let read = stream.read(&mut buffer).unwrap();
+                assert_ne!(read, 0, "request ended before its body arrived");
                 received.extend_from_slice(&buffer[..read]);
                 let text = String::from_utf8_lossy(&received).into_owned();
                 if let Some(end) = text.find("\r\n\r\n") {
@@ -107,10 +116,27 @@ fn serve(replies: Vec<Vec<&'static str>>) -> (String, Arc<Mutex<Vec<String>>>) {
                         })
                         .unwrap_or(0);
                     if received.len() >= end + 4 + length {
-                        seen.lock().unwrap().push(text[end + 4..].to_owned());
-                        break;
+                        break text[end + 4..].to_owned();
                     }
                 }
+            };
+            let reply = if request.contains("Return only a short title") {
+                title.take()
+            } else {
+                replies.pop_front()
+            };
+            let Some(reply) = reply else {
+                write!(stream, "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+                continue;
+            };
+            seen.lock().unwrap().push(request);
+            if reply.is_empty() {
+                write!(
+                    stream,
+                    "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                )
+                .unwrap();
+                continue;
             }
             let body: String = reply
                 .iter()
@@ -380,6 +406,84 @@ fn a_message_runs_a_tool_turn_end_to_end() {
     let list = call("sessions.list", json!({}));
     assert_eq!(list["sessions"][0]["source"], "user");
     assert_eq!(list["sessions"][0]["title"], "who am I?");
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_first_completed_turn_generates_a_title_separately() {
+    check_first_title(
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"Suggested title."},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ],
+        Some("Suggested title"),
+    );
+}
+
+#[test]
+fn the_default_title_survives_a_failed_title_request() {
+    check_first_title(Vec::new(), None);
+}
+
+fn check_first_title(title_reply: Vec<&'static str>, expected: Option<&str>) {
+    let (base_url, bodies) = serve_with_title(
+        vec![vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"Ready."},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ]],
+        Some(title_reply),
+    );
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |op: &str, payload: Value| host.handle(op, &payload).unwrap().unwrap();
+    call(
+        "providers.set",
+        json!({"providers":[{"name":"p","protocol":"openai","base_url":base_url,"api_key":"test",
+        "models":[{"name":"m","vision":false,"thinking":"thinking_type","context_window":20000,"max_output":1024}]}]}),
+    );
+    let id = call("sessions.create", json!({}))["id"].clone();
+    call("chat.send", json!({"id":id,"text":"First message"}));
+    wait_idle(&host);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Arc::strong_count(&host) > 1 {
+        assert!(Instant::now() < deadline, "title request did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let snapshot = call("session.snapshot", json!({"id":id}));
+    assert_eq!(
+        snapshot["meta"]["title"],
+        expected.unwrap_or("First message")
+    );
+    assert_eq!(
+        snapshot["meta"].get("title_origin"),
+        expected.map(|_| json!("generated")).as_ref()
+    );
+    let records = snapshot["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    let requests = bodies.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let title_request: Value = serde_json::from_str(&requests[1]).unwrap();
+    assert!(title_request.get("tools").is_none());
+    assert_eq!(title_request["thinking"]["type"], "disabled");
+    let content = title_request["messages"][1]["content"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(content).unwrap(),
+        json!({
+            "first_message":"First message","last_reply":"Ready."
+        })
+    );
+    drop(requests);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

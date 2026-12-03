@@ -8,11 +8,27 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
 
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
 const BLOBS: &str = "blobs";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleOrigin {
+    #[default]
+    Default,
+    Manual,
+    Generated,
+}
+
+impl TitleOrigin {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+}
 
 /// What a session keeps besides its transcript. Run state, last activity and source are
 /// derived from the transcript, never stored here.
@@ -20,6 +36,8 @@ const BLOBS: &str = "blobs";
 #[serde(deny_unknown_fields)]
 pub struct SessionMeta {
     pub title: String,
+    #[serde(default, skip_serializing_if = "TitleOrigin::is_default")]
+    pub title_origin: TitleOrigin,
     pub agent: String,
     /// `provider/model` chosen for this session; absent: the agent's or the global default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,6 +51,7 @@ pub struct SessionMeta {
 pub struct SessionStore {
     base: PathBuf,
     sessions: PathBuf,
+    meta_writes: Mutex<()>,
 }
 
 impl SessionStore {
@@ -41,6 +60,7 @@ impl SessionStore {
         Self {
             base: base.to_path_buf(),
             sessions: base.join("sessions"),
+            meta_writes: Mutex::default(),
         }
     }
 
@@ -57,15 +77,39 @@ impl SessionStore {
         persistence::read_json(&self.directory(id).join(META))
     }
 
-    pub fn save_meta(&self, id: &UuidV4, meta: &SessionMeta) -> Result<(), DomainError> {
-        let directory = self.directory(id);
-        if !directory.join(META).is_file() {
+    /// Serializes metadata writes so an asynchronous title cannot overwrite a rename.
+    pub fn change_meta(
+        &self,
+        id: &UuidV4,
+        change: impl FnOnce(&mut SessionMeta) -> bool,
+    ) -> Result<bool, DomainError> {
+        let _write = self
+            .meta_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !self.directory(id).join(META).is_file() {
             return Err(DomainError::new(
                 ErrorCode::NotFound,
                 "session does not exist",
             ));
         }
-        persistence::atomic_replace_json(&directory, META, meta)
+        let mut meta = self.meta(id)?;
+        if !change(&mut meta) {
+            return Ok(false);
+        }
+        persistence::atomic_replace_json(&self.directory(id), META, &meta)?;
+        Ok(true)
+    }
+
+    pub fn set_generated_title(&self, id: &UuidV4, title: String) -> Result<bool, DomainError> {
+        self.change_meta(id, |meta| {
+            if meta.title_origin != TitleOrigin::Default {
+                return false;
+            }
+            meta.title = title;
+            meta.title_origin = TitleOrigin::Generated;
+            true
+        })
     }
 
     /// Every session whose metadata reads. A directory that is not a session is skipped.
@@ -93,6 +137,10 @@ impl SessionStore {
     }
 
     pub fn delete(&self, id: &UuidV4) -> Result<(), DomainError> {
+        let _write = self
+            .meta_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         fs::remove_dir_all(self.directory(id))
             .map_err(|error| io_error("cannot delete session", &error))
     }
@@ -319,11 +367,40 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_title_cannot_replace_a_manual_rename() {
+        let base = scratch("title");
+        let store = SessionStore::new(&base);
+        let meta: SessionMeta = serde_json::from_value(serde_json::json!({
+            "title": "first message", "agent": "geek", "created_ms": 1
+        }))
+        .unwrap();
+        assert_eq!(meta.title_origin, TitleOrigin::Default);
+        let id = store.create(&meta).unwrap();
+        assert!(store.set_generated_title(&id, "Automatic".into()).unwrap());
+        assert_eq!(store.meta(&id).unwrap().title, "Automatic");
+        store
+            .change_meta(&id, |meta| {
+                meta.title = "User title".into();
+                meta.title_origin = TitleOrigin::Manual;
+                true
+            })
+            .unwrap();
+        assert!(
+            !store
+                .set_generated_title(&id, "Late result".into())
+                .unwrap()
+        );
+        assert_eq!(store.meta(&id).unwrap().title, "User title");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn sessions_round_trip_and_list() {
         let base = scratch("sessions");
         let store = SessionStore::new(&base);
         assert!(store.list().unwrap().is_empty());
         let meta = SessionMeta {
+            title_origin: TitleOrigin::Default,
             title: "t".into(),
             agent: "geek".into(),
             model: Some("deepseek/deepseek-flash".into()),
@@ -338,7 +415,12 @@ mod tests {
             title: "renamed".into(),
             ..meta
         };
-        store.save_meta(&id, &renamed).unwrap();
+        store
+            .change_meta(&id, |meta| {
+                *meta = renamed.clone();
+                true
+            })
+            .unwrap();
         assert_eq!(store.meta(&id).unwrap(), renamed);
         let mut transcript = store.open_transcript(&id).unwrap();
         assert_eq!(transcript.append(5, None, user("hi")).unwrap().seq, 1);
