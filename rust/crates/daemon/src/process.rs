@@ -9,6 +9,7 @@ use crate::{
     magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
+    session_notifications::{NoticeQueue, grant_frontend_permission},
     unix_transport::connect_abstract,
     wake_lock::WakeLock,
 };
@@ -16,7 +17,7 @@ use agent::{
     host::{AgentHost, EventPort},
     tools::RuntimePort,
 };
-use contract::{ErrorCode, RuntimeHost, UuidV4};
+use contract::{ErrorCode, RuntimeHost, SessionNotification, UuidV4};
 use domain::{
     DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
 };
@@ -56,6 +57,18 @@ const FAULT_FILE_LIMIT_BYTES: u64 = 65_536;
 pub fn main() -> ExitCode {
     // Magisk starts services with umask 0; everything this daemon creates is its own alone.
     unsafe { libc::umask(0o077) };
+    if std::env::args().nth(1).as_deref() == Some("--grant-frontend-notifications") {
+        return match grant_frontend_permission(build_identity()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!(
+                    "harnessgeekd: cannot grant frontend notification permission: {}",
+                    error.reason
+                );
+                ExitCode::from(1)
+            }
+        };
+    }
     match run() {
         Ok(()) => ExitCode::from(DAEMON_IDLE_EXIT),
         // The supervisor records only the exit code; the reason goes to the daemon's stderr log.
@@ -173,13 +186,26 @@ impl Daemon {
         let mut wake_lock = WakeLock::new(self.identity);
         let mut lock_failed = false;
         update_wake_lock(&mut wake_lock, true, &mut lock_failed);
+        let daemon = Arc::downgrade(&self);
+        let notices = NoticeQueue::start(self.identity, Arc::clone(&self.pusher), move |notice| {
+            let Some(daemon) = daemon.upgrade() else {
+                return Ok(false);
+            };
+            match daemon.agent.get() {
+                Some(agent) => agent.permits_notice(notice),
+                None => Ok(false),
+            }
+        });
         let agent = AgentHost::new(
             &self.base,
             &self.module_root,
             env!("CARGO_PKG_VERSION"),
             Arc::new(DaemonRuntime(Arc::downgrade(&self))),
             Arc::new(AndroidDevice),
-            Arc::new(LinkEvents(Arc::clone(&self.pusher))),
+            Arc::new(LinkEvents {
+                pusher: Arc::clone(&self.pusher),
+                notices,
+            }),
         )?;
         let _ = self.agent.set(agent);
         self.maintain_host();
@@ -655,11 +681,18 @@ impl RuntimePort for DaemonRuntime {
     }
 }
 
-struct LinkEvents(Arc<Pusher>);
+struct LinkEvents {
+    pusher: Arc<Pusher>,
+    notices: NoticeQueue,
+}
 
 impl EventPort for LinkEvents {
     fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
-        self.0.push(session, seq, event, payload);
+        self.pusher.push(session, seq, event, payload);
+    }
+
+    fn notify(&self, notice: SessionNotification) {
+        self.notices.enqueue(notice);
     }
 }
 

@@ -20,9 +20,11 @@ class RootApplication : Application() {
 
 /** The one process-wide object set of the frontend; the daemon behind [connection] owns all state. */
 class AppGraph(application: Application) {
+    private val notifications = SessionNotifications(application)
     val connection = DaemonConnection(
         packageName = application.packageName,
         socketName = "harnessgeek.${application.packageName}.u0.v1",
+        reverseRequest = notifications::handle,
     )
 
     val versionName: String =

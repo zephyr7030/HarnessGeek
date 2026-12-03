@@ -10,6 +10,7 @@ pub const LINK_PROTOCOL_VERSION: u32 = 1;
 pub const DAEMON_ROLE: &str = "harnessgeekd";
 pub const FRONTEND_ROLE: &str = "frontend";
 pub const FRONTEND_VISIBILITY: &str = "frontend.visibility";
+pub const SESSION_NOTIFICATION: &str = "notification.session";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,28 @@ pub struct FrontendHello {
 #[serde(deny_unknown_fields)]
 pub struct FrontendVisibility {
     pub visible: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionNotificationKind {
+    Question,
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionNotification {
+    pub session_id: UuidV4,
+    pub kind: SessionNotificationKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionNotificationResult {
+    /// False if the activity became visible before the App could post the notification.
+    pub posted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

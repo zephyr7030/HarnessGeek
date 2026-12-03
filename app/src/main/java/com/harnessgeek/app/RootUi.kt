@@ -27,6 +27,7 @@ import com.harnessgeek.ui.settings.AboutRoute
 import com.harnessgeek.ui.settings.LicensesRoute
 import com.harnessgeek.ui.theme.HarnessGeekTheme
 import androidx.navigationevent.NavigationEvent
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable data object Chat : NavKey
@@ -62,8 +63,16 @@ private val PopLeftTransition = ContentTransform(
 
 /** The conversation is the main page; settings and its pages, diffs and tasks open over it (ui.md §1). */
 @Composable
-fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel, graph: AppGraph) {
+fun RootUi(
+    root: RootViewModel,
+    chat: ChatViewModel,
+    settings: SettingsViewModel,
+    graph: AppGraph,
+    notificationSession: StateFlow<String?>,
+    notificationOpened: (String) -> Unit,
+) {
     val state by root.state.collectAsStateWithLifecycle()
+    val requestedSession by notificationSession.collectAsStateWithLifecycle()
     HarnessGeekTheme(isSystemInDarkTheme()) {
         val backStack = rememberNavBackStack(Chat)
         // Every way back (button, system back, predictive back) comes here; changes made in
@@ -79,6 +88,16 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                 backStack.clear()
                 backStack.add(MaintenanceRecovery)
             }
+        }
+        LaunchedEffect(requestedSession, state.ready, state.maintenance?.recoveryRequired) {
+            val sessionId = requestedSession ?: return@LaunchedEffect
+            if (!state.ready || state.maintenance?.recoveryRequired == true) return@LaunchedEffect
+            if (backStack.size != 1 || backStack.firstOrNull() != Chat) {
+                backStack.clear()
+                backStack.add(Chat)
+            }
+            chat.open(sessionId)
+            notificationOpened(sessionId)
         }
         NavDisplay(
             backStack = backStack,

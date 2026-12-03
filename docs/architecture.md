@@ -303,8 +303,9 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 
 - 需要反向请求而 App 未运行时，daemon 以 root 用 `am start-foreground-service` 启动 App 的短时前台服务
   （包含已被强行停止的状态），App 连上后执行；Android 要求的前台服务通知为静默、低优先级，任务结束即移除。
-- 通知权限由 daemon 在 App 安装后以 root 执行 `pm grant <包名> android.permission.POST_NOTIFICATIONS` 授予；
-  通知开关存在 `config/settings.json`，关闭时 daemon 不再请求 App 发通知。
+- App 由模块安装成功后，安装脚本调用 daemon 授予 `android.permission.POST_NOTIFICATIONS`。通知开关存在 `config/settings.json`，关闭时 daemon 不会向 App 发通知请求。
+  反向操作 `notification.session` 携带 `session_id` 和 `kind`（`question`、`completed` 或 `failed`）。App 回应 `posted`，活动界面已可见时回应 `false`。
+  App 以会话 ID 更新同一条系统通知。点通知后等待后台可用，再打开对应会话。等待通知回执期间，daemon 保持运行。
 - 版本：daemon 只在启动时检查自身与模块版本；App 发现与 daemon 版本不同时显示「已更新，重启后生效」。
 - App 显示的后台状态：正常、启动中（已唤醒、等待 daemon 连接）、未运行（supervisor 不可达，模块未启用）、异常。
 - 未配置任何服务商时，输入框不可发送，提示前往设置。

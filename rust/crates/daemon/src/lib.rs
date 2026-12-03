@@ -550,6 +550,9 @@ mod automation_wake;
 mod wake_lock;
 
 #[cfg(unix)]
+mod session_notifications;
+
+#[cfg(unix)]
 pub mod process;
 
 impl ExecutionGuardState {

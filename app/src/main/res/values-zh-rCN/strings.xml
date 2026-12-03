@@ -190,4 +190,10 @@
     <string name="provider_custom">自定义服务商</string>
     <string name="provider_duplicate_name">该服务商名称已被使用。</string>
     <string name="chat_already_new">已是新对话</string>
+    <string name="notice_session_channel">对话通知</string>
+    <string name="notice_service_channel">后台前端服务</string>
+    <string name="notice_service_title">正在处理后台请求</string>
+    <string name="notice_question">智能体正在等待你的回答</string>
+    <string name="notice_completed">本轮对话已完成</string>
+    <string name="notice_failed">本轮对话出错</string>
 </resources>

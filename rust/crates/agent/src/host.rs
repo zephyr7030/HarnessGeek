@@ -13,7 +13,10 @@ use crate::runner::{BoxFuture, Model, ToolOutput, Tools};
 use crate::settings::{ConfigStore, Providers, Settings};
 use crate::store::{SessionMeta, SessionStore, TitleOrigin, Transcript};
 use crate::tools::{self, RuntimePort, RuntimeTools, tool_specs};
-use contract::{ErrorCode, TranscriptRecord, UserSource, UuidV4};
+use contract::{
+    ErrorCode, RecordBody, SessionNotification, SessionNotificationKind, TranscriptRecord,
+    TurnEndStatus, UserSource, UuidV4,
+};
 use domain::DomainError;
 use serde_json::{Value, json};
 use std::{
@@ -65,6 +68,7 @@ const TOOLKIT: [&str; 13] = [
 /// host's own counter.
 pub trait EventPort: Send + Sync {
     fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value);
+    fn notify(&self, _notice: SessionNotification) {}
 }
 
 /// Device facts the prompt needs, read by the daemon.
@@ -168,6 +172,23 @@ impl AgentHost {
     /// Includes detached title generation, which must finish before idle exit.
     pub fn keeps_daemon_active(&self) -> bool {
         self.busy() || self.title_requests.load(Ordering::Acquire) != 0
+    }
+
+    pub fn permits_notice(&self, notice: &SessionNotification) -> Result<bool, DomainError> {
+        if !self.config.settings()?.notifications {
+            return Ok(false);
+        }
+        let live = self.open(&notice.session_id)?;
+        if notice.kind == SessionNotificationKind::Question {
+            let run = lock(&live.run);
+            let transcript = lock(&live.transcript);
+            return Ok(run.is_none()
+                && matches!(
+                    runner::session_state(transcript.records()),
+                    SessionState::Waiting { .. }
+                ));
+        }
+        Ok(true)
     }
 
     /// One App request. Unknown operations are `None`, for the daemon's own handler.
@@ -981,7 +1002,15 @@ impl AgentHost {
                     );
                 }
                 if next.is_empty() {
-                    *run = None;
+                    if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
+                        host.events.notify(SessionNotification {
+                            session_id: id.clone(),
+                            kind: SessionNotificationKind::Question,
+                        });
+                    }
+                    if outcome.is_ok() {
+                        *run = None;
+                    }
                     break outcome;
                 }
                 let mut failure = None;
@@ -995,7 +1024,6 @@ impl AgentHost {
                     }
                 }
                 if let Some(error) = failure {
-                    *run = None;
                     break Err(error);
                 }
                 control = Arc::new(Control::default());
@@ -1005,6 +1033,7 @@ impl AgentHost {
             *lock(&live.running) = false;
             if let Err(error) = outcome {
                 // A failure outside the turn (configuration, storage) ends it with its reason.
+                let mut run = lock(&live.run);
                 let mut transcript = lock(&live.transcript);
                 if let Ok(record) = transcript.append(
                     runner::now_ms(),
@@ -1017,6 +1046,7 @@ impl AgentHost {
                 ) {
                     host.emit_record(&id, record);
                 }
+                *run = None;
             }
             host.sessions_changed();
         });
@@ -1603,6 +1633,21 @@ impl AgentHost {
     fn emit_record(&self, id: &UuidV4, record: &TranscriptRecord) {
         self.events
             .emit(Some(id), record.seq, "record", app_view(record));
+        let kind = match record.body {
+            RecordBody::TurnEnd {
+                status: TurnEndStatus::Completed,
+                ..
+            } => SessionNotificationKind::Completed,
+            RecordBody::TurnEnd {
+                status: TurnEndStatus::Failed,
+                ..
+            } => SessionNotificationKind::Failed,
+            _ => return,
+        };
+        self.events.notify(SessionNotification {
+            session_id: id.clone(),
+            kind,
+        });
     }
 
     fn sessions_changed(&self) {

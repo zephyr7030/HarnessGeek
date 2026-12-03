@@ -12,4 +12,5 @@ STAGED=/data/local/tmp/harnessgeek-frontend.apk
 cp "$APK" "$STAGED" && chmod 0644 "$STAGED" && pm install -r "$STAGED"
 STATUS=$?
 rm -f "$STAGED"
-exit $STATUS
+[ "$STATUS" -eq 0 ] || exit "$STATUS"
+exec "$MODDIR/bin/harnessgeekd" --grant-frontend-notifications

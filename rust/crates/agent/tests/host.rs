@@ -1,6 +1,6 @@
 use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use agent::tools::RuntimePort;
-use contract::{ErrorCode, UuidV4};
+use contract::{ErrorCode, SessionNotification, SessionNotificationKind, UuidV4};
 use domain::DomainError;
 use serde_json::{Value, json};
 use std::{
@@ -67,6 +67,7 @@ type Emitted = (Option<String>, u64, String, Value);
 #[derive(Default)]
 struct Sink {
     events: Mutex<Vec<Emitted>>,
+    notices: Mutex<Vec<SessionNotification>>,
 }
 
 impl EventPort for Sink {
@@ -78,6 +79,10 @@ impl EventPort for Sink {
             payload,
         ));
     }
+
+    fn notify(&self, notice: SessionNotification) {
+        self.notices.lock().unwrap().push(notice);
+    }
 }
 
 /// An OpenAI-compatible server answering each request with the next scripted SSE body and
@@ -88,7 +93,15 @@ fn serve(replies: Vec<Vec<&'static str>>) -> (String, Arc<Mutex<Vec<String>>>) {
 
 fn serve_with_title(
     replies: Vec<Vec<&'static str>>,
+    title: Option<Vec<&'static str>>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_script(replies, title, None)
+}
+
+fn serve_script(
+    replies: Vec<Vec<&'static str>>,
     mut title: Option<Vec<&'static str>>,
+    mut first_reply: Option<std::sync::mpsc::Receiver<()>>,
 ) -> (String, Arc<Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -130,6 +143,9 @@ fn serve_with_title(
                 continue;
             };
             seen.lock().unwrap().push(request);
+            if let Some(ready) = first_reply.take() {
+                ready.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
             if reply.is_empty() {
                 write!(
                     stream,
@@ -357,6 +373,13 @@ fn a_message_runs_a_tool_turn_end_to_end() {
     assert_eq!(snapshot["state"], "idle");
     assert_eq!(snapshot["records"][4]["body"]["text"], "You are root.");
     assert_eq!(snapshot["records"][1]["model"], "ds/flash");
+    assert_eq!(
+        *sink.notices.lock().unwrap(),
+        [SessionNotification {
+            session_id: UuidV4::parse(id.clone()).unwrap(),
+            kind: SessionNotificationKind::Completed,
+        }]
+    );
 
     let calls = runtime.calls.lock().unwrap();
     assert_eq!(calls[0]["input"]["run_as"], "root");
@@ -500,7 +523,7 @@ fn a_session_without_providers_fails_with_its_reason() {
             calls: Mutex::default(),
         }),
         Arc::new(Device),
-        sink,
+        sink.clone(),
     )
     .unwrap();
     let id = host.handle("sessions.create", &json!({})).unwrap().unwrap()["id"]
@@ -518,6 +541,13 @@ fn a_session_without_providers_fails_with_its_reason() {
     let last = snapshot["records"].as_array().unwrap().last().unwrap();
     assert_eq!(last["body"]["kind"], "turn_end");
     assert_eq!(last["body"]["error"], "no model is configured");
+    assert_eq!(
+        *sink.notices.lock().unwrap(),
+        [SessionNotification {
+            session_id: UuidV4::parse(id.clone()).unwrap(),
+            kind: SessionNotificationKind::Failed,
+        }]
+    );
     // A message larger than a page comes cut, so the page still fits a link frame.
     host.handle(
         "chat.send",
@@ -741,6 +771,7 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
 #[test]
 fn an_answer_for_a_question_no_longer_open_is_refused() {
     let dir = scratch();
+    let sink = Arc::new(Sink::default());
     let ask = |call_id: &str, question: &str| -> &'static str {
         Box::leak(
             format!(
@@ -761,7 +792,7 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
             calls: Mutex::default(),
         }),
         Arc::new(Device),
-        Arc::new(Sink::default()),
+        sink.clone(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -779,6 +810,19 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
         .to_owned();
     call("chat.send", json!({"id": id, "text": "ask twice"})).unwrap();
     wait_idle(&host);
+    let question = SessionNotification {
+        session_id: UuidV4::parse(id.clone()).unwrap(),
+        kind: SessionNotificationKind::Question,
+    };
+    assert_eq!(
+        sink.notices.lock().unwrap().as_slice(),
+        std::slice::from_ref(&question)
+    );
+    assert!(host.permits_notice(&question).unwrap());
+    let mut settings = call("settings.get", json!({})).unwrap()["settings"].clone();
+    settings["notifications"] = json!(false);
+    call("settings.set", json!({"settings": settings})).unwrap();
+    assert!(!host.permits_notice(&question).unwrap());
     call(
         "chat.answer",
         json!({"id": id, "text": "one", "call_id": "q1"}),
@@ -801,6 +845,74 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
         .map(|record| record["body"]["answers_call"].clone())
         .collect();
     assert_eq!(answers, [json!("q1")]);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_queued_answer_does_not_trigger_a_question_notification() {
+    let dir = scratch();
+    let sink = Arc::new(Sink::default());
+    let (send_question, first_reply) = std::sync::mpsc::channel();
+    let (base_url, bodies) = serve_script(
+        vec![
+            vec![
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"q1","type":"function","function":{"name":"ask_user","arguments":"{\"question\":\"Proceed?\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+                "[DONE]",
+            ],
+            vec![
+                r#"{"choices":[{"index":0,"delta":{"content":"Continuing."},"finish_reason":"stop"}]}"#,
+                "[DONE]",
+            ],
+        ],
+        None,
+        Some(first_reply),
+    );
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        sink.clone(),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{"name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+        "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 8000}]}]}),
+    );
+    let id = call("sessions.create", json!({"title":"Test"}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id":id, "text":"Start"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bodies.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the first model request did not start"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    call("chat.send", json!({"id":id, "text":"Please proceed"}));
+    send_question.send(()).unwrap();
+    wait_idle(&host);
+    let snapshot = call("session.snapshot", json!({"id":id}));
+    assert_eq!(
+        snapshot["records"].as_array().unwrap().last().unwrap()["body"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        *sink.notices.lock().unwrap(),
+        [SessionNotification {
+            session_id: UuidV4::parse(id).unwrap(),
+            kind: SessionNotificationKind::Completed,
+        }]
+    );
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

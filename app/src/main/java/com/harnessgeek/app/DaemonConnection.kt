@@ -69,6 +69,7 @@ data class DaemonStatus(
 class DaemonConnection(
     private val packageName: String,
     private val socketName: String,
+    private val reverseRequest: (String, JsonObject, Boolean) -> JsonObject,
 ) : RuntimeConnection {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow<ClientState>(ClientState.Connecting)
@@ -225,16 +226,43 @@ class DaemonConnection(
                 put("operation", operation)
                 put("payload", payload)
             }.toString().encodeToByteArray()
-            withContext(Dispatchers.IO) {
-                synchronized(current.output) {
-                    current.output.writeInt(frame.size)
-                    current.output.write(frame)
-                    current.output.flush()
-                }
-            }
+            withContext(Dispatchers.IO) { writeFrame(current, frame) }
             return answer.await()
         } finally {
             pending.remove(id)
+        }
+    }
+
+    private fun writeFrame(connection: Link, frame: ByteArray) {
+        synchronized(connection.output) {
+            connection.output.writeInt(frame.size)
+            connection.output.write(frame)
+            connection.output.flush()
+        }
+    }
+
+    private fun answerReverse(connection: Link, id: Long, operation: String, payload: JsonObject) {
+        scope.launch {
+            val response = withContext(Dispatchers.Main) {
+                if (links.value !== connection) return@withContext null
+                try {
+                    reverseRequest(operation, payload, activityVisible.value)
+                } catch (failure: RuntimeException) {
+                    Log.w(TAG, "Frontend reverse request failed", failure)
+                    frontendError("INTERNAL_ERROR", "frontend operation failed")
+                }
+            } ?: return@launch
+            val frame = buildJsonObject {
+                put("kind", "reverse_response")
+                put("id", id)
+                put("payload", response)
+            }.toString().encodeToByteArray()
+            try {
+                writeFrame(connection, frame)
+            } catch (failure: IOException) {
+                Log.w(TAG, "Cannot answer frontend reverse request", failure)
+                runCatching { connection.socket.close() }
+            }
         }
     }
 
@@ -302,6 +330,12 @@ class DaemonConnection(
                         )
                         // A full buffer waits for the UI, so no event is lost or reordered.
                         while (!mutableEvents.tryEmit(event)) Thread.sleep(EVENT_RETRY_MILLIS)
+                    }
+                    "reverse_request" -> {
+                        val id = frame.text("id")?.toLongOrNull()?.takeIf { it >= 0 } ?: break
+                        val operation = frame.text("operation") ?: break
+                        val payload = frame["payload"] as? JsonObject ?: break
+                        answerReverse(current, id, operation, payload)
                     }
                     else -> break
                 }

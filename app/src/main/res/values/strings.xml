@@ -196,4 +196,10 @@
     <string name="provider_custom">Custom provider</string>
     <string name="provider_duplicate_name">This provider name is already in use.</string>
     <string name="chat_already_new">Already a new conversation</string>
+    <string name="notice_session_channel">Conversation notifications</string>
+    <string name="notice_service_channel">Background frontend service</string>
+    <string name="notice_service_title">Handling a background request</string>
+    <string name="notice_question">The agent is waiting for your answer</string>
+    <string name="notice_completed">The turn is complete</string>
+    <string name="notice_failed">The turn ended with an error</string>
 </resources>

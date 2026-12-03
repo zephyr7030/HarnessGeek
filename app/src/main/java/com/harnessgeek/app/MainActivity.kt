@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -7,9 +8,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
     private val graph get() = (application as RootApplication).graph
+    private val notificationSession = MutableStateFlow<String?>(null)
 
     private val factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -27,8 +30,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        notificationSession.value = SessionNotificationLink.sessionId(this, intent)
         enableEdgeToEdge()
-        setContent { RootUi(root, chat, settings, graph) }
+        setContent {
+            RootUi(root, chat, settings, graph, notificationSession) { opened ->
+                if (notificationSession.compareAndSet(opened, null)) {
+                    setIntent(Intent(intent).setAction(null).setData(null))
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val sessionId = SessionNotificationLink.sessionId(this, intent) ?: return
+        setIntent(intent)
+        notificationSession.value = sessionId
     }
 
     override fun onStart() {
