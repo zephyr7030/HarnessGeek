@@ -699,7 +699,6 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 // Attachments go with a new message only, never with an answer, an interjection or an edit.
                 leading = {
                     AttachButton(
-                        floating = false,
                         enabled = !waiting && !state.running && editing == null,
                         vision = state.model?.vision == true,
                         pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -819,7 +818,6 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
 }
 
 /** The round keys' size, and the gap that keeps them off the capsule's edge. */
-private val KEY_SIZE = 36.dp
 private val KEY_GAP = 6.dp
 /** Where the text sits once it has a row of its own. */
 private val OPEN_TEXT_INSET = 14.dp
@@ -848,7 +846,7 @@ private fun ComposerLayout(
         val t = progress()
         val width = constraints.maxWidth
         val pad = KEY_GAP.roundToPx()
-        val key = KEY_SIZE.roundToPx()
+        val key = InputButtonSize.roundToPx()
         val inset = OPEN_TEXT_INSET.roundToPx()
         val restX = pad + key + pad
         val restWidth = (width - 2 * restX).coerceAtLeast(0)
@@ -924,7 +922,7 @@ private fun SheetHeader(text: String) {
  * the keyboard where it is.
  */
 @Composable
-private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
+private fun AttachButton(enabled: Boolean, vision: Boolean, pickImage: () -> Unit, pickFile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     // The menu does not take focus (the keyboard stays), so it gets no back press of its own:
     // the page's handler closes it first.
@@ -934,8 +932,6 @@ private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, p
             Icons.Outlined.Add,
             stringResource(R.string.chat_attach),
             enabled = enabled,
-            // Beside the collapsed bubble it floats over the conversation, so it is opaque like the bubble.
-            floating = floating,
             onClick = { open = true },
         )
         DropdownMenu(
@@ -1024,7 +1020,7 @@ private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { 
 /** The input's frame: a rounded box with a hairline edge, nothing drawn outside its shape. */
 @Composable
 private fun InputBox(modifier: Modifier = Modifier, inset: Boolean = true, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(26.dp)
+    val shape = InputShape
     Box(
         (if (inset) Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth() else Modifier)
             .clip(shape)
@@ -1058,10 +1054,7 @@ private fun Pill(
     Row(
         modifier
             .clip(shape)
-            // Inside the input bubble a capsule stands apart from it: the page's own surface,
-            // edged in the outline colour (at least 3:1 against both, WCAG 2.2 non-text contrast).
             .background(if (selected) colors.primaryContainer else colors.surface)
-            .border(1.dp, if (selected) colors.primary else colors.outline, shape)
             .then(
                 when (role) {
                     Role.Switch -> Modifier.toggleable(value = selected, enabled = enabled, role = role) { onClick() }
@@ -1085,20 +1078,18 @@ private fun Pill(
     }
 }
 
-/** A round icon button: [filled] for send and stop, outlined for the rest. */
+/** A round icon button with a distinct fill inside the input. */
 @Composable
 private fun RoundButton(
     icon: ImageVector,
     description: String,
     enabled: Boolean = true,
     filled: Boolean = false,
-    floating: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val background = when {
         filled && enabled -> colors.primary
-        floating -> colors.surfaceContainerHigh
         // Inside the input bubble a button stands apart from it, like the capsules beside it.
         else -> colors.surface
     }
@@ -1109,10 +1100,9 @@ private fun RoundButton(
     }
     Box(
         Modifier
-            .size(if (floating) 48.dp else 36.dp)
+            .size(InputButtonSize)
             .clip(CircleShape)
             .background(background)
-            .then(if (filled && enabled) Modifier else Modifier.border(1.dp, colors.outline, CircleShape))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, Modifier.size(20.dp), tint = tint) }
