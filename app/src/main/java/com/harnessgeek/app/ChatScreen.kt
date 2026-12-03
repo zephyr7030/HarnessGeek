@@ -390,7 +390,10 @@ private fun ChatPage(
                     }
                 },
         ) {
-            val items = remember(state.timeline) { state.timeline.items() }
+            val calculated by viewModel.rows.collectAsStateWithLifecycle()
+            val rows = calculated.takeIf { it.view == state.view } ?: ConversationRows()
+            val timeline = state.timeline
+            val transient = remember(timeline.streaming, timeline.pending) { timeline.transientItems() }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -400,10 +403,12 @@ private fun ChatPage(
                         alpha = shown.value
                     },
             ) {
-                if (items.isEmpty() && !state.loading) {
+                if (timeline.records.isEmpty() && transient.isEmpty() && !state.loading) {
                     EmptyChat(Modifier.padding(bottom = inputSpace))
                 } else {
-                    Conversation(items, state, viewModel, openDiff, inputSpace) { answerFocus++ }
+                    key(state.view) {
+                        Conversation(rows, transient, state, viewModel, openDiff, inputSpace) { answerFocus++ }
+                    }
                 }
             }
             if (pulling && !state.emptyNewChat) {
@@ -433,7 +438,8 @@ private fun ChatPage(
 
 @Composable
 private fun Conversation(
-    items: List<ChatItem>,
+    rows: ConversationRows,
+    transient: List<ChatItem>,
     state: ChatState,
     viewModel: ChatViewModel,
     openDiff: (List<Long>) -> Unit,
@@ -443,28 +449,31 @@ private fun Conversation(
     val list = rememberLazyListState()
     val imageOwner = state.sessionId?.let { ChatImageOwner(it, state.view, state.imageRevision) }
     // The list runs bottom-up, so new content stays in view while the reader is at the end.
-    val reversed = remember(items) { items.asReversed() }
-    // The reply that closes each turn carries the reply actions.
-    val turnEnds = remember(items) {
-        items.indices.filter { index ->
-            val item = items[index]
-            item is ChatItem.Reply && !item.live &&
-                items.getOrNull(index + 1).let { next -> next == null || next is ChatItem.User || next is ChatItem.Ended || next is ChatItem.Summary }
-        }.map { items[it].key }.toSet()
-    }
+    val reversed = remember(rows.history) { rows.history.asReversed() }
+    val newest = remember(transient) { transient.asReversed() }
     // Read before the new items are laid out: a reader at the end follows new content, which the
     // list would otherwise keep below by anchoring on the item that was in view.
     // A reader who is scrolling is left alone: the request would cancel their scroll.
-    val follow = remember(items) {
+    val follow = remember(reversed, newest) {
         !list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX
     }
-    LaunchedEffect(items) { if (follow) list.requestScrollToItem(0) }
-    val away by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    val activity = activityLabel(state)
+    LaunchedEffect(reversed, newest) { if (follow) list.requestScrollToItem(0) }
+    val away by remember {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= FOLLOW_SLACK_PX }
+    }
+    val activity = activityLabel(state, rows.activeTool)
     val scope = rememberCoroutineScope()
+    val firstRecord by rememberUpdatedState(state.timeline.firstSeq)
     LaunchedEffect(list, state.more) {
-        snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
-            .collect { last -> if (last != null && last >= reversed.size - 3) viewModel.loadOlder() }
+        if (state.more) snapshotFlow {
+            val layout = list.layoutInfo
+            val visible = layout.visibleItemsInfo
+            val last = visible.maxByOrNull { it.index } ?: return@snapshotFlow null
+            val averageHeight = visible.map { it.size }.average()
+            val remaining = (layout.totalItemsCount - last.index - 1) * averageHeight +
+                (last.offset + last.size - layout.viewportEndOffset).coerceAtLeast(0)
+            firstRecord.takeIf { remaining <= layout.viewportSize.height }
+        }.collect { first -> if (first != null) viewModel.loadOlder() }
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -478,8 +487,12 @@ private fun Conversation(
         ) {
             // What the run is doing sits under the newest message.
             activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
+            items(newest, key = { it.key }, contentType = { it.javaClass }) { item ->
+                ChatItemView(item, state.running, viewModel, imageOwner, openDiff, focusAnswer)
+            }
             items(reversed, key = { it.key }, contentType = { it.javaClass }) { item ->
-                ChatItemView(item, state.running, viewModel, imageOwner, openDiff, focusAnswer, endsTurn = item.key in turnEnds)
+                val shown = state.timeline.withStreamingStatus(item)
+                ChatItemView(shown, state.running, viewModel, imageOwner, openDiff, focusAnswer, endsTurn = item.key in rows.turnEnds)
             }
         }
         // Away from the newest message, one tap brings it back (and following resumes).
@@ -519,7 +532,7 @@ private fun EmptyChat(modifier: Modifier) {
  * or thinking that streams, or a tool call that spins, says it already.
  */
 @Composable
-private fun activityLabel(state: ChatState): String? {
+private fun activityLabel(state: ChatState, activeTool: String?): String? {
     val timeline = state.timeline
     val streaming = timeline.streaming
     val retry = timeline.retry
@@ -545,7 +558,7 @@ private fun activityLabel(state: ChatState): String? {
         !state.running -> null
         writing != null -> stringResource(R.string.chat_running_tool, writing)
         streaming != null && (streaming.text.isNotEmpty() || streaming.thinking.isNotEmpty()) -> null
-        timeline.activeTool() != null -> null
+        activeTool != null -> null
         else -> stringResource(R.string.chat_waiting_model)
     }
 }
@@ -665,7 +678,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         refocus = focused
         sheet = name
     }
-    val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null)) && !state.sending
+    val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null && !waiting)) && !state.sending
     val submit = {
         val message = text.toString().trim()
         when {
@@ -769,7 +782,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 },
                 // During a run an empty input's key stops the run; with text it joins the run.
                 trailing = {
-                    if (state.running && text.isBlank() && files.isEmpty() && editing == null) {
+                    if ((waiting || state.running && files.isEmpty()) && text.isBlank() && editing == null) {
                         RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
                     } else {
                         RoundButton(
@@ -797,7 +810,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         val sheetScope = rememberCoroutineScope()
         ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = sheetState) {
             LazyColumn(Modifier.navigationBarsPadding()) {
-                if (state.agents.size > 1) {
+                if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
                     item { SheetHeader(stringResource(R.string.chat_agent)) }
                     item {
                         FlowRow(

@@ -399,6 +399,7 @@ pub struct NativeVisualExecutionSurface<A, C, P = UnavailableVisualPrimitivePort
     capabilities: C,
     primitives: P,
     observations: Arc<Mutex<VisualObservationCache>>,
+    screen_waiters: Arc<tokio::sync::Mutex<()>>,
     claims: LocalExecutionClaims,
 }
 
@@ -409,18 +410,27 @@ impl<A, C> NativeVisualExecutionSurface<A, C, UnavailableVisualPrimitivePort> {
             capabilities,
             primitives: UnavailableVisualPrimitivePort,
             observations: Arc::new(Mutex::new(VisualObservationCache::default())),
+            screen_waiters: Arc::default(),
             claims: LocalExecutionClaims::default(),
         }
     }
 }
 
 impl<A, C, P> NativeVisualExecutionSurface<A, C, P> {
+    pub fn screen_queue(&self) -> ScreenQueue {
+        ScreenQueue {
+            queue: Arc::clone(&self.screen_waiters),
+            observations: Arc::clone(&self.observations),
+        }
+    }
+
     pub fn with_primitives<N>(self, primitives: N) -> NativeVisualExecutionSurface<A, C, N> {
         NativeVisualExecutionSurface {
             artifacts: self.artifacts,
             capabilities: self.capabilities,
             primitives,
             observations: self.observations,
+            screen_waiters: self.screen_waiters,
             claims: self.claims,
         }
     }
@@ -516,6 +526,7 @@ impl ObservedNodes {
 /// restart of the Runtime that owns the surface ends it.
 struct VisualLease {
     id: UuidV4,
+    managed: bool,
     ttl_ms: u64,
     expires_at_ms: u64,
 }
@@ -529,8 +540,93 @@ struct VisualObservationCache {
     last_input_at: Option<Instant>,
 }
 
+/// Shared by the agent's turn and Runtime automation steps.
+#[derive(Clone)]
+pub struct ScreenQueue {
+    queue: Arc<tokio::sync::Mutex<()>>,
+    observations: Arc<Mutex<VisualObservationCache>>,
+}
+
+pub struct ScreenPermit {
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+    observations: Arc<Mutex<VisualObservationCache>>,
+    id: UuidV4,
+}
+
+impl ScreenQueue {
+    pub async fn acquire(&self) -> Result<ScreenPermit, DomainError> {
+        let turn = Arc::clone(&self.queue).lock_owned().await;
+        loop {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
+                .ok_or_else(|| {
+                    DomainError::new(ErrorCode::InternalError, "invalid screen lease time")
+                })?;
+            let result = {
+                let mut cache = self
+                    .observations
+                    .lock()
+                    .map_err(|_| internal_visual_lock().error)?;
+                cache
+                    .acquire_lease(VISUAL_OBSERVATION_TTL_MS, now)
+                    .inspect(|_| {
+                        cache
+                            .lease
+                            .as_mut()
+                            .expect("acquired lease is present")
+                            .managed = true;
+                    })
+            };
+            match result {
+                Ok(lease) => {
+                    return Ok(ScreenPermit {
+                        _turn: turn,
+                        observations: Arc::clone(&self.observations),
+                        id: lease.lease_id,
+                    });
+                }
+                Err(error) if error.code == ErrorCode::AlreadyExists => {
+                    tokio::time::sleep(INPUT_SETTLE).await
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl ScreenPermit {
+    pub fn id(&self) -> &UuidV4 {
+        &self.id
+    }
+}
+
+impl Drop for ScreenPermit {
+    fn drop(&mut self) {
+        let mut cache = self
+            .observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cache
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.id == self.id)
+        {
+            cache.lease = None;
+        }
+    }
+}
+
 impl VisualObservationCache {
     fn live_lease(&mut self, now_ms: u64) -> Option<&mut VisualLease> {
+        // The queue's guard is the owner of a managed lease. Renew even after a clock
+        // change, and release in Drop before the next queued operation can enter.
+        if let Some(lease) = &mut self.lease
+            && lease.managed
+        {
+            lease.expires_at_ms = now_ms.saturating_add(lease.ttl_ms);
+        }
         if self
             .lease
             .as_ref()
@@ -576,6 +672,7 @@ impl VisualObservationCache {
         let id = new_uuid()?;
         self.lease = Some(VisualLease {
             id: id.clone(),
+            managed: false,
             ttl_ms,
             expires_at_ms: now_ms.saturating_add(ttl_ms),
         });
@@ -2303,4 +2400,62 @@ fn invalid_xml_attribute() -> DomainError {
         ErrorCode::IoError,
         "privileged hierarchy attribute is invalid",
     )
+}
+
+#[cfg(test)]
+mod screen_queue_tests {
+    use super::*;
+    use std::{
+        future::{Future, poll_fn},
+        pin::pin,
+        task::Poll,
+    };
+
+    #[tokio::test]
+    async fn claims_are_fifo_and_releasing_a_claim_invalidates_its_token() {
+        let queue = ScreenQueue {
+            queue: Arc::default(),
+            observations: Arc::default(),
+        };
+        let first = queue.acquire().await.unwrap();
+        let mut second = pin!(queue.acquire());
+        let mut third = pin!(queue.acquire());
+        poll_fn(|cx| {
+            assert!(second.as_mut().poll(cx).is_pending());
+            assert!(third.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let expired_id = first.id().clone();
+        {
+            let mut observations = queue.observations.lock().unwrap();
+            assert!(observations.admit_interaction(None, 1).is_err());
+            observations
+                .admit_interaction(Some(&expired_id), 1)
+                .unwrap();
+        }
+
+        drop(first);
+        let second = tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(second.id(), &expired_id);
+        assert!(
+            queue
+                .observations
+                .lock()
+                .unwrap()
+                .admit_interaction(Some(&expired_id), 1)
+                .is_err()
+        );
+        drop(second);
+        let third = tokio::time::timeout(Duration::from_secs(1), third)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(third.id(), &expired_id);
+        drop(third);
+        assert!(queue.observations.lock().unwrap().lease.is_none());
+    }
 }

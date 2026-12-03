@@ -193,6 +193,13 @@ pub enum AutomationAction {
         #[serde(default, skip_serializing_if = "AutomationStepFailure::is_stop")]
         on_failure: AutomationStepFailure,
     },
+    #[serde(rename = "agent")]
+    Agent {
+        #[schemars(length(min = 1))]
+        agent: String,
+        #[schemars(length(min = 1))]
+        prompt: String,
+    },
     #[serde(rename = "sequence")]
     Sequence {
         #[schemars(length(min = 1, max = 64))]
@@ -233,6 +240,8 @@ enum AutomationActionWire {
         #[serde(default)]
         on_failure: AutomationStepFailure,
     },
+    #[serde(rename = "agent")]
+    Agent { agent: String, prompt: String },
     #[serde(rename = "sequence")]
     Sequence { children: Vec<AutomationAction> },
     #[serde(rename = "conditional")]
@@ -259,6 +268,7 @@ impl From<AutomationActionWire> for AutomationAction {
     fn from(value: AutomationActionWire) -> Self {
         match value {
             AutomationActionWire::Call { call, on_failure } => Self::Call { call, on_failure },
+            AutomationActionWire::Agent { agent, prompt } => Self::Agent { agent, prompt },
             AutomationActionWire::Sequence { children } => Self::Sequence { children },
             AutomationActionWire::Conditional {
                 condition,
@@ -296,6 +306,7 @@ impl<'de> Deserialize<'de> for AutomationAction {
             .ok_or_else(|| de::Error::custom("Automation action type must be a string"))?;
         let allowed: &[&str] = match action_type {
             "call" => &["type", "tool", "action", "args", "on_failure"],
+            "agent" => &["type", "agent", "prompt"],
             "sequence" => &["type", "children"],
             "conditional" => &["type", "condition", "then", "else"],
             "repeat" => &["type", "count", "action", "delay_ms"],

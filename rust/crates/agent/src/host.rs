@@ -11,11 +11,11 @@ use crate::runner::{
     self, Control, Events, HttpModel, Session, SessionState, TurnOutcome, TurnSetup, user_record,
 };
 use crate::runner::{BoxFuture, Model, ToolOutput, Tools};
-use crate::settings::{ConfigStore, Providers, Settings};
+use crate::settings::{ConfigStore, ModelSpec, ProviderConfig, Providers, Settings};
 use crate::store::{SessionMeta, SessionStore, TitleOrigin, Transcript, is_screenshot_blob};
 use crate::tools::{self, RuntimePort, RuntimeTools, tool_specs};
 use contract::{
-    ErrorCode, RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, SessionImageChunk,
+    ErrorCode, FileListCursor, RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, SessionImageChunk,
     SessionImageRequest, SessionNotification, SessionNotificationKind, TranscriptRecord,
     TurnEndStatus, UserSource, UuidV4,
 };
@@ -46,6 +46,7 @@ const LIVE_CACHE: usize = 8;
 /// How long the App waits for a provider's model list.
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DEFAULT_AGENT: &str = "geek";
+const MISSING_SESSION_AGENT: &str = "the session's agent does not exist";
 /// One page of a session snapshot.
 const SNAPSHOT_PAGE: usize = 200;
 /// A snapshot page's records in bytes, well inside the 4 MiB link frame.
@@ -103,6 +104,16 @@ struct Live {
     /// Present while a run is queued or running.
     run: Mutex<Option<Arc<Control>>>,
     running: Mutex<bool>,
+}
+
+/// The selected configuration belongs to the admitted turn, including time spent queued.
+struct TurnConfig {
+    meta: SessionMeta,
+    agent: AgentDef,
+    settings: Settings,
+    model_ref: String,
+    provider: ProviderConfig,
+    spec: ModelSpec,
 }
 
 pub struct AgentHost {
@@ -219,7 +230,14 @@ impl AgentHost {
             // A switch applies from the next turn; a turn waiting for an answer is not over, and
             // its answer would run on the new choice (architecture.md §4.1).
             "sessions.configure" => id().and_then(|id| {
-                if self.state_name(&*self.open(&id)?) == "waiting" {
+                let live = self.open(&id)?;
+                let run = lock(&live.run);
+                if run.is_none()
+                    && matches!(
+                        runner::session_state(lock(&live.transcript).records()),
+                        SessionState::Waiting { .. }
+                    )
+                {
                     return Err(DomainError::new(
                         ErrorCode::RevisionConflict,
                         "answer or stop the question before switching",
@@ -346,7 +364,12 @@ impl AgentHost {
             "skills.list" => self.skills_view(),
             "files.list" => text("path")
                 .ok_or_else(|| DomainError::invalid("path is missing"))
-                .and_then(|path| list_directory(Path::new(&path))),
+                .and_then(|path| {
+                    let after =
+                        serde_json::from_value::<Option<FileListCursor>>(payload["after"].clone())
+                            .map_err(|_| DomainError::invalid("invalid file list cursor"))?;
+                    list_directory(Path::new(&path), after)
+                }),
             _ => {
                 return lock(&self.catalog_writes).handle(
                     &self.base,
@@ -454,18 +477,18 @@ impl AgentHost {
 
     fn delete(&self, id: &UuidV4) -> Result<Value, DomainError> {
         let mut live = lock(&self.live);
-        if live
-            .get(id.as_str())
-            .is_some_and(|session| lock(&session.run).is_some())
         {
-            return Err(DomainError::new(
-                ErrorCode::RevisionConflict,
-                "stop the run before deleting the session",
-            ));
+            let run = live.get(id.as_str()).map(|session| lock(&session.run));
+            if run.as_ref().is_some_and(|run| run.is_some()) {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "stop the run before deleting the session",
+                ));
+            }
+            self.sessions.delete(id)?;
         }
         live.remove(id.as_str());
         drop(live);
-        self.sessions.delete(id)?;
         self.sessions_changed();
         Ok(json!({"deleted": true}))
     }
@@ -514,8 +537,7 @@ impl AgentHost {
     /// Runs on daemon startup and during maintenance. A queued or running turn may still
     /// be using its screenshots, so the next sweep handles that session once it is idle.
     pub fn expire_screenshots(&self) -> Result<(), DomainError> {
-        let days = u64::from(self.config.settings()?.screenshot_retention_days);
-        let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(days * 86_400)) else {
+        let Some(cutoff) = SystemTime::now().checked_sub(self.screenshot_retention()?) else {
             return Ok(());
         };
         let mut removed = false;
@@ -530,6 +552,16 @@ impl AgentHost {
             self.emit_global(SESSION_BLOBS_CHANGED, json!({}));
         }
         Ok(())
+    }
+
+    pub fn next_screenshot_expiry(&self) -> Result<Option<SystemTime>, DomainError> {
+        self.sessions
+            .next_screenshot_expiry(self.screenshot_retention()?)
+    }
+
+    fn screenshot_retention(&self) -> Result<Duration, DomainError> {
+        let days = u64::from(self.config.settings()?.screenshot_retention_days);
+        Ok(Duration::from_secs(days * 86_400))
     }
 
     /// Clears one kind from every session that is not running; a running session keeps its files.
@@ -697,7 +729,9 @@ impl AgentHost {
 
     fn stop(&self, id: &UuidV4) -> Result<Value, DomainError> {
         let live = self.open(id)?;
-        if let Some(control) = lock(&live.run).clone() {
+        let run = lock(&live.run);
+        self.sessions.meta(id)?;
+        if let Some(control) = run.as_ref() {
             control.stop();
             return Ok(json!({"accepted": true}));
         }
@@ -862,6 +896,24 @@ impl AgentHost {
         self.start(id, answer)
     }
 
+    pub fn start_automation(
+        self: &Arc<Self>,
+        agent: &str,
+        prompt: &str,
+    ) -> Result<UuidV4, DomainError> {
+        let (agents, _) =
+            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        if !agents.contains_key(agent) {
+            return Err(DomainError::new(
+                ErrorCode::NotFound,
+                "the automation's agent does not exist",
+            ));
+        }
+        let id = self.create(Some(agent.to_owned()), None, None)?;
+        self.start(&id, user_record(prompt.to_owned(), UserSource::Automation))?;
+        Ok(id)
+    }
+
     /// Appends the record that starts or resumes a turn, then runs it.
     pub fn start(
         self: &Arc<Self>,
@@ -960,7 +1012,7 @@ impl AgentHost {
         model: Option<String>,
     ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
-        let control = {
+        let (control, config) = {
             let mut run = lock(&live.run);
             if run.is_some() {
                 return Err(DomainError::new(
@@ -968,6 +1020,8 @@ impl AgentHost {
                     "a turn is already running; interject instead",
                 ));
             }
+            // A delete can win after open() returns and before this lock is taken.
+            let mut meta = self.sessions.meta(id)?;
             let mut transcript = lock(&live.transcript);
             if let Some(contract::RecordBody::User { source, .. }) = &record
                 && *source != UserSource::Answer
@@ -984,9 +1038,18 @@ impl AgentHost {
                     ));
                 }
             }
-            if model.is_some() {
+            if let Some(model) = &model {
+                meta.model = Some(model.clone());
+            }
+            let config = self.turn_config(meta);
+            if let Err(error) = &config
+                && error.reason == MISSING_SESSION_AGENT
+            {
+                return Err(error.clone());
+            }
+            if let Some(model) = model {
                 self.sessions.change_meta(id, |meta| {
-                    meta.model = model;
+                    meta.model = Some(model);
                     true
                 })?;
             }
@@ -1022,13 +1085,19 @@ impl AgentHost {
             }
             let control = Arc::new(Control::default());
             *run = Some(Arc::clone(&control));
-            control
+            (control, config)
         };
-        self.spawn_run(id.clone(), live, control);
+        self.spawn_run(id.clone(), live, control, config);
         Ok(json!({"accepted": true}))
     }
 
-    fn spawn_run(self: &Arc<Self>, id: UuidV4, live: Arc<Live>, control: Arc<Control>) {
+    fn spawn_run(
+        self: &Arc<Self>,
+        id: UuidV4,
+        live: Arc<Live>,
+        control: Arc<Control>,
+        mut config: Result<TurnConfig, DomainError>,
+    ) {
         self.sessions_changed();
         let host = Arc::clone(self);
         self.reactor.spawn(async move {
@@ -1037,11 +1106,15 @@ impl AgentHost {
             host.sessions_changed();
             let mut control = control;
             let outcome = loop {
-                let outcome = host.run(&id, &live, &control).await;
+                let outcome = match &config {
+                    Ok(config) => host.run(&id, &live, &control, config).await,
+                    Err(error) => Err(error.clone()),
+                };
                 // A turn waiting for an answer is not over: its question must stay unsummarized.
                 if control.take_compact_after()
                     && !matches!(outcome, Ok(TurnOutcome::Waiting { .. }))
-                    && let Err(error) = host.compact_now(&id, &live).await
+                    && let Ok(config) = &config
+                    && let Err(error) = host.compact_now(&id, &live, &control, config).await
                 {
                     host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
                 }
@@ -1090,6 +1163,7 @@ impl AgentHost {
                         });
                     }
                     if outcome.is_ok() {
+                        *lock(&live.running) = false;
                         *run = None;
                     }
                     break outcome;
@@ -1107,11 +1181,16 @@ impl AgentHost {
                 if let Some(error) = failure {
                     break Err(error);
                 }
+                if !matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
+                    config = host
+                        .sessions
+                        .meta(&id)
+                        .and_then(|meta| host.turn_config(meta));
+                }
                 control = Arc::new(Control::default());
                 *run = Some(Arc::clone(&control));
             };
             drop(permit);
-            *lock(&live.running) = false;
             if let Err(error) = outcome {
                 // A failure outside the turn (configuration, storage) ends it with its reason.
                 let mut run = lock(&live.run);
@@ -1127,30 +1206,22 @@ impl AgentHost {
                 ) {
                     host.emit_record(&id, record);
                 }
+                *lock(&live.running) = false;
                 *run = None;
             }
             host.sessions_changed();
         });
     }
 
-    async fn run(
-        self: &Arc<Self>,
-        id: &UuidV4,
-        live: &Arc<Live>,
-        control: &Control,
-    ) -> Result<TurnOutcome, DomainError> {
-        let meta = self.sessions.meta(id)?;
+    fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, DomainError> {
         let settings = self.config.settings()?;
         let providers = self.config.providers()?;
         let (agents, _) =
             catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
         let agent = agents
             .get(&meta.agent)
-            .or_else(|| agents.get(DEFAULT_AGENT))
             .cloned()
-            .ok_or_else(|| {
-                DomainError::new(ErrorCode::NotFound, "the session's agent does not exist")
-            })?;
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, MISSING_SESSION_AGENT))?;
         let model_ref = meta
             .model
             .clone()
@@ -1161,18 +1232,50 @@ impl AgentHost {
         let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
+        Ok(TurnConfig {
+            meta,
+            agent,
+            settings,
+            model_ref,
+            provider: provider.clone(),
+            spec: spec.clone(),
+        })
+    }
+
+    async fn run(
+        self: &Arc<Self>,
+        id: &UuidV4,
+        live: &Arc<Live>,
+        control: &Control,
+        config: &TurnConfig,
+    ) -> Result<TurnOutcome, DomainError> {
+        let TurnConfig {
+            meta,
+            agent,
+            settings,
+            model_ref,
+            provider,
+            spec,
+        } = config;
         let model = self.http_model(provider, spec);
         // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
         let summary_model = model.clone();
-        let thresholds = compact::Thresholds::new(&settings, spec.context_window);
+        let thresholds = compact::Thresholds::new(settings, spec.context_window);
         // Another provider must not receive this one's reasoning: summarize everything before
         // the turn first (architecture.md §4.1).
         if provider_switched(lock(&live.transcript).records(), &provider.name) {
-            self.summarize(id, live, &summary_model, thresholds.summary_trigger, true)
-                .await?;
+            self.summarize(
+                id,
+                live,
+                &summary_model,
+                thresholds.summary_trigger,
+                true,
+                control,
+            )
+            .await?;
         }
         let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
-        let skills_roots = self.skill_roots(&agent);
+        let skills_roots = self.skill_roots(agent);
         let (skills, _) = catalog::skills(&skills_roots);
         let skills: Vec<catalog::Skill> = skills
             .into_iter()
@@ -1193,7 +1296,7 @@ impl AgentHost {
             .collect();
         let toolkit_dir = toolkit_dir.display().to_string();
         let system = prompt::system_prompt(
-            &agent,
+            agent,
             &FixedFacts {
                 device: &device.device,
                 android: &device.android,
@@ -1226,7 +1329,7 @@ impl AgentHost {
             tools,
             thinking: thinking && spec.thinking != crate::settings::ThinkingStyle::None,
             tail,
-            model_ref,
+            model_ref: model_ref.clone(),
             can_ask: source != UserSource::Automation,
             thresholds,
         };
@@ -1244,6 +1347,7 @@ impl AgentHost {
             source,
             skills,
             runtime: runtime_tools,
+            screen: tokio::sync::Mutex::default(),
         };
         let vision = spec.vision;
         let resolve = move |name: &str| resolve_blob(&blobs, vision, name);
@@ -1372,6 +1476,7 @@ impl AgentHost {
         model: &HttpModel,
         part_tokens: u64,
         before_turn: bool,
+        control: &Control,
     ) -> Result<(), DomainError> {
         let range = {
             let transcript = lock(&live.transcript);
@@ -1407,9 +1512,16 @@ impl AgentHost {
         let Some((first_seq, last_seq, text)) = range else {
             return Ok(());
         };
-        let summary = compact::summarize(model, id.as_str(), &text, part_tokens)
-            .await
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "the summary request failed"))?;
+        let summary = tokio::select! {
+            () = control.wait_stop() => return Ok(()),
+            result = compact::summarize(model, id.as_str(), &text, part_tokens) => {
+                result.map_err(|_| DomainError::new(ErrorCode::IoError, "the summary request failed"))?
+            }
+        };
+        let _run = lock(&live.run);
+        if control.stopped() {
+            return Ok(());
+        }
         let mut transcript = lock(&live.transcript);
         let record = transcript.append(
             runner::now_ms(),
@@ -1428,7 +1540,7 @@ impl AgentHost {
     /// meanwhile wait for it and then start the next turn.
     fn compact(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
         let live = self.open(id)?;
-        {
+        let (control, config) = {
             let mut run = lock(&live.run);
             if run.is_some() {
                 return Err(DomainError::new(
@@ -1446,17 +1558,21 @@ impl AgentHost {
                     "answer or stop the question first",
                 ));
             }
-            *run = Some(Arc::new(Control::default()));
-        }
+            let config = self.turn_config(self.sessions.meta(id)?)?;
+            let control = Arc::new(Control::default());
+            *run = Some(Arc::clone(&control));
+            *lock(&live.running) = true;
+            (control, config)
+        };
         self.sessions_changed();
         let host = Arc::clone(self);
         let id = id.clone();
         self.reactor.spawn(async move {
-            let done = host.compact_now(&id, &live).await;
+            let done = host.compact_now(&id, &live, &control, &config).await;
             let pending = {
                 let mut run = lock(&live.run);
-                let control = run.take();
-                control
+                *lock(&live.running) = false;
+                run.take()
                     .map(|control| control.take_pending().0)
                     .unwrap_or_default()
             };
@@ -1471,31 +1587,16 @@ impl AgentHost {
         Ok(json!({"accepted": true}))
     }
 
-    async fn compact_now(&self, id: &UuidV4, live: &Live) -> Result<(), DomainError> {
-        let meta = self.sessions.meta(id)?;
-        let settings = self.config.settings()?;
-        let providers = self.config.providers()?;
-        let (agents, _) =
-            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
-        let reference = meta
-            .model
-            .clone()
-            .or_else(|| {
-                agents
-                    .get(&meta.agent)
-                    .and_then(|agent| agent.model.clone())
-            })
-            .or_else(|| settings.default_model.clone())
-            .or_else(|| providers.first())
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no model is configured"))?;
-        let (provider, spec) = providers.resolve(&reference).ok_or_else(|| {
-            DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
-        })?;
-        let model = self.http_model(provider, spec);
-        // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
-        let summary_model = model.clone();
-        let thresholds = compact::Thresholds::new(&settings, spec.context_window);
-        self.summarize(id, live, &summary_model, thresholds.summary_trigger, false)
+    async fn compact_now(
+        &self,
+        id: &UuidV4,
+        live: &Live,
+        control: &Control,
+        config: &TurnConfig,
+    ) -> Result<(), DomainError> {
+        let model = self.http_model(&config.provider, &config.spec);
+        let thresholds = compact::Thresholds::new(&config.settings, config.spec.context_window);
+        self.summarize(id, live, &model, thresholds.summary_trigger, false, control)
             .await
     }
 
@@ -1749,6 +1850,7 @@ struct TurnTools<'a> {
     source: UserSource,
     skills: Vec<catalog::Skill>,
     runtime: RuntimeTools,
+    screen: tokio::sync::Mutex<Option<Box<dyn tools::ScreenLease>>>,
 }
 
 impl Tools for TurnTools<'_> {
@@ -1783,6 +1885,25 @@ impl Tools for TurnTools<'_> {
                 }
                 "session" => tools::parse_call::<contract::SessionCall>(call)
                     .and_then(|parsed| self.session(parsed)),
+                "visual" => {
+                    let mut screen = self.screen.lock().await;
+                    if screen.is_none() {
+                        let lease = tokio::select! {
+                            lease = self.runtime.port.acquire_screen() => lease,
+                            () = control.wait_stop() => return runner::cancelled_output(),
+                        };
+                        match lease {
+                            Ok(lease) => *screen = lease,
+                            Err(error) => return tool_error(error.reason),
+                        }
+                    }
+                    let lease = screen.as_ref().map(|screen| screen.id());
+                    return self
+                        .runtime
+                        .dispatch(call, control, lease)
+                        .await
+                        .unwrap_or_else(tool_error);
+                }
                 _ => return self.runtime.call(call, control).await,
             };
             let (outcome, output) = match answer {
@@ -1796,6 +1917,15 @@ impl Tools for TurnTools<'_> {
                 diffs: Vec::new(),
             }
         })
+    }
+}
+
+fn tool_error(reason: impl Into<String>) -> ToolOutput {
+    ToolOutput {
+        outcome: contract::ToolOutcome::Error,
+        output: json!(reason.into()),
+        images: Vec::new(),
+        diffs: Vec::new(),
     }
 }
 
@@ -2247,53 +2377,62 @@ fn is_device_file(name: &str) -> bool {
     Path::new(name).is_absolute()
 }
 
-/// The most entries one folder listing returns; the rest are reported as left out.
-const LIST_LIMIT: usize = 3000;
+/// One page of a folder listing, bounded even when the directory is large.
+const LIST_LIMIT: usize = 512;
 
 /// One folder for the App's file picker (ui.md §2.2): folders first, then files, each by name.
 /// The daemon runs as root, so the picker sees the same files as the agent.
-fn list_directory(path: &Path) -> Result<Value, DomainError> {
+fn list_directory(path: &Path, after: Option<FileListCursor>) -> Result<Value, DomainError> {
     if !path.is_absolute() {
         return Err(DomainError::invalid("path must be absolute"));
     }
     let read = std::fs::read_dir(path)
         .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
-    let mut entries = Vec::new();
-    let mut truncated = false;
+    let order = |dir: bool, name: &str| (!dir, name.to_lowercase(), name.to_owned());
+    let after = after.map(|cursor| order(cursor.dir, &cursor.name));
+    let mut entries = std::collections::BTreeMap::new();
     for entry in read.flatten() {
         // A name that is not UTF-8 cannot be named back to the daemon, so it is not offered.
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if entries.len() == LIST_LIMIT {
-            truncated = true;
-            break;
-        }
+
         // Links are followed: a link to a folder opens like a folder.
         let metadata = std::fs::metadata(entry.path()).ok();
         let folder = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let key = order(folder, &name);
+        if after.as_ref().is_some_and(|after| key <= *after) {
+            continue;
+        }
         let modified_ms = metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok())
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis() as u64);
-        entries.push((
-            folder,
-            name,
-            (!folder)
-                .then(|| metadata.as_ref().map(std::fs::Metadata::len))
-                .flatten(),
-            modified_ms,
-        ));
+        let size = (!folder)
+            .then(|| metadata.as_ref().map(std::fs::Metadata::len))
+            .flatten();
+        entries.insert(key, (folder, name, size, modified_ms));
+        if entries.len() > LIST_LIMIT + 1 {
+            entries.pop_last();
+        }
     }
-    entries.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.1.to_lowercase().cmp(&right.1.to_lowercase()))
-    });
+    let more = entries.len() > LIST_LIMIT;
+    if more {
+        entries.pop_last();
+    }
+    let next = if more {
+        entries
+            .last_key_value()
+            .map(|(_, (dir, name, _, _))| FileListCursor {
+                dir: *dir,
+                name: name.clone(),
+            })
+    } else {
+        None
+    };
     let entries: Vec<Value> = entries
-        .into_iter()
+        .into_values()
         .map(|(folder, name, size, modified_ms)| {
             json!({"name": name, "dir": folder, "size": size, "modified_ms": modified_ms})
         })
@@ -2302,7 +2441,7 @@ fn list_directory(path: &Path) -> Result<Value, DomainError> {
         "path": path.to_string_lossy(),
         "parent": path.parent().map(|parent| parent.to_string_lossy().into_owned()),
         "entries": entries,
-        "truncated": truncated,
+        "next": next,
     }))
 }
 

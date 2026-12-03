@@ -20,6 +20,13 @@ pub trait AutomationEffects: Send {
         call: &'a AutomationCompatibleCall,
     ) -> PortFuture<'a, Result<CallOutcome, DomainError>>;
 
+    fn start_agent(&mut self, _agent: &str, _prompt: &str) -> Result<(), DomainError> {
+        Err(DomainError::new(
+            ErrorCode::CapabilityUnavailable,
+            "agent steps are unavailable",
+        ))
+    }
+
     /// Atomically creates or replaces one persistent state key of the owning Automation.
     fn set_state<'a>(
         &'a mut self,
@@ -84,6 +91,11 @@ fn visit<'a, F: AutomationEffects>(
                     Some(error) if on_failure.is_stop() => Err(error),
                     _ => Ok(()),
                 }
+            }
+            AutomationAction::Agent { agent, prompt } => {
+                effects.start_agent(agent, prompt)?;
+                *result = result_facts(None, None);
+                effects.checkpoint()
             }
             AutomationAction::Sequence { children } => {
                 for child in children {

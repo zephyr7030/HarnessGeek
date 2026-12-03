@@ -44,6 +44,8 @@
     <string name="chat_send">Send</string>
     <string name="chat_show_all">Show all</string>
     <string name="chat_stop">Stop</string>
+    <string name="chat_cancel_command">Cancel command</string>
+    <string name="chat_command_output">Command output</string>
     <string name="chat_summary">Summary</string>
     <string name="chat_tap_to_send">Tap to send a message</string>
     <string name="chat_thinking">Thinking…</string>
@@ -202,7 +204,8 @@
     <string name="files_downloads">Downloads</string>
     <string name="files_root">Root</string>
     <string name="files_up">Up one folder</string>
-    <string name="files_truncated">Only the first %1$d entries are shown</string>
+    <string name="files_more">Load more</string>
+    <string name="files_loading_more">Loading more…</string>
     <string name="chat_hint_answer">Answer the question above…</string>
     <string name="chat_hint_running">Running: a message joins this turn…</string>
     <string name="provider_custom">Custom provider</string>

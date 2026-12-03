@@ -425,6 +425,21 @@ pub trait HostControlPort: Send + Sync {
     fn activate(&self, fence: &AdmissionFence) -> Result<(), DomainError>;
     fn recover(&self, old_instance_id: &UuidV4) -> Result<RecoveryProof, DomainError>;
 
+    /// Starts an automation-owned conversation without waiting for its reply.
+    fn start_automation_agent(&self, _agent: &str, _prompt: &str) -> Result<(), DomainError> {
+        Err(DomainError::new(
+            contract::ErrorCode::CapabilityUnavailable,
+            "agent steps are unavailable",
+        ))
+    }
+
+    fn running_command_output(
+        &self,
+        _execution_id: &UuidV4,
+    ) -> Option<contract::RunningCommandOutput> {
+        None
+    }
+
     /// A canonical commit could not be written. This instance's work can no longer be trusted to
     /// persist, so the host withdraws readiness and records the fault where it outlives the
     /// instance; the caller still receives the commit's own error.

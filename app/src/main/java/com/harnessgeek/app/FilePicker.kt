@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** Where the picker opens: the phone's shared storage, as the agent's tools name it. */
 private const val STORAGE = "/storage/emulated/0"
@@ -66,12 +69,18 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
     var folder by remember { mutableStateOf<Folder?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val chosen = remember { mutableStateListOf<String>() }
+    val scope = rememberCoroutineScope()
+    var loadingPage by remember(path) { mutableStateOf(false) }
+    var pageError by remember(path) { mutableStateOf<String?>(null) }
     LaunchedEffect(path) {
         folder = null
         error = null
         viewModel.listFolder(path)
             .onSuccess { folder = it }
-            .onFailure { failure -> error = (failure as? LinkRefusal)?.reason?.ifEmpty { null } ?: failure.message ?: failure.toString() }
+            .onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                error = describeFolderError(failure)
+            }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The picker draws under the status bar, whose icons take the page's contrast.
@@ -121,7 +130,26 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
                         modifier = Modifier.padding(16.dp),
                     )
                     shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                    else -> FolderList(shown, chosen, open = { path = it })
+                    else -> FolderList(shown, chosen, loadingPage, pageError, open = { path = it }) {
+                        if (!loadingPage && shown.next != null) {
+                            loadingPage = true
+                            pageError = null
+                            scope.launch {
+                                try {
+                                    val page = viewModel.listFolder(shown.path, shown.next).getOrThrow()
+                                    if (folder === shown && path == shown.path) {
+                                        folder = page.copy(entries = (shown.entries + page.entries).distinctBy { it.name })
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    if (folder === shown && path == shown.path) pageError = describeFolderError(failure)
+                                } finally {
+                                    loadingPage = false
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -129,7 +157,14 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
 }
 
 @Composable
-private fun FolderList(folder: Folder, chosen: MutableList<String>, open: (String) -> Unit) {
+private fun FolderList(
+    folder: Folder,
+    chosen: MutableList<String>,
+    loading: Boolean,
+    pageError: String?,
+    open: (String) -> Unit,
+    more: () -> Unit,
+) {
     val context = LocalContext.current
     LazyColumn(Modifier.fillMaxSize()) {
         folder.parent?.let { parent ->
@@ -141,7 +176,7 @@ private fun FolderList(folder: Folder, chosen: MutableList<String>, open: (Strin
                 )
             }
         }
-        items(folder.entries, key = { it.name }) { entry ->
+        items(folder.entries, key = { it.name }, contentType = { it.folder }) { entry ->
             val full = if (folder.path.endsWith("/")) folder.path + entry.name else "${folder.path}/${entry.name}"
             val selected = full in chosen
             val details = if (entry.folder) {
@@ -166,15 +201,18 @@ private fun FolderList(folder: Folder, chosen: MutableList<String>, open: (Strin
                 },
             )
         }
-        if (folder.truncated) {
-            item(key = "truncated") {
-                Text(
-                    stringResource(R.string.files_truncated, folder.entries.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
+        if (folder.next != null) {
+            item(key = "more") {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    pageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = more, enabled = !loading) {
+                        Text(stringResource(if (loading) R.string.files_loading_more else R.string.files_more))
+                    }
+                }
             }
         }
     }
 }
+
+private fun describeFolderError(failure: Throwable): String =
+    (failure as? LinkRefusal)?.reason?.ifEmpty { null } ?: failure.message ?: failure.toString()

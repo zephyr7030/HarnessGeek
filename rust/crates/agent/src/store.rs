@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 const META: &str = "meta.json";
@@ -217,6 +217,36 @@ impl SessionStore {
         cutoff: SystemTime,
         removed: &mut bool,
     ) -> Result<(), DomainError> {
+        self.visit_screenshots(id, |path, modified| {
+            if modified <= cutoff {
+                fs::remove_file(path)?;
+                *removed = true;
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn next_screenshot_expiry(
+        &self,
+        retention: Duration,
+    ) -> Result<Option<SystemTime>, DomainError> {
+        let mut earliest = None;
+        for (id, _) in self.list()? {
+            self.visit_screenshots(&id, |_, modified| {
+                if let Some(due) = modified.checked_add(retention) {
+                    earliest = earliest.into_iter().chain(Some(due)).min();
+                }
+                Ok(())
+            })?;
+        }
+        Ok(earliest)
+    }
+
+    fn visit_screenshots(
+        &self,
+        id: &UuidV4,
+        mut visit: impl FnMut(&Path, SystemTime) -> std::io::Result<()>,
+    ) -> Result<(), DomainError> {
         let entries = match fs::read_dir(self.blobs(id)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -229,16 +259,15 @@ impl SessionStore {
             }
             let checked = (|| {
                 let metadata = entry.metadata()?;
-                if metadata.is_file() && metadata.modified()? <= cutoff {
-                    fs::remove_file(entry.path())?;
-                    *removed = true;
+                if metadata.is_file() {
+                    visit(&entry.path(), metadata.modified()?)?;
                 }
                 Ok::<_, std::io::Error>(())
             })();
             if let Err(error) = checked
                 && error.kind() != ErrorKind::NotFound
             {
-                return Err(io_error("cannot expire screenshot blob", &error));
+                return Err(io_error("cannot process screenshot blob", &error));
             }
         }
         Ok(())

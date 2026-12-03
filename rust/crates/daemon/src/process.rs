@@ -306,7 +306,20 @@ impl Daemon {
         }
         let host = slot.host.take().expect("idle host is present");
         drop(slot);
-        let next_due = host.next_due();
+        let expiry = self
+            .agent
+            .get()
+            .and_then(|agent| match agent.next_screenshot_expiry() {
+                Ok(due) => due,
+                Err(error) => {
+                    eprintln!("harnessgeekd: cannot schedule screenshot expiry: {error}");
+                    None
+                }
+            });
+        let expiry_ms = expiry
+            .and_then(|due| due.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|due| i64::try_from(due.as_nanos().div_ceil(1_000_000)).ok());
+        let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
         drop(idle);
         Some(next_due)
@@ -370,7 +383,10 @@ impl Daemon {
                 &self.base,
                 self.sdk_int,
                 owner,
-                Arc::clone(&self.recycle),
+                crate::magisk_host::HostServices {
+                    recycle: Arc::clone(&self.recycle),
+                    agent: self.agent.get().map(Arc::downgrade).unwrap_or_default(),
+                },
             )
         })();
         match activated {
@@ -694,7 +710,27 @@ impl DaemonRuntime {
     }
 }
 
+struct AgentScreenLease(runtime::ScreenPermit);
+
+impl agent::tools::ScreenLease for AgentScreenLease {
+    fn id(&self) -> &UuidV4 {
+        self.0.id()
+    }
+}
+
 impl RuntimePort for DaemonRuntime {
+    fn acquire_screen(
+        &self,
+    ) -> agent::runner::BoxFuture<'_, Result<Option<Box<dyn agent::tools::ScreenLease>>, DomainError>>
+    {
+        Box::pin(async move {
+            let submitter = self.daemon()?.submitter()?;
+            Ok(submitter.acquire_screen().await?.map(|lease| {
+                Box::new(AgentScreenLease(lease)) as Box<dyn agent::tools::ScreenLease>
+            }))
+        })
+    }
+
     fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
         self.daemon()?.submitter()?.submit_blocking(envelope)
     }

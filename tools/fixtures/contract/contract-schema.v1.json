@@ -364,6 +364,29 @@
             {
               "type": "object",
               "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "agent"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "agent",
+                "prompt"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "children": {
                   "type": "array",
                   "items": {
@@ -2138,6 +2161,29 @@
                 "type"
               ],
               "unevaluatedProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "agent"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "agent",
+                "prompt"
+              ]
             },
             {
               "type": "object",
@@ -6064,6 +6110,29 @@
             {
               "type": "object",
               "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "agent"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "agent",
+                "prompt"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "children": {
                   "type": "array",
                   "items": {
@@ -7648,6 +7717,29 @@
             {
               "type": "object",
               "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "agent"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "agent",
+                "prompt"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
                 "children": {
                   "type": "array",
                   "items": {
@@ -9030,6 +9122,29 @@
                 "type"
               ],
               "unevaluatedProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "agent": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "type": "string",
+                  "const": "agent"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "agent",
+                "prompt"
+              ]
             },
             {
               "type": "object",
@@ -12670,6 +12785,16 @@
         "cancel_requested": {
           "type": "boolean"
         },
+        "command_output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunningCommandOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "created_at": {
           "type": "string"
         },
@@ -13158,6 +13283,24 @@
             "app",
             "shell",
             "root"
+          ]
+        },
+        "RunningCommandOutput": {
+          "type": "object",
+          "properties": {
+            "stderr": {
+              "description": "Recent stderr from the running process. It can omit earlier bytes.",
+              "type": "string"
+            },
+            "stdout": {
+              "description": "Recent stdout from the running process. It can omit earlier bytes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "stdout",
+            "stderr"
           ]
         },
         "TaskState": {

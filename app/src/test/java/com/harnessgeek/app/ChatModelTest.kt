@@ -225,6 +225,20 @@ class ChatModelTest {
     }
 
     @Test
+    fun interjections_combined_into_an_answer_clear_both_pending_bubbles() {
+        val waiting = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"tool_call","call_id":"q","tool":"ask_user","arguments":{"action":"ask","input":{"question":"Which?"}}}}""",
+        ).withPending(PendingMessage(1, "first", emptyList(), 1, true))
+            .withPending(PendingMessage(2, "second", emptyList(), 1, true))
+        val answered = waiting.withRecord(record(
+            """{"seq":3,"at_ms":0,"body":{"kind":"user","text":"first\n\nsecond","source":"answer","answers_call":"q"}}""",
+        ))
+        assertTrue(answered.pending.isEmpty())
+        assertEquals("first\n\nsecond", answered.items().filterIsInstance<ChatItem.Ask>().single().answer)
+    }
+
+    @Test
     fun a_message_sent_during_a_run_awaits_a_reply_until_the_model_writes_again() {
         var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""")
             .withPending(PendingMessage(id = 1, text = "also B", attachments = emptyList(), afterSeq = 1, interjection = true))

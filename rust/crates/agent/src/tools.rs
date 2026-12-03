@@ -7,7 +7,9 @@
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
-use contract::{ErrorCode, ToolOutcome, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
+use contract::{
+    ErrorCode, ToolOutcome, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
+};
 use domain::DomainError;
 use serde_json::{Map, Value, json};
 use std::{
@@ -266,7 +268,15 @@ fn referenced_definitions(root: &Value, definitions: &Map<String, Value>) -> BTr
 }
 
 /// The daemon's Runtime, as the agent reaches it.
+pub trait ScreenLease: Send + Sync {
+    fn id(&self) -> &UuidV4;
+}
+
 pub trait RuntimePort: Send + Sync {
+    fn acquire_screen(&self) -> BoxFuture<'_, Result<Option<Box<dyn ScreenLease>>, DomainError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// One public request envelope in, its response envelope out. Blocks.
     fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError>;
     /// The bytes and MIME type of a Runtime image artifact. Blocks.
@@ -294,7 +304,7 @@ pub struct RuntimeTools {
 impl Tools for RuntimeTools {
     fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
-            match self.dispatch(call, control).await {
+            match self.dispatch(call, control, None).await {
                 Ok(output) => output,
                 Err(message) => ToolOutput {
                     outcome: ToolOutcome::Error,
@@ -308,7 +318,12 @@ impl Tools for RuntimeTools {
 }
 
 impl RuntimeTools {
-    async fn dispatch(&self, call: &ToolCall, control: &Control) -> Result<ToolOutput, String> {
+    pub(crate) async fn dispatch(
+        &self,
+        call: &ToolCall,
+        control: &Control,
+        screen: Option<&UuidV4>,
+    ) -> Result<ToolOutput, String> {
         let Some((_, actions, _)) = RUNTIME_TOOLS.iter().find(|(name, ..)| *name == call.name)
         else {
             return Err(format!("unknown tool {:?}", call.name));
@@ -402,6 +417,12 @@ impl RuntimeTools {
                     ));
                 }
                 Ok(output)
+            }
+            ("visual", "interact") => {
+                if let Some(lease) = screen {
+                    input["lease_id"] = json!(lease);
+                }
+                self.answer(&call.name, action, input).await
             }
             ("visual", "observe" | "view") => {
                 let mut output = self.answer(&call.name, action, input).await?;

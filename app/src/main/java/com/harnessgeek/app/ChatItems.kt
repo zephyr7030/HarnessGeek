@@ -66,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,10 +95,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** Added and removed line counts are green and red, like any diff. */
@@ -339,8 +343,6 @@ private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, imageOwner: C
     var full by remember { mutableStateOf<RecordBody.ToolResult?>(null) }
     val scope = rememberCoroutineScope()
     val result = full ?: item.result
-    val added = item.diffs.sumOf { it.change.added }
-    val removed = item.diffs.sumOf { it.change.removed }
     Column {
         Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             when (result?.outcome) {
@@ -361,10 +363,10 @@ private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, imageOwner: C
             if (item.diffs.isNotEmpty()) {
                 Spacer(Modifier.width(8.dp))
                 Row(Modifier.clickable { openDiff(item.diffs.map { it.seq }) }.padding(4.dp)) {
-                    if (item.diffs.any { it.change.type == "text" }) {
-                        Text("+$added", color = AddedColor, style = MaterialTheme.typography.labelLarge)
+                    if (item.hasTextDiff) {
+                        Text("+${item.added}", color = AddedColor, style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.width(4.dp))
-                        Text("−$removed", color = RemovedColor, style = MaterialTheme.typography.labelLarge)
+                        Text("−${item.removed}", color = RemovedColor, style = MaterialTheme.typography.labelLarge)
                     } else {
                         Text(stringResource(R.string.chat_file_changes), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                     }
@@ -376,6 +378,11 @@ private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, imageOwner: C
                 CodeBox(stringResource(R.string.chat_arguments), pretty(item.arguments))
                 if (result != null) {
                     CodeBox(stringResource(R.string.chat_result), pretty(result.output))
+                    if (item.tool == "command") {
+                        (result.output as? JsonObject)?.text("task_id")?.let { id ->
+                            CommandTaskControls(id, viewModel)
+                        }
+                    }
                     val resultSeq = item.resultSeq
                     if (imageOwner != null && resultSeq != null) {
                         result.images.indices.forEach { index ->
@@ -394,6 +401,64 @@ private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, imageOwner: C
             }
         }
     }
+}
+
+@Composable
+private fun CommandTaskControls(taskId: String, viewModel: ChatViewModel) {
+    var snapshot by remember(taskId) { mutableStateOf<JsonObject?>(null) }
+    var failure by remember(taskId) { mutableStateOf<String?>(null) }
+    var cancelling by remember(taskId) { mutableStateOf(false) }
+    var refresh by remember(taskId) { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(taskId, refresh) {
+        failure = null
+        try {
+            do {
+                val task = viewModel.commandTask(taskId)
+                snapshot = task
+                if (!task.runningCommand()) break
+                delay(750)
+            } while (true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failure = catalogFailure(error)
+        }
+    }
+    val task = snapshot
+    val output = task?.obj("command_output") ?: task?.obj("result")
+    val text = listOfNotNull(output?.text("stdout"), output?.text("stderr"))
+        .filter(String::isNotEmpty).joinToString("\n")
+    if (text.isNotBlank()) CodeBox(stringResource(R.string.chat_command_output), text)
+    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (failure != null) {
+        TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.settings_retry)) }
+    }
+    if (task?.runningCommand() == true) {
+        TextButton(
+            enabled = !cancelling && task.bool("cancel_requested") != true,
+            onClick = {
+                cancelling = true
+                scope.launch {
+                    try {
+                        snapshot = viewModel.commandTask(taskId, cancel = true)
+                        refresh++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        failure = catalogFailure(error)
+                    } finally {
+                        cancelling = false
+                    }
+                }
+            },
+        ) { Text(stringResource(R.string.chat_cancel_command)) }
+    }
+}
+
+private fun JsonObject.runningCommand(): Boolean = when (text("state")) {
+    "created", "queued", "running" -> true
+    else -> false
 }
 
 private fun pretty(value: JsonElement): String = when {

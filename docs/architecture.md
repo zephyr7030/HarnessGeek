@@ -45,7 +45,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 - 只等待两类唤醒，不做其他事；任何唤醒源出错都只记录、不退出（它退出后没有东西能重启它）：
   - App 唤醒：监听 abstract socket `<ModuleIdentity.socket_name>.wake`（正式版、调试版各不相同），
     只接受持有前端包数据目录的 uid，收到连接即拉起 daemon；
-  - 自动化到点：一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也会唤醒，
+  - 到点维护：一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也会唤醒，
     交给 daemon 重新计算），用 `EPOLLWAKEUP` 注册；从唤醒起持有唤醒源，直到 daemon 启动完成。
 - 拉起 daemon 时传入启动原因：`boot`（开机后第一次）、`wake`、`alarm`、`restart`（崩溃后）。
 - daemon 的 stdout 接为管道。初始化后发送 `ready`，让 supervisor 结束本次闹钟的启动唤醒保护。空闲退出前经同一管道交接下一个到点时间。
@@ -56,7 +56,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   - 没有运行中的对话轮次（等待 `ask_user` 回答的轮次不算运行中，状态已落盘）；
   - 没有运行中的后台任务、自动化执行、待执行的手动自动化或尚未完成的请求；
   - 没有启用 `network.default_changed` 触发的自动化（启用期间保持常驻）。
-- 退出前向 stdout 写一行 `next_due_ms=<毫秒时间戳>`（取自调度器最后一次装定的唤醒时间，没有则省略），
+- 退出前向 stdout 写一行 `next_due_ms=<毫秒时间戳>`（取自动化与截图到期清理中较早的时间，没有则省略），
   再以约定的空闲退出码退出；退出码定义在 `domain`，supervisor 与 daemon 共用。空闲退出不计入崩溃退避。
 - 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算。
 
@@ -206,7 +206,7 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
   否则返回任务编号，命令继续运行。
 - 硬截止沿用 contract 的 `timeout_ms`；智能体调用时默认取 root 上限 1 小时。contract 的默认值 30 秒保持不变，
   自动化的命令步骤行为不变。
-- 运行中的输出通过 Runtime 新增的读取接口实时推送给界面，智能体用 `task_control` 查看。
+- 运行中的输出由 Runtime 以有界尾部输出返回；智能体用 `task_control.get` 查看，App 定期刷新展开的后台命令结果。
 - 命令的 PATH 由 daemon 显式设置为 `<模块>/tools/bin` 加系统路径，不继承 root 管理器的环境；
   busybox 不建立命令链接，以 `busybox <命令>` 调用，系统 toybox 优先。
 
@@ -215,6 +215,8 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 - 现有 `visual.lease` 是抢占式加超时，没有排队。`agent::screen` 在其上实现先进先出队列：
   一轮内第一次屏幕操作时排队取得 lease，本轮结束或进入 `等待回答` 时释放，持有期间自动续期。
 - 自动化的屏幕步骤进入同一队列等待，不再因屏幕被占用而失败。
+
+自动化的 `agent` 步骤由 Runtime 经 daemon 调用 Agent，携带 `agent` 和 `prompt`。该步骤在会话受理后继续执行。
 
 ### 4.6 diff
 

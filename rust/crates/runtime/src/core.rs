@@ -75,6 +75,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     host_control: Arc<H>,
     mutation: Arc<Mutex<()>>,
     leaf_permits: Arc<Semaphore>,
+    screen_queue: Option<crate::visual::ScreenQueue>,
     synchronous_waiters: Arc<StdMutex<BTreeMap<String, watch::Sender<()>>>>,
     network_events: NetworkDefaultEventPlane,
     network_event_source: Arc<StdMutex<Option<Arc<dyn NetworkDefaultEventSource>>>>,
@@ -94,6 +95,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             host_control: Arc::clone(&self.host_control),
             mutation: Arc::clone(&self.mutation),
             leaf_permits: Arc::clone(&self.leaf_permits),
+            screen_queue: self.screen_queue.clone(),
             synchronous_waiters: Arc::clone(&self.synchronous_waiters),
             network_events: self.network_events.clone(),
             network_event_source: Arc::clone(&self.network_event_source),
@@ -112,6 +114,26 @@ where
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
+    pub fn with_screen_queue(mut self, queue: crate::visual::ScreenQueue) -> Self {
+        self.screen_queue = Some(queue);
+        self
+    }
+
+    pub(crate) fn start_automation_agent(
+        &self,
+        agent: &str,
+        prompt: &str,
+    ) -> Result<(), DomainError> {
+        self.host_control.start_automation_agent(agent, prompt)
+    }
+
+    pub async fn acquire_screen(&self) -> Result<Option<crate::visual::ScreenPermit>, DomainError> {
+        match &self.screen_queue {
+            Some(queue) => queue.acquire().await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     pub fn new(
         persistence: P,
         artifacts: A,
@@ -127,6 +149,7 @@ where
             host_control: Arc::new(host_control),
             mutation: Arc::new(Mutex::new(())),
             leaf_permits: Arc::new(Semaphore::new(MAX_RUNNING_TASKS as usize)),
+            screen_queue: None,
             synchronous_waiters: Arc::new(StdMutex::new(BTreeMap::new())),
             network_events: NetworkDefaultEventPlane::new(),
             network_event_source: Arc::new(StdMutex::new(None)),
@@ -1008,7 +1031,14 @@ where
         let pruned = prune_task_history(&mut state, now_ms)?;
         let snapshot = state
             .task(task_id)
-            .map(TaskRecord::snapshot)
+            .map(|task| {
+                let mut snapshot = task.snapshot();
+                if snapshot.state == TaskState::Running && snapshot.tool == MotherTool::Command {
+                    snapshot.command_output =
+                        self.host_control.running_command_output(&task.execution_id);
+                }
+                snapshot
+            })
             .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"));
         if pruned {
             self.commit(state)?;

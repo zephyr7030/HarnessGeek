@@ -154,6 +154,9 @@ sealed interface ChatItem {
         val diffs: List<DiffRef>,
     ) : ChatItem {
         override val key get() = "c$seq"
+        val hasTextDiff = diffs.any { it.change.type == "text" }
+        val added = diffs.sumOf { it.change.added }
+        val removed = diffs.sumOf { it.change.removed }
     }
 
     data class Ask(
@@ -214,15 +217,27 @@ data class Timeline(
         if (record.seq <= lastSeq) return this
         val body = record.body
         val kept = if (body is RecordBody.Rewind) records.filter { it.seq <= body.toSeq } else records + record
-        val arrived = (body as? RecordBody.User)?.takeIf { it.answersCall == null }?.let { user ->
-            pending.firstOrNull { it.afterSeq < record.seq && it.text == user.text }
-        }
+        val arrived = if (body is RecordBody.User) {
+            val candidates = pending.filter { it.afterSeq < record.seq }
+            if (body.answersCall == null) {
+                listOfNotNull(candidates.firstOrNull { it.text == body.text })
+            } else {
+                var end = 0
+                candidates.filter { it.interjection }.takeWhile { message ->
+                    val start = if (end == 0) 0 else end + 2
+                    val separatorMatches = end == 0 || body.text.startsWith("\n\n", end)
+                    val matches = separatorMatches && body.text.startsWith(message.text, start)
+                    if (matches) end = start + message.text.length
+                    matches
+                }.takeIf { end == body.text.length }.orEmpty()
+            }
+        } else emptyList()
         return copy(
             records = kept,
             lastSeq = record.seq,
             streaming = streaming?.takeIf { it.seq > record.seq },
             retry = null,
-            pending = if (arrived != null) pending - arrived else pending,
+            pending = if (arrived.isEmpty()) pending else pending - arrived.toSet(),
             rewinds = if (body is RecordBody.Rewind) rewinds + (body.toSeq to record.seq) else rewinds,
         )
     }
@@ -275,7 +290,14 @@ data class Timeline(
     fun openQuestion(): String? = items().lastOrNull { it is ChatItem.Ask && it.answer == null && !it.cancelled }
         ?.let { (it as ChatItem.Ask).callId }
 
-    fun items(): List<ChatItem> {
+    fun items(): List<ChatItem> = recordedItems().map(::withStreamingStatus) + transientItems()
+
+    fun withStreamingStatus(item: ChatItem): ChatItem =
+        if (item is ChatItem.User && item.awaiting && streaming?.seq?.let { it > item.seq } == true) {
+            item.copy(awaiting = false)
+        } else item
+
+    fun recordedItems(): List<ChatItem> {
         val results = HashMap<String, Pair<Long, RecordBody.ToolResult>>()
         val answers = HashMap<String, String>()
         val diffs = HashMap<String, MutableList<DiffRef>>()
@@ -290,15 +312,13 @@ data class Timeline(
         val lastEnd = records.lastOrNull { it.body is RecordBody.TurnEnd }?.seq
         val turnAfterEnd = lastEnd != null && records.any { it.seq > lastEnd && it.body is RecordBody.User }
         // The model replied once it wrote anything after a message, or the turn ended.
-        val replied = records.filter { it.body is RecordBody.Assistant || it.body is RecordBody.TurnEnd }.map { it.seq }
-        val streamed = streaming?.seq
+        val lastReply = records.lastOrNull { it.body is RecordBody.Assistant || it.body is RecordBody.TurnEnd }?.seq
         val items = ArrayList<ChatItem>(records.size + 2)
         for (record in records) {
             when (val body = record.body) {
                 // A continuation is the runner asking the model to go on after the output limit.
                 is RecordBody.User -> if (body.answersCall == null && body.source != "continuation") {
-                    val awaiting = body.source == "interjection" &&
-                        replied.none { it > record.seq } && (streamed == null || streamed < record.seq)
+                    val awaiting = body.source == "interjection" && (lastReply == null || lastReply <= record.seq)
                     items += ChatItem.User(record.seq, body.text, body.attachments, body.source == "automation", awaiting)
                 }
                 is RecordBody.Assistant -> {
@@ -344,17 +364,17 @@ data class Timeline(
             val body = record.body
             body is RecordBody.User && body.source in TURN_OPENINGS
         }?.seq
-        val folded = fold(items, ends, activeFrom)
-        items.clear()
-        items += folded
+        return fold(items, ends, activeFrom)
+    }
+
+    fun transientItems(): List<ChatItem> = buildList {
         streaming?.let { live ->
-            if (live.thinking.isNotEmpty()) items += ChatItem.Thinking(live.seq, live.thinking, null, live = true)
-            if (live.text.isNotEmpty()) items += ChatItem.Reply(live.seq, live.text, complete = false, live = true)
+            if (live.thinking.isNotEmpty()) add(ChatItem.Thinking(live.seq, live.thinking, null, live = true))
+            if (live.text.isNotEmpty()) add(ChatItem.Reply(live.seq, live.text, complete = false, live = true))
         }
         pending.forEach { message ->
-            items += ChatItem.User(-message.id, message.text, message.attachments, automated = false, awaiting = message.interjection, pending = true)
+            add(ChatItem.User(-message.id, message.text, message.attachments, automated = false, awaiting = message.interjection, pending = true))
         }
-        return items
     }
 
     companion object {

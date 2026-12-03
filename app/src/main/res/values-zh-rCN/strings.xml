@@ -43,6 +43,8 @@
     <string name="chat_send">发送</string>
     <string name="chat_show_all">显示全部</string>
     <string name="chat_stop">停止</string>
+    <string name="chat_cancel_command">取消命令</string>
+    <string name="chat_command_output">命令输出</string>
     <string name="chat_summary">摘要</string>
     <string name="chat_tap_to_send">点击发送消息</string>
     <string name="chat_thinking">思考中…</string>
@@ -196,7 +198,8 @@
     <string name="files_downloads">下载</string>
     <string name="files_root">根目录</string>
     <string name="files_up">上一级</string>
-    <string name="files_truncated">只显示前 %1$d 项</string>
+    <string name="files_more">加载更多</string>
+    <string name="files_loading_more">正在加载…</string>
     <string name="chat_hint_answer">回答上面的问题…</string>
     <string name="chat_hint_running">运行中，发消息会插进这一轮…</string>
     <string name="provider_custom">自定义服务商</string>

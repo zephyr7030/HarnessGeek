@@ -697,6 +697,17 @@ pub struct TaskSnapshot {
     pub result: Option<TaskTerminalResult>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<PublicError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_output: Option<RunningCommandOutput>,
+}
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunningCommandOutput {
+    /// Recent stdout from the running process. It can omit earlier bytes.
+    pub stdout: String,
+    /// Recent stderr from the running process. It can omit earlier bytes.
+    pub stderr: String,
 }
 
 string_enum!(NetworkScope{Interfaces=>"interfaces",Routes=>"routes",Dns=>"dns",Sockets=>"sockets",All=>"all"});

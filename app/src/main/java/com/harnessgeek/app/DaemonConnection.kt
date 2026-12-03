@@ -50,6 +50,8 @@ import kotlinx.serialization.json.put
 data class LinkEvent(val sessionId: String?, val seq: Long, val event: String, val payload: JsonObject)
 
 /** A request the daemon refused, with its error code and reason. */
+private const val REQUEST_TIMEOUT_MILLIS = 30_000L
+
 class LinkRefusal(val code: String, val reason: String, val detail: String? = null) : IOException("$code: $reason")
 
 /** What the daemon reports about itself on the `status` operation. */
@@ -223,6 +225,13 @@ class DaemonConnection(
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
         pending[id] = answer
+        val deadline = scope.launch(Dispatchers.IO) {
+            delay(REQUEST_TIMEOUT_MILLIS)
+            if (answer.completeExceptionally(LinkRefusal("TIMEOUT", "The daemon did not answer $operation in time"))) {
+                // Closing the socket also releases a write blocked on a peer that stopped reading.
+                runCatching { current.socket.close() }
+            }
+        }
         try {
             val frame = buildJsonObject {
                 put("kind", "request")
@@ -233,6 +242,7 @@ class DaemonConnection(
             withContext(Dispatchers.IO) { writeFrame(current, frame) }
             return answer.await()
         } finally {
+            deadline.cancel()
             pending.remove(id)
         }
     }

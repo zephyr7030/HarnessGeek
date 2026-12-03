@@ -3,16 +3,27 @@ package com.harnessgeek.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
+import java.util.UUID
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -75,7 +86,7 @@ data class Editing(val seq: Long, val text: String, val later: Int)
 /** One entry of a folder on the phone, as the daemon lists it for the file picker. */
 data class FolderEntry(val name: String, val folder: Boolean, val size: Long?, val modifiedMs: Long?)
 
-data class Folder(val path: String, val parent: String?, val entries: List<FolderEntry>, val truncated: Boolean)
+data class Folder(val path: String, val parent: String?, val entries: List<FolderEntry>, val next: JsonObject?)
 
 data class ChatState(
     val sessions: List<SessionSummary> = emptyList(),
@@ -134,6 +145,13 @@ data class ChatState(
     }
 }
 
+internal data class ConversationRows(
+    val view: Int = -1,
+    val history: List<ChatItem> = emptyList(),
+    val turnEnds: Set<String> = emptySet(),
+    val activeTool: String? = null,
+)
+
 /** The conversation page and drawer: the daemon owns every fact shown here (architecture.md §6). */
 class ChatViewModel(
     private val connection: DaemonConnection,
@@ -143,16 +161,35 @@ class ChatViewModel(
     val state: StateFlow<ChatState> = mutableState.asStateFlow()
     internal val thumbnails = ChatThumbnailReader(connection)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val rows = state
+        .map { it.view to it.timeline.records }
+        .distinctUntilChanged { previous, next -> previous.first == next.first && previous.second === next.second }
+        .mapLatest { (view, records) ->
+            withContext(Dispatchers.Default) {
+                val timeline = Timeline(records = records)
+                val history = timeline.recordedItems()
+                val endings = history.indices.filter { index ->
+                    history[index] is ChatItem.Reply &&
+                        history.getOrNull(index + 1).let { it == null || it is ChatItem.User || it is ChatItem.Ended || it is ChatItem.Summary }
+                }.mapTo(mutableSetOf()) { history[it].key }
+                ConversationRows(view, history, endings, timeline.activeTool())
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), ConversationRows())
+
     private val mutableMessages = Channel<String>(Channel.BUFFERED)
 
     /** Refusals and failures to show once, as the daemon worded them. */
     val messages: Flow<String> = mutableMessages.receiveAsFlow()
 
     private var snapshotJob: Job? = null
+    private var historyJob: Job? = null
 
-    /** Events of the open session that arrive while its snapshot is read, applied after it. */
-    private val held = ArrayList<LinkEvent>()
-    private var holding = false
+    private class SnapshotLoad(val id: String, val view: Int) {
+        val events = ArrayList<LinkEvent>()
+    }
+
+    private var snapshotLoad: SnapshotLoad? = null
 
     init {
         viewModelScope.launch {
@@ -177,8 +214,8 @@ class ChatViewModel(
             return
         }
         if (event.sessionId != state.value.sessionId) return
-        if (holding) {
-            held += event
+        snapshotLoad?.takeIf { it.id == event.sessionId && it.view == state.value.view }?.let {
+            it.events += event
             return
         }
         apply(event)
@@ -271,9 +308,7 @@ class ChatViewModel(
         }
         beforeChange()
         if (state.value.view != current.view) return false
-        snapshotJob?.cancel()
-        holding = false
-        held.clear()
+        cancelHistory()
         mutableState.update {
             it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft(), view = it.view + 1, editing = null)
         }
@@ -295,8 +330,11 @@ class ChatViewModel(
     }
 
     /** One folder on the phone for the file picker, read by the daemon as root. */
-    suspend fun listFolder(path: String): Result<Folder> = runCatching {
-        val reply = connection.call("files.list", buildJsonObject { put("path", path) })
+    suspend fun listFolder(path: String, after: JsonObject? = null): Result<Folder> = runCatching {
+        val reply = connection.call("files.list", buildJsonObject {
+            put("path", path)
+            after?.let { put("after", it) }
+        })
         Folder(
             path = reply.text("path") ?: path,
             parent = reply.text("parent"),
@@ -309,7 +347,7 @@ class ChatViewModel(
                     modifiedMs = value.long("modified_ms"),
                 )
             },
-            truncated = reply.bool("truncated") ?: false,
+            next = reply.obj("next"),
         )
     }
 
@@ -328,13 +366,20 @@ class ChatViewModel(
         keepInputDraft(id, InputDraft(if (kept.text.trim() == sent.text) "" else kept.text, kept.files - sent.files.toSet()))
     }
 
-    private fun loadSnapshot(id: String) {
+    private fun cancelHistory() {
+        snapshotLoad = null
         snapshotJob?.cancel()
-        held.clear()
-        holding = true
+        historyJob?.cancel()
+    }
+
+    private fun loadSnapshot(id: String) {
+        cancelHistory()
+        val owner = SnapshotLoad(id, state.value.view)
+        snapshotLoad = owner
         mutableState.update { it.copy(loading = true) }
         snapshotJob = viewModelScope.launch {
             val reply = runCatching { connection.call("session.snapshot", idPayload(id)) }
+            if (snapshotLoad !== owner || state.value.view != owner.view || state.value.sessionId != owner.id) return@launch
             reply.onSuccess { snapshot ->
                 val records = (snapshot["records"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(Records::parse) }
                 // Messages sent from here before the snapshot stay until their records arrive.
@@ -343,12 +388,12 @@ class ChatViewModel(
                 timeline = timeline.copy(lastSeq = snapshot.long("seq") ?: timeline.lastSeq)
                 mutableState.update { it.copy(timeline = timeline, more = snapshot.bool("more") ?: false, loading = false) }
             }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
                 mutableState.update { it.copy(loading = false) }
                 report(failure)
             }
-            holding = false
-            held.forEach(::apply)
-            held.clear()
+            snapshotLoad = null
+            owner.events.forEach(::apply)
         }
     }
 
@@ -359,7 +404,7 @@ class ChatViewModel(
         val view = current.view
         if (!current.more || current.loading) return
         mutableState.update { it.copy(loading = true) }
-        viewModelScope.launch {
+        historyJob = viewModelScope.launch {
             runCatching {
                 connection.call("session.snapshot", buildJsonObject { put("id", id); put("before_seq", before) })
             }.onSuccess { page ->
@@ -370,8 +415,11 @@ class ChatViewModel(
                     else it.copy(timeline = it.timeline.withOlder(older), more = page.bool("more") ?: false, loading = false)
                 }
             }.onFailure {
-                mutableState.update { state -> state.copy(loading = false) }
-                report(it)
+                if (it is CancellationException) throw it
+                if (state.value.sessionId == id && state.value.view == view) {
+                    mutableState.update { state -> state.copy(loading = false) }
+                    report(it)
+                }
             }
         }
     }
@@ -494,6 +542,23 @@ class ChatViewModel(
     }
 
     fun stop() = sessionCall("chat.stop")
+
+    internal suspend fun commandTask(taskId: String, cancel: Boolean = false): JsonObject {
+        val request = buildJsonObject {
+            put("protocol_version", 1)
+            put("request_id", UUID.randomUUID().toString())
+            put("payload", buildJsonObject {
+                put("tool", "task_control")
+                put("action", if (cancel) "cancel" else "get")
+                put("input", buildJsonObject { put("task_id", taskId) })
+            })
+        }
+        val reply = Json.parseToJsonElement(connection.submit(request.toString().encodeToByteArray()).decodeToString()) as JsonObject
+        return reply.obj("result") ?: throw LinkRefusal(
+            reply.obj("error")?.text("code") ?: "INTERNAL_ERROR",
+            reply.obj("error")?.text("message").orEmpty(),
+        )
+    }
 
     fun retry() = sessionCall("chat.retry")
 

@@ -126,6 +126,12 @@ impl HostSubmitter {
         .await)
     }
 
+    pub(crate) async fn acquire_screen(
+        &self,
+    ) -> Result<Option<runtime::ScreenPermit>, DomainError> {
+        self.core.acquire_screen().await
+    }
+
     /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
     pub(crate) fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
         let artifacts =
@@ -191,6 +197,11 @@ type MagiskExecutionSurface = CompositeExecutionSurface<
     MagiskAndroidSurface,
 >;
 
+pub(crate) struct HostServices {
+    pub recycle: Arc<crate::recycle::Recycle>,
+    pub agent: std::sync::Weak<agent::host::AgentHost>,
+}
+
 impl MagiskHost {
     pub(crate) fn activate(
         store: Arc<StateStore>,
@@ -199,7 +210,7 @@ impl MagiskHost {
         canonical_base: &Path,
         sdk_int: u32,
         owner: RuntimeOwner,
-        recycle: Arc<crate::recycle::Recycle>,
+        services: HostServices,
     ) -> Result<Self, DomainError> {
         let instance_id = new_uuid()?;
         let boot_id = read_boot_id()?;
@@ -323,7 +334,7 @@ impl MagiskHost {
             canonical_base.to_path_buf(),
             boot_id.clone(),
             capabilities.clone(),
-            recycle,
+            services.recycle,
         );
         // Guards this start found unsettled may still write their verdicts.
         if !recovery.guards_are_clean() {
@@ -331,7 +342,10 @@ impl MagiskHost {
         }
         // A start that fails past here must not leave the watch holding this instance's lease.
         let stop_watch = crate::recycle::StopWatchOnFailure::new(cleanup_watch.clone());
+        let command_output = Arc::new(crate::command::CommandOutputs::default());
         let host_control = MagiskHostControl {
+            agent: services.agent,
+            command_output: Arc::clone(&command_output),
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
             cleanup_watch: cleanup_watch.clone(),
@@ -353,8 +367,19 @@ impl MagiskHost {
             instance_id.clone(),
             boot_id.clone(),
             Arc::clone(&command_quarantine),
+            command_output,
         ));
         let content = RootContentPort::new(canonical_base.to_path_buf(), command_root.clone());
+        let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
+            .with_primitives(MagiskVisualPort::new(
+                canonical_base.to_path_buf(),
+                capabilities.clone(),
+                command_root.clone(),
+                content.clone(),
+                helper_port.clone(),
+                crate::framework_jar(module_root, sdk_int),
+            ));
+        let screen_queue = visual.screen_queue();
         let executions = CompositeExecutionSurface::new(
             NativeFilesystemExecutionSurface::new(
                 canonical_base.to_path_buf(),
@@ -386,17 +411,7 @@ impl MagiskHost {
                     helper_port.clone(),
                 )),
         )
-        .with_visual(
-            NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
-                .with_primitives(MagiskVisualPort::new(
-                    canonical_base.to_path_buf(),
-                    capabilities.clone(),
-                    command_root,
-                    content,
-                    helper_port.clone(),
-                    crate::framework_jar(module_root, sdk_int),
-                )),
-        );
+        .with_visual(visual);
         let core = RuntimeCore::new(
             JsonPersistencePort::new(Arc::clone(&store), Arc::clone(&lease)),
             artifacts.clone(),
@@ -404,6 +419,7 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
+        .with_screen_queue(screen_queue)
         .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()));
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -1096,6 +1112,8 @@ impl Drop for FrameworkHelper {
 
 #[derive(Clone)]
 struct MagiskHostControl {
+    agent: std::sync::Weak<agent::host::AgentHost>,
+    command_output: Arc<crate::command::CommandOutputs>,
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     recovery_proof: RecoveryProof,
@@ -1104,6 +1122,26 @@ struct MagiskHostControl {
 }
 
 impl HostControlPort for MagiskHostControl {
+    fn running_command_output(
+        &self,
+        execution_id: &UuidV4,
+    ) -> Option<contract::RunningCommandOutput> {
+        self.command_output.get(execution_id)
+    }
+
+    fn start_automation_agent(&self, agent: &str, prompt: &str) -> Result<(), DomainError> {
+        self.agent
+            .upgrade()
+            .ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::CapabilityUnavailable,
+                    "the agent host is unavailable",
+                )
+            })?
+            .start_automation(agent, prompt)
+            .map(|_| ())
+    }
+
     fn cleanup_unverified(
         &self,
         fence: &domain::AdmissionFence,

@@ -13,6 +13,13 @@ pub const FRONTEND_VISIBILITY: &str = "frontend.visibility";
 pub const SESSION_NOTIFICATION: &str = "notification.session";
 pub const SESSION_IMAGE: &str = "session.image";
 pub const SESSION_BLOBS_CHANGED: &str = "session_blobs_changed";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileListCursor {
+    pub dir: bool,
+    pub name: String,
+}
 pub const AGENT_READ: &str = "agents.read";
 pub const AGENT_SAVE: &str = "agents.save";
 pub const AGENT_DELETE: &str = "agents.delete";

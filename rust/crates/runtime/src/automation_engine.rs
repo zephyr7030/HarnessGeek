@@ -377,6 +377,7 @@ where
     async fn element(
         &mut self,
         input: &AutomationElementInput,
+        screen: Option<&crate::visual::ScreenPermit>,
     ) -> Result<CallOutcome, DomainError> {
         let deadline = self.clock.boot_millis()?.saturating_add(input.wait_ms);
         // A screen that cannot be read yet is waited out like an element that is not there yet:
@@ -426,12 +427,15 @@ where
                         self.clock.sleep(FOCUS_SETTLE_MS).await?;
                         self.checkpoint()?;
                     }
-                    let input = serde_json::to_value(interaction).map_err(|_| {
+                    let mut input = serde_json::to_value(interaction).map_err(|_| {
                         DomainError::new(
                             ErrorCode::InternalError,
                             "element interaction encoding failed",
                         )
                     })?;
+                    if let Some(screen) = screen {
+                        input["lease_id"] = serde_json::json!(screen.id());
+                    }
                     self.submit(serde_json::json!({
                         "tool": "visual",
                         "action": "interact",
@@ -497,13 +501,32 @@ where
         call: &'b AutomationCompatibleCall,
     ) -> PortFuture<'b, Result<CallOutcome, DomainError>> {
         Box::pin(async move {
+            let screen = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
+                let remaining = self.remaining_ms()?;
+                tokio::select! {
+                    lease = self.core.acquire_screen() => lease?,
+                    () = self.cancellation.requested() => return Err(DomainError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")),
+                    waited = self.clock.sleep(remaining) => {
+                        waited?;
+                        return Err(DomainError::new(ErrorCode::Timeout, "automation timed out waiting for the screen"));
+                    }
+                }
+            } else {
+                None
+            };
             if let AutomationCompatibleCall::Visual {
                 call: AutomationVisualCall::Element(input),
             } = call
             {
-                return self.element(input).await;
+                return self.element(input, screen.as_ref()).await;
             }
-            let result = self.submit(public_payload(call)?).await?;
+            let mut payload = public_payload(call)?;
+            if let Some(screen) = &screen
+                && payload["action"] == "interact"
+            {
+                payload["input"]["lease_id"] = serde_json::json!(screen.id());
+            }
+            let result = self.submit(payload).await?;
             match serde_json::from_value::<TaskAccepted>(result.clone()) {
                 Ok(accepted) => {
                     let snapshot = self.await_child_task(&accepted.task_id).await?;
@@ -516,6 +539,10 @@ where
                 Err(_) => Ok(command_outcome(&result)),
             }
         })
+    }
+
+    fn start_agent(&mut self, agent: &str, prompt: &str) -> Result<(), DomainError> {
+        self.core.start_automation_agent(agent, prompt)
     }
 
     fn set_state<'b>(

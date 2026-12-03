@@ -1095,6 +1095,27 @@ fn a_file_picked_on_the_phone_reaches_the_model_as_its_path() {
     assert_eq!(names, ["b", "a.txt", "C.md"]);
     assert_eq!(listing["entries"][0]["dir"], true);
     assert_eq!(listing["entries"][1]["size"], 5);
+    for index in 0..512 {
+        std::fs::write(picked.join(format!("z{index:03}.txt")), "").unwrap();
+    }
+    let first_page = call("files.list", json!({"path": picked})).unwrap();
+    let second_page = call(
+        "files.list",
+        json!({"path": picked, "after": first_page["next"]}),
+    )
+    .unwrap();
+    assert_eq!(first_page["entries"].as_array().unwrap().len(), 512);
+    assert_eq!(first_page["entries"][511]["name"], "z508.txt");
+    assert_eq!(
+        second_page["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["z509.txt", "z510.txt", "z511.txt"]
+    );
+    assert!(second_page["next"].is_null());
     assert!(call("files.list", json!({"path": "relative"})).is_err());
 
     call(
@@ -1715,6 +1736,12 @@ fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
     call("settings.set", json!({"settings": settings})).unwrap();
     host.expire_screenshots().unwrap();
     host.expire_screenshots().unwrap();
+    let due = host.next_screenshot_expiry().unwrap().unwrap();
+    assert!(
+        due.duration_since(now + Duration::from_secs(86_400))
+            .unwrap_or_else(|earlier| earlier.duration())
+            < Duration::from_secs(1)
+    );
     assert!(!blobs.join(&expired).exists());
     assert!(blobs.join(&fresh).exists() && blobs.join(photo).exists() && blobs.join(file).exists());
     assert_eq!(
@@ -1734,6 +1761,127 @@ fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
     call("storage.clear", json!({"kind": "attachments"})).unwrap();
     assert_eq!(read(user_seq, 0, 0).unwrap_err().code, ErrorCode::NotFound);
     assert!(blobs.join(&fresh).exists());
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_deleted_agent_cannot_fall_back_to_the_default() {
+    let dir = scratch();
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "agents.save",
+        json!({"text": "---\nname: limited\ntools: []\n---\nKeep tools disabled.\n"}),
+    )
+    .unwrap();
+    let id = call("sessions.create", json!({"agent": "limited"})).unwrap()["id"].clone();
+    call("agents.delete", json!({"name": "limited"})).unwrap();
+
+    let denied = call(
+        "chat.send",
+        json!({"id": id, "text": "Keep the original tool policy."}),
+    )
+    .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::NotFound);
+    assert_eq!(denied.reason, "the session's agent does not exist");
+    let snapshot = call("session.snapshot", json!({"id": id})).unwrap();
+    assert_eq!(snapshot["meta"]["agent"], "limited");
+    assert_eq!(snapshot["records"], json!([]));
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stopping_manual_compaction_keeps_the_transcript_intact() {
+    use agent::store::SessionStore;
+    use contract::{RecordBody, TurnEndStatus, UserSource};
+
+    let dir = scratch();
+    let (release, hold) = std::sync::mpsc::channel();
+    let (base_url, requests) = serve_script(
+        vec![vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"summary"},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ]],
+        None,
+        Some(hold),
+    );
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{"name":"ds", "protocol":"openai",
+        "base_url":base_url, "api_key":"k", "models":[{"name":"flash",
+        "vision":false, "thinking":"none", "context_window":100000, "max_output":8000}]}]}),
+    );
+    let id: UuidV4 =
+        serde_json::from_value(call("sessions.create", json!({"title":"manual"}))["id"].clone())
+            .unwrap();
+    let mut transcript = SessionStore::new(&dir.join("data"))
+        .open_transcript(&id)
+        .unwrap();
+    for at in 1..=2 {
+        transcript
+            .append(
+                at,
+                None,
+                RecordBody::User {
+                    text: format!("Earlier message {at}"),
+                    attachments: Vec::new(),
+                    source: UserSource::User,
+                    answers_call: None,
+                },
+            )
+            .unwrap();
+        transcript
+            .append(
+                at,
+                None,
+                RecordBody::TurnEnd {
+                    status: TurnEndStatus::Completed,
+                    error: None,
+                    cause: None,
+                },
+            )
+            .unwrap();
+    }
+    drop(transcript);
+    let snapshot = || call("session.snapshot", json!({"id":id}))["records"].clone();
+    let before = snapshot();
+    assert_eq!(call("sessions.compact", json!({"id":id}))["accepted"], true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while requests.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the summary request did not arrive"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(call("chat.stop", json!({"id":id}))["accepted"], true);
+    release.send(()).unwrap();
+    wait_idle(&host);
+    assert_eq!(snapshot(), before);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

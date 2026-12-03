@@ -154,6 +154,7 @@ impl TaskRecord {
             execution_class: self.execution_class(),
             result: self.result.clone(),
             error: self.error.clone(),
+            command_output: None,
         }
     }
 

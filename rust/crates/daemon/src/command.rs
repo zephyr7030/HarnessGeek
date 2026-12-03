@@ -4,7 +4,7 @@
 use crate::magisk_guard_recovery::{
     ProcFacts, create_guard_directory, guard_proof_capacity_available, sync_directory,
 };
-use contract::{ErrorCode, RunAs, UuidV4};
+use contract::{ErrorCode, RunAs, RunningCommandOutput, UuidV4};
 use domain::DomainError;
 use persistence::{
     GuardCleanCause, GuardIdentity, GuardProofDirectory, GuardProofReader, GuardRecovery,
@@ -16,6 +16,7 @@ use runtime::{
     validate_command_process_request,
 };
 use std::{
+    collections::{HashMap, VecDeque},
     fs, io,
     io::Write,
     os::fd::{AsRawFd, FromRawFd},
@@ -26,7 +27,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
@@ -79,6 +80,46 @@ pub(crate) struct RootCommandGuard {
     runtime_instance_id: UuidV4,
     boot_id: UuidV4,
     quarantine: Arc<CommandQuarantine>,
+    path: std::ffi::OsString,
+    active_output: Arc<CommandOutputs>,
+}
+
+const COMMAND_TAIL_BYTES: usize = 16 * 1024;
+
+type CommandTail = Mutex<[VecDeque<u8>; 2]>;
+
+#[derive(Default)]
+pub(crate) struct CommandOutputs(Mutex<HashMap<UuidV4, Arc<CommandTail>>>);
+
+impl CommandOutputs {
+    pub(crate) fn get(&self, execution_id: &UuidV4) -> Option<RunningCommandOutput> {
+        let active = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(execution_id)
+            .cloned()?;
+        let tails = active.lock().unwrap_or_else(PoisonError::into_inner);
+        let text = |tail: &VecDeque<u8>| {
+            String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned()
+        };
+        Some(RunningCommandOutput {
+            stdout: text(&tails[0]),
+            stderr: text(&tails[1]),
+        })
+    }
+}
+
+struct OutputLifetime<'a>(&'a CommandOutputs, &'a UuidV4);
+
+impl Drop for OutputLifetime<'_> {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(self.1);
+    }
 }
 
 /// The fixed S-MAGISK-005 package-shell commands.
@@ -127,7 +168,15 @@ impl RootCommandGuard {
         runtime_instance_id: UuidV4,
         boot_id: UuidV4,
         quarantine: Arc<CommandQuarantine>,
+        active_output: Arc<CommandOutputs>,
     ) -> Self {
+        let tools = guard_path
+            .parent()
+            .and_then(Path::parent)
+            .expect("guard is under the module bin directory")
+            .join("tools/bin");
+        let mut path = tools.into_os_string();
+        path.push(":/system/bin:/system/xbin:/vendor/bin:/product/bin:/system_ext/bin:/odm/bin");
         Self {
             base,
             guard_path,
@@ -135,6 +184,8 @@ impl RootCommandGuard {
             runtime_instance_id,
             boot_id,
             quarantine,
+            path,
+            active_output,
         }
     }
 
@@ -649,6 +700,7 @@ impl RootCommandGuard {
             .stdin(Stdio::from(stdin_child))
             .stdout(Stdio::from(stdout_write))
             .stderr(Stdio::from(stderr_write))
+            .env("PATH", &self.path)
             .current_dir(request.cwd.as_deref().unwrap_or("/"));
         unsafe {
             command.pre_exec(move || {
@@ -697,6 +749,13 @@ impl RootCommandGuard {
         let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = channel();
+        let live = self
+            .active_output
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(execution_id)
+            .cloned();
         let stdout_reader = match stdout_file {
             Some(output) => spawn_file_drainer(
                 stdout_read,
@@ -705,9 +764,17 @@ impl RootCommandGuard {
                 Arc::clone(&stop),
                 sender.clone(),
             ),
-            None => spawn_drainer(stdout_read, limit, Arc::clone(&stop), false, sender.clone()),
+            None => spawn_drainer(
+                stdout_read,
+                limit,
+                Arc::clone(&stop),
+                false,
+                sender.clone(),
+                live.clone(),
+            ),
         };
-        let stderr_reader = spawn_drainer(stderr_read, limit, Arc::clone(&stop), true, sender);
+        let stderr_reader =
+            spawn_drainer(stderr_read, limit, Arc::clone(&stop), true, sender, live);
         let stdin_writer = stdin_source.map(|(mut writer, bytes)| {
             thread::spawn(move || {
                 // A command that closes its input early is not a failure.
@@ -845,7 +912,15 @@ impl CommandProcessPort for MagiskCommandProcessPort {
         claim: &LocalExecutionClaim,
     ) -> Result<CommandProcessSettlement, ExecutionFailure> {
         validate_command_process_request(&request, RunAs::Root).map_err(pre_start)?;
-        self.root.run(&execution.execution_id, request, claim)
+        let id = &execution.execution_id;
+        let output = &self.root.active_output;
+        output
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.clone(), Arc::default());
+        let _show_output = OutputLifetime(output, id);
+        self.root.run(id, request, claim)
     }
 }
 
@@ -937,9 +1012,18 @@ fn spawn_drainer(
     stop: Arc<AtomicBool>,
     is_stderr: bool,
     sender: Sender<(bool, Result<BoundedStream, DomainError>)>,
+    live: Option<Arc<CommandTail>>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let _ = sender.send((is_stderr, drain(file, limit, &stop)));
+        let _ = sender.send((
+            is_stderr,
+            drain(
+                file,
+                limit,
+                &stop,
+                live.as_deref().map(|tail| (tail, is_stderr)),
+            ),
+        ));
     })
 }
 
@@ -957,7 +1041,12 @@ fn spawn_file_drainer(
 
 /// Retains the bounded prefix of one stream and keeps reading to end-of-file so the
 /// writer is never blocked by this process.
-fn drain(file: fs::File, limit: usize, stop: &AtomicBool) -> Result<BoundedStream, DomainError> {
+fn drain(
+    file: fs::File,
+    limit: usize,
+    stop: &AtomicBool,
+    live: Option<(&CommandTail, bool)>,
+) -> Result<BoundedStream, DomainError> {
     let fd = file.as_raw_fd();
     let mut bytes = Vec::with_capacity(limit.min(READ_CHUNK_BYTES));
     let mut truncated = false;
@@ -1005,6 +1094,15 @@ fn drain(file: fs::File, limit: usize, stop: &AtomicBool) -> Result<BoundedStrea
             return Ok(BoundedStream { bytes, truncated });
         }
         let count = usize::try_from(count).unwrap_or(buffer.len());
+        if let Some((live, stderr)) = live {
+            let mut tails = live.lock().unwrap_or_else(PoisonError::into_inner);
+            let tail = &mut tails[usize::from(stderr)];
+            let cap = COMMAND_TAIL_BYTES.min(limit);
+            let incoming = &buffer[count.saturating_sub(cap)..count];
+            let evicted = (tail.len() + incoming.len()).saturating_sub(cap);
+            tail.drain(..evicted);
+            tail.extend(incoming.iter().copied());
+        }
         let remaining = limit.saturating_sub(bytes.len());
         if remaining > 0 {
             let take = remaining.min(count);

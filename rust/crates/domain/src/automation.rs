@@ -299,6 +299,14 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
             validate_call(call)?;
             leaf()
         }
+        AutomationAction::Agent { agent, prompt } => {
+            if agent.trim().is_empty() || prompt.trim().is_empty() {
+                return Err(DomainError::invalid(
+                    "an automation agent step needs an agent and prompt",
+                ));
+            }
+            leaf()
+        }
         AutomationAction::Delay { duration_ms } => {
             if !(1..=86_400_000).contains(duration_ms) {
                 return Err(DomainError::invalid("Automation delay is out of bounds"));
