@@ -131,6 +131,9 @@ tasks.named("preBuild").configure { dependsOn(copyProductInfoAssets) }
 
 val sdkPath = androidComponents.sdkComponents.sdkDirectory.get().asFile
 val ndkPath = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath
+val androidBuildTools = sdkPath.resolve("build-tools/" + android.buildToolsVersion)
+val javaBinary = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
+val buildJava = File(System.getProperty("java.home"), "bin/$javaBinary")
 
 val helperCommonSources = rootProject.file("magisk/framework-src/common")
 val java17Compiler = extensions.getByType(JavaToolchainService::class.java).compilerFor {
@@ -344,3 +347,27 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
 
 registerMagiskModule("stable", false)
 registerMagiskModule("debug", true)
+
+// The unsigned stable archive remains available for build validation without the release key.
+val releaseInputApk = layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk")
+val stableModuleInput = layout.buildDirectory.file("outputs/magisk/harnessgeek-stable-magisk.zip")
+val signedModuleOutput = layout.buildDirectory.file("outputs/magisk/harnessgeek-stable-signed-magisk.zip")
+val packageReleaseScript = rootProject.file("tools/package-release.py")
+val releaseHome = File(System.getProperty("user.home"), ".harnessgeek/release-keys")
+tasks.register<Exec>("assembleSignedStableMagiskModule") {
+    dependsOn("assembleRelease", "assembleStableMagiskModule")
+    inputs.files(releaseInputApk, stableModuleInput, packageReleaseScript, androidBuildTools.resolve("lib/apksigner.jar"))
+    inputs.file(releaseHome.resolve("harnessgeek-release.p12"))
+    inputs.property("certificate", releaseConfig.getProperty("apk_signer_sha256"))
+    outputs.file(signedModuleOutput)
+    commandLine(
+        "python", packageReleaseScript.absolutePath,
+        "--apk", releaseInputApk.get().asFile.absolutePath,
+        "--module", stableModuleInput.get().asFile.absolutePath,
+        "--output", signedModuleOutput.get().asFile.absolutePath,
+        "--build-tools", androidBuildTools.absolutePath,
+        "--java", buildJava.absolutePath,
+        "--keys", releaseHome.absolutePath,
+        "--certificate", releaseConfig.getProperty("apk_signer_sha256"),
+    )
+}

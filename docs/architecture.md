@@ -345,7 +345,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 ## 9. 构建与发布
 
 - Gradle：`:app`（开启 R8 和资源压缩）、`:ui-common`；`assembleStableMagiskModule` 产出不含前端的模块 zip，
-  发布工具对前端 APK 签名后加入 zip（发布工具需重建，DroidBridge 的未复制过来）。
+  `:app:assembleSignedStableMagiskModule` 使用 §12 D6 的签名和证书指纹生成可安装的正式模块。
 - Rust：`cargo ndk -t arm64-v8a --platform 33`，只支持 arm64-v8a；支持 Android 13–17（API 33–37）。
 - 发布到公开仓库 `zephyr7030/HarnessGeek` 的 GitHub Releases；`module.prop` 的 `updateJson` 指向仓库内 `magisk/update.json`。
 - 体积数据见 requirements.md §6。
