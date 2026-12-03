@@ -1,19 +1,19 @@
 package com.harnessgeek.app
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -394,23 +394,15 @@ private fun ChatPage(
                         .graphicsLayer { translationX = size.width + offset.value },
                 ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
             }
-            // The conversation fades out under the input instead of running into its edge.
-            val fade = MaterialTheme.colorScheme.background
-            val solid = INPUT_FADE.value / (inputSpace.value + INPUT_FADE.value)
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .keyboardPadding(keyboard)
-                    .height(inputSpace + INPUT_FADE)
-                    .background(Brush.verticalGradient(0f to fade.copy(alpha = 0f), solid to fade.copy(alpha = 0.9f), 1f to fade)),
-            )
+            // The conversation stops at the input's band: nothing shows beside or below the input
+            // (the owner chose a plain cut over a blur, 2026-12-03).
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .keyboardPadding(keyboard)
                     .onSizeChanged { inputHeight = it.height }
+                    .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding(),
             ) {
                 key(state.view) { InputArea(state, viewModel, openSettings) }
@@ -578,6 +570,8 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val editingNow by rememberUpdatedState(editing)
     // What the input held before an edit took it over, given back when the edit ends.
     var beforeEdit by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         onDispose {
             val kept = if (editingNow != null) beforeEdit else input.text.toString()
@@ -589,13 +583,12 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             beforeEdit = input.text.toString()
             input.setTextAndPlaceCursorAtEnd(editing.text)
             expanded = true
+            focus.requestFocus()
         }
     }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
     }
-    val focus = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
     // The keyboard put away by the system (back, a swipe) takes the focus with it, so an empty
     // input goes back to rest.
     val focusManager = LocalFocusManager.current
@@ -651,6 +644,8 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 viewModel.send(message, sent) {
                     if (input.text.toString().trim() == message) input.clearText()
                     files.removeAll(sent)
+                    // Sent with the keyboard put away: nothing is left to type, so the input rests.
+                    if (!focused && input.text.isEmpty() && files.isEmpty()) expanded = false
                 }
             }
         }
@@ -663,71 +658,58 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             InputBox(Modifier.weight(1f), inset = false) {
-                // One motion: the one-line bubble grows into the editor while its content crossfades.
-                AnimatedContent(
-                    targetState = open,
-                    transitionSpec = {
-                        fadeIn(tween(INPUT_MORPH_MILLIS / 2, delayMillis = INPUT_MORPH_MILLIS / 3)) togetherWith
-                            fadeOut(tween(INPUT_MORPH_MILLIS / 3)) using
-                            SizeTransform(clip = true) { _, _ -> tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing) }
-                    },
-                    label = "input",
-                ) { opened ->
-                    if (!opened) {
-                        Text(
-                            placeholder,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                // The text field is the same at rest and open, so a tap focuses it at once: the
+                // keyboard rises, the page with it, while the controls unfold below the text.
+                val bottom by animateDpAsState(if (open) 8.dp else 12.dp, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "bottom")
+                Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = bottom)) {
+                    if (files.isNotEmpty()) {
+                        // Many attachments scroll in a short strip: the text and the send controls keep their room.
+                        FlowRow(
+                            Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            files.forEach { file ->
+                                Pill(
+                                    label = file.name,
+                                    leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                    trailing = Icons.Outlined.Close,
+                                    trailingDescription = stringResource(R.string.chat_remove_attachment),
+                                    onClick = { files.remove(file) },
+                                )
+                            }
+                        }
+                    }
+                    Box {
+                        if (text.isEmpty()) {
+                            Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        BasicTextField(
+                            state = input,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { expanded = true }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                                .heightIn(min = 24.dp)
+                                .focusRequester(focus)
+                                .onFocusChanged {
+                                    // Focus opens the input; losing it closes an empty one. The first
+                                    // report is "not focused" before any focus: only a focus lost closes.
+                                    if (it.isFocused) {
+                                        expanded = true
+                                    } else if (focused && text.isEmpty() && files.isEmpty() && sheet == null && editingNow == null) {
+                                        expanded = false
+                                    }
+                                    focused = it.isFocused
+                                },
                         )
-                        return@AnimatedContent
                     }
-                    LaunchedEffect(Unit) { if (expanded) focus.requestFocus() }
-                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)) {
-                        if (files.isNotEmpty()) {
-                            // Many attachments scroll in a short strip: the text and the send controls keep their room.
-                            FlowRow(
-                                Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                files.forEach { file ->
-                                    Pill(
-                                        label = file.name,
-                                        leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
-                                        trailing = Icons.Outlined.Close,
-                                        trailingDescription = stringResource(R.string.chat_remove_attachment),
-                                        onClick = { files.remove(file) },
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            if (text.isEmpty()) {
-                                Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            BasicTextField(
-                                state = input,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 24.dp)
-                                    .focusRequester(focus)
-                                    // The first report is "not focused" before the request lands: only a focus lost collapses.
-                                    .onFocusChanged {
-                                        if (focused && !it.isFocused && text.isEmpty() && files.isEmpty() && sheet == null && editingNow == null) {
-                                            expanded = false
-                                        }
-                                        focused = it.isFocused
-                                    },
-                            )
-                        }
+                    AnimatedVisibility(
+                        visible = open,
+                        enter = expandVertically(tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing)) + fadeIn(tween(INPUT_MORPH_MILLIS)),
+                        exit = shrinkVertically(tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing)) + fadeOut(tween(INPUT_MORPH_MILLIS / 2)),
+                    ) {
                         Row(
                             Modifier.padding(top = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -768,6 +750,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                                 )
                             }
                         }
+
                     }
                 }
             }
@@ -913,49 +896,53 @@ private fun AttachButton(floating: Boolean, enabled: Boolean, vision: Boolean, p
 }
 
 private val ATTACHMENTS_MAX_HEIGHT = 96.dp
-/** How far above the input the conversation starts to fade out under it. */
-private val INPUT_FADE = 32.dp
 private const val INPUT_MORPH_MILLIS = 240
 private const val OPEN_FADE_MILLIS = 220
 private const val NEW_CHAT_SLIDE_MILLIS = 220
 private const val ACTIVITY_PULSE_MILLIS = 700
-/** A keyboard height change larger than this in one step came without the system's animation. */
+/** A keyboard height change larger than this in one step, with no animation running, came without one. */
 private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220
 
 /**
- * The keyboard's room above the navigation bar. The system's keyboard animation is followed in
- * the layout pass, frame by frame; a keyboard that appears at once and reports its height
- * afterwards (some third-party keyboards do) is eased in by [eased] instead of jumping.
+ * The keyboard's room above the navigation bar. While the system animates the keyboard (its
+ * target differs from where it is), the layout pass follows it frame by frame, however far a
+ * frame moves: a fast keyboard moves 200px and more in one. Only a keyboard that appears at once
+ * and reports its height afterwards (some third-party keyboards do) is eased in by [eased].
  */
 @Stable
 private class KeyboardInset(
     val ime: WindowInsets,
+    val target: WindowInsets,
     val navigation: WindowInsets,
     val eased: Animatable<Float, AnimationVector1D>,
 ) {
     fun bottom(density: Density): Int {
         val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+        if (target.getBottom(density) != ime.getBottom(density)) return raw
         val easing = eased.isRunning || abs(raw - eased.value) > KEYBOARD_JUMP_PX
         return if (easing) eased.value.roundToInt() else raw
     }
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun rememberKeyboardInset(): KeyboardInset {
     val density = LocalDensity.current
     val ime = WindowInsets.ime
+    val animationTarget = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
     val target = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0).toFloat()
+    val animating = animationTarget.getBottom(density) != ime.getBottom(density)
     val eased = remember { Animatable(target) }
-    LaunchedEffect(target) {
-        if (abs(target - eased.value) > KEYBOARD_JUMP_PX) {
+    LaunchedEffect(target, animating) {
+        if (!animating && abs(target - eased.value) > KEYBOARD_JUMP_PX) {
             eased.animateTo(target, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
         } else {
             eased.snapTo(target)
         }
     }
-    return remember(ime, navigation) { KeyboardInset(ime, navigation, eased) }
+    return remember(ime, animationTarget, navigation) { KeyboardInset(ime, animationTarget, navigation, eased) }
 }
 
 private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { measurable, constraints ->
