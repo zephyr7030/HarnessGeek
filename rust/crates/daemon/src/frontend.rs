@@ -183,7 +183,8 @@ fn serve_requests(
         let writer = Arc::clone(writer);
         let in_flight = Arc::clone(&in_flight);
         thread::spawn(move || {
-            let payload = handler(&operation, &payload);
+            // A handler that panics is answered too, and its slot comes back.
+            let payload = crate::answer_request(|| handler(&operation, &payload));
             respond(&writer, id, payload);
             in_flight.fetch_sub(1, Ordering::AcqRel);
         });

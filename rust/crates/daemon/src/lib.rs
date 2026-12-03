@@ -18,6 +18,18 @@ pub const VERSION_CODE: u64 = parse_version_part(env!("CARGO_PKG_VERSION_MAJOR")
     + parse_version_part(env!("CARGO_PKG_VERSION_MINOR")) * 1_000
     + parse_version_part(env!("CARGO_PKG_VERSION_PATCH"));
 
+/// The answer to one frontend request, made by `answer`. A request whose handler panics is still
+/// answered, with an internal error: the App waits on every request it sends while the link
+/// lasts, so a panic that answered nothing would leave it waiting.
+pub fn answer_request(answer: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(answer)).unwrap_or_else(|_| {
+        serde_json::json!({"error": {
+            "code": ErrorCode::InternalError,
+            "reason": "the backend failed while handling this request",
+        }})
+    })
+}
+
 const fn parse_version_part(part: &str) -> u64 {
     let bytes = part.as_bytes();
     assert!(!bytes.is_empty(), "version part is empty");

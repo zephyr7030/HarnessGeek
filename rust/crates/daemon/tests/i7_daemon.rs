@@ -319,3 +319,13 @@ fn daemon_version_code_is_the_product_version_code() {
         .unwrap();
     assert_eq!(daemon::VERSION_CODE, product);
 }
+
+#[test]
+fn i7_a_request_whose_handler_panics_is_still_answered() {
+    let answered = daemon::answer_request(|| panic!("a handler failed"));
+    assert_eq!(answered["error"]["code"], "INTERNAL_ERROR");
+    assert_eq!(
+        daemon::answer_request(|| serde_json::json!({"ok": true})),
+        serde_json::json!({"ok": true})
+    );
+}
