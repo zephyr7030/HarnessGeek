@@ -13,6 +13,14 @@ class ChatModelTest {
     private fun timeline(vararg json: String) = json.fold(Timeline()) { timeline, line -> timeline.withRecord(record(line)) }
 
     @Test
+    fun empty_new_conversation_is_derived_without_discarding_its_choices() {
+        val empty = ChatState(draft = Draft(agent = "editor", model = "p/ready"))
+        assertTrue(empty.emptyNewChat)
+        assertEquals(false, empty.copy(sending = true).emptyNewChat)
+        assertEquals(false, empty.copy(sessionId = "existing").emptyNewChat)
+    }
+
+    @Test
     fun saved_models_without_limits_stay_out_of_conversation_choices() {
         val incomplete = ModelSpec("pending", false, "none", 128_000, 0)
         val ready = ModelSpec("ready", true, "none", 128_000, 8_192)

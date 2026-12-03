@@ -195,6 +195,7 @@ fun ChatRoute(
     openDiff: (List<Long>) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val alreadyNew = stringResource(R.string.chat_already_new)
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -209,8 +210,10 @@ fun ChatRoute(
                     scope.launch { drawerState.close() }
                 },
                 newChat = {
-                    viewModel.newChat()
-                    scope.launch { drawerState.close() }
+                    scope.launch {
+                        viewModel.newChat(alreadyNew)
+                        drawerState.close()
+                    }
                 },
                 rename = viewModel::rename,
                 compact = viewModel::compact,
@@ -299,9 +302,6 @@ private fun ChatPage(
                         )
                     }
                 },
-                actions = {
-                    IconButton(onClick = viewModel::newChat) { Icon(Icons.Outlined.AddComment, stringResource(R.string.chat_new)) }
-                },
             )
         },
     ) { padding ->
@@ -328,6 +328,8 @@ private fun ChatPage(
                 shown.animateTo(1f, tween(OPEN_FADE_MILLIS, easing = FastOutSlowInEasing))
             }
         }
+        val alreadyNew = stringResource(R.string.chat_already_new)
+        val emptyNew by rememberUpdatedState(state.emptyNewChat)
         val pulling by remember { derivedStateOf { offset.value < 0f } }
         Box(
             Modifier
@@ -335,7 +337,7 @@ private fun ChatPage(
                 .padding(top = padding.calculateTopPadding())
                 // A swipe toward the side away from the drawer pulls a new conversation in; a
                 // swipe the other way is left alone for the drawer.
-                .pointerInput(Unit) {
+                .pointerInput(threshold) {
                     awaitEachGesture {
                         val width = size.width.toFloat()
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -351,15 +353,16 @@ private fun ChatPage(
                         val finished = horizontalDrag(started.id) { change ->
                             total += change.positionChange().x
                             change.consume()
-                            scope.launch { offset.snapTo(total.coerceIn(-width, 0f)) }
+                            val limit = if (emptyNew) threshold / 4 else width
+                            scope.launch { offset.snapTo(total.coerceIn(-limit, 0f)) }
                         }
                         scope.launch {
-                            if (finished && total < -threshold) {
+                            val changed = finished && total < -threshold && viewModel.newChat(alreadyNew) {
                                 offset.animateTo(-width, tween(NEW_CHAT_SLIDE_MILLIS, easing = FastOutSlowInEasing))
-                                // The new conversation is where the swipe left it; the offset resets once it shows.
                                 slid = true
-                                viewModel.newChat()
-                            } else {
+                            }
+                            if (!changed) {
+                                slid = false
                                 offset.animateTo(0f)
                             }
                         }
@@ -382,7 +385,7 @@ private fun ChatPage(
                     Conversation(items, state, viewModel, openDiff, inputSpace)
                 }
             }
-            if (pulling) {
+            if (pulling && !state.emptyNewChat) {
                 Box(
                     Modifier
                         .fillMaxSize()

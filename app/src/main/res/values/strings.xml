@@ -196,4 +196,5 @@
     <string name="chat_hint_running">Running: a message joins this turn…</string>
     <string name="provider_custom">Custom provider</string>
     <string name="provider_duplicate_name">This provider name is already in use.</string>
+    <string name="chat_already_new">Already a new conversation</string>
 </resources>

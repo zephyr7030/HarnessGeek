@@ -99,6 +99,7 @@ data class ChatState(
     val editing: Editing? = null,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
+    val emptyNewChat: Boolean get() = sessionId == null && timeline.records.isEmpty() && timeline.pending.isEmpty() && !sending
 
     val agentName: String get() = session?.agent ?: draft.agent ?: DEFAULT_AGENT
 
@@ -252,13 +253,21 @@ class ChatViewModel(
         loadSnapshot(id)
     }
 
-    fun newChat() {
+    suspend fun newChat(alreadyNew: String, beforeChange: suspend () -> Unit = {}): Boolean {
+        val current = state.value
+        if (current.emptyNewChat) {
+            notice(alreadyNew)
+            return false
+        }
+        beforeChange()
+        if (state.value.view != current.view) return false
         snapshotJob?.cancel()
         holding = false
         held.clear()
         mutableState.update {
             it.copy(sessionId = null, timeline = Timeline(), more = false, loading = false, draft = Draft(), view = it.view + 1, editing = null)
         }
+        return true
     }
 
     /** Puts the user message at [seq] into the input to be edited and sent in its place. */
