@@ -21,10 +21,14 @@ class RootApplication : Application() {
 /** The one process-wide object set of the frontend; the daemon behind [connection] owns all state. */
 class AppGraph(application: Application) {
     private val notifications = SessionNotifications(application)
+    private val webSearch = BrowserSearch(application)
     val connection = DaemonConnection(
         packageName = application.packageName,
         socketName = "harnessgeek.${application.packageName}.u0.v1",
-        reverseRequest = notifications::handle,
+        reverseRequest = { operation, payload, visible ->
+            if (operation == BrowserSearch.OPERATION) webSearch.handle(payload)
+            else notifications.handle(operation, payload, visible)
+        },
     )
 
     val versionName: String =

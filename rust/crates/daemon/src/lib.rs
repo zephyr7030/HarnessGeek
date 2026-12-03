@@ -553,6 +553,9 @@ mod wake_lock;
 mod session_notifications;
 
 #[cfg(unix)]
+mod reverse_frontend;
+
+#[cfg(unix)]
 pub mod process;
 
 impl ExecutionGuardState {

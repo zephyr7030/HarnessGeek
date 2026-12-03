@@ -22,6 +22,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -69,7 +71,7 @@ data class DaemonStatus(
 class DaemonConnection(
     private val packageName: String,
     private val socketName: String,
-    private val reverseRequest: (String, JsonObject, Boolean) -> JsonObject,
+    private val reverseRequest: suspend (String, JsonObject, Boolean) -> JsonElement,
 ) : RuntimeConnection {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow<ClientState>(ClientState.Connecting)
@@ -98,7 +100,9 @@ class DaemonConnection(
     /** The daemon's own facts, or null while no daemon is connected. */
     val daemon: StateFlow<DaemonStatus?> = mutableDaemon.asStateFlow()
 
-    private class Link(val socket: LocalSocket, val output: DataOutputStream)
+    private class Link(val socket: LocalSocket, val output: DataOutputStream) {
+        val reverseRequests = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    }
 
     /** Opens the socket the daemon connects to; the link lives as long as this process. */
     fun start() {
@@ -242,23 +246,23 @@ class DaemonConnection(
     }
 
     private fun answerReverse(connection: Link, id: Long, operation: String, payload: JsonObject) {
-        scope.launch {
-            val response = withContext(Dispatchers.Main) {
-                if (links.value !== connection) return@withContext null
-                try {
-                    reverseRequest(operation, payload, activityVisible.value)
-                } catch (failure: RuntimeException) {
-                    Log.w(TAG, "Frontend reverse request failed", failure)
-                    frontendError("INTERNAL_ERROR", "frontend operation failed")
-                }
-            } ?: return@launch
+        connection.reverseRequests.launch {
+            if (links.value !== connection) return@launch
+            val response = try {
+                reverseRequest(operation, payload, activityVisible.value)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w(TAG, "Frontend reverse request failed", failure)
+                frontendError("INTERNAL_ERROR", "frontend operation failed")
+            }
             val frame = buildJsonObject {
                 put("kind", "reverse_response")
                 put("id", id)
                 put("payload", response)
             }.toString().encodeToByteArray()
             try {
-                writeFrame(connection, frame)
+                withContext(Dispatchers.IO) { writeFrame(connection, frame) }
             } catch (failure: IOException) {
                 Log.w(TAG, "Cannot answer frontend reverse request", failure)
                 runCatching { connection.socket.close() }
@@ -343,6 +347,7 @@ class DaemonConnection(
         } catch (_: IOException) {
         } catch (_: IllegalArgumentException) {
         } finally {
+            current.reverseRequests.cancel()
             runCatching { current.socket.close() }
             if (links.compareAndSet(current, null)) {
                 pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }

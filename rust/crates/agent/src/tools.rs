@@ -7,7 +7,7 @@
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
-use contract::{ErrorCode, ToolOutcome};
+use contract::{ErrorCode, ToolOutcome, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
 use domain::DomainError;
 use serde_json::{Map, Value, json};
 use std::{
@@ -22,6 +22,8 @@ const HIDDEN_FIELDS: [&str; 3] = ["run_as", "as_task", "lease_id"];
 /// The root deadline, the agent's default for commands (architecture.md §4.4).
 const COMMAND_TIMEOUT_MS: u64 = 3_600_000;
 const TASK_POLL: Duration = Duration::from_millis(500);
+const SEARCH_SCRIPT_TIMEOUT: Duration = Duration::from_secs(20);
+const SEARCH_TASK_SETTLE: Duration = Duration::from_secs(5);
 const TERMINAL_TASK_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 
 /// The Runtime tools offered to the model, their actions and descriptions. `context`,
@@ -82,7 +84,7 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
 
 /// The tools the agent subsystem implements, their actions and descriptions; the schemas are
 /// the contract's (`contract::agent_tool_schema`).
-const AGENT_TOOLS: [(&str, &[&str], &str); 4] = [
+const AGENT_TOOLS: [(&str, &[&str], &str); 5] = [
     (
         "ask_user",
         &["ask"],
@@ -98,6 +100,11 @@ const AGENT_TOOLS: [(&str, &[&str], &str); 4] = [
         "fetch",
         &["get"],
         "Fetch a web page or text resource over http(s); HTML comes back as Markdown, cut at 64 KB.",
+    ),
+    (
+        WEB_SEARCH_OPERATION,
+        &["query"],
+        "Search the web by query. Returns result titles, HTTP(S) URLs and snippets.",
     ),
     (
         "session",
@@ -264,6 +271,13 @@ pub trait RuntimePort: Send + Sync {
     fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError>;
     /// The bytes and MIME type of a Runtime image artifact. Blocks.
     fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError>;
+    /// The frontend browser's search response. Blocks until the link answers or times out.
+    fn web_search(&self, _input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+        Err(DomainError::new(
+            ErrorCode::CapabilityUnavailable,
+            "frontend web search is unavailable",
+        ))
+    }
 }
 
 /// Runtime tool calls for one session's turn.
@@ -343,7 +357,8 @@ impl RuntimeTools {
                     input["timeout_ms"] = json!(COMMAND_TIMEOUT_MS);
                 }
                 let started = self.request(&call.name, action, input).await?;
-                self.follow_task(started, control).await
+                self.follow_task(started, control, Some(self.foreground_wait))
+                    .await
             }
             ("automation", "save") => {
                 root_commands(&mut input);
@@ -454,9 +469,14 @@ impl RuntimeTools {
         }
     }
 
-    /// Waits up to the foreground limit for a started task; a stop cancels it. Should this
-    /// future be dropped instead, the guard cancels the task.
-    async fn follow_task(&self, started: Value, control: &Control) -> Result<ToolOutput, String> {
+    /// Waits for a started task. A foreground limit lets regular commands continue in the
+    /// background. Dropping this future while waiting cancels the task.
+    async fn follow_task(
+        &self,
+        started: Value,
+        control: &Control,
+        foreground_wait: Option<Duration>,
+    ) -> Result<ToolOutput, String> {
         let Some(task_id) = started["task_id"].as_str().map(str::to_owned) else {
             return Ok(ToolOutput {
                 outcome: ToolOutcome::Ok,
@@ -469,7 +489,7 @@ impl RuntimeTools {
             port: Arc::clone(&self.port),
             task_id: Some(task_id.clone()),
         };
-        let deadline = Instant::now() + self.foreground_wait;
+        let deadline = foreground_wait.map(|wait| Instant::now() + wait);
         loop {
             let task = self
                 .request("task_control", "get", json!({"task_id": task_id}))
@@ -490,7 +510,7 @@ impl RuntimeTools {
                     diffs: Vec::new(),
                 });
             }
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 guard.task_id = None;
                 return Ok(ToolOutput {
                     outcome: ToolOutcome::Ok,
@@ -527,6 +547,108 @@ impl RuntimeTools {
         }
     }
 
+    pub(crate) async fn web_search(
+        &self,
+        skills: &[crate::catalog::Skill],
+        mut input: WebSearchInput,
+        control: &Control,
+    ) -> Result<Value, String> {
+        input.query = input.query.trim().to_owned();
+        if input.query.is_empty() || input.query.contains('\0') {
+            return Err("search query must be non-empty and contain no NUL".into());
+        }
+        let provider = skills
+            .iter()
+            .filter_map(|skill| skill.web_search.as_deref().map(|path| (skill, path)))
+            .min_by_key(|(skill, _)| (skill.source, skill.name.as_str()));
+        let results = if let Some((skill, script)) = provider {
+            self.search_script(skill, script, &input.query, control)
+                .await?
+        } else {
+            let port = Arc::clone(&self.port);
+            tokio::select! {
+                result = tokio::task::spawn_blocking(move || port.web_search(input)) => result
+                    .map_err(|_| "the frontend search was abandoned".to_owned())?
+                    .map_err(|error| error.peer_reason.unwrap_or_else(|| error.reason.to_owned()))?,
+                () = control.wait_stop() => return Err("the user stopped the search".into()),
+            }
+        };
+        validate_search_results(results)
+    }
+
+    async fn search_script(
+        &self,
+        skill: &crate::catalog::Skill,
+        script: &str,
+        query: &str,
+        control: &Control,
+    ) -> Result<Vec<WebSearchResult>, String> {
+        if control.stopped() {
+            return Err("the user stopped the search".into());
+        }
+        let root = skill
+            .dir
+            .canonicalize()
+            .map_err(|error| format!("cannot resolve search skill: {error}"))?;
+        let path = root.join(script).canonicalize().map_err(|error| {
+            format!("cannot resolve search script in {:?}: {error}", skill.name)
+        })?;
+        if !path.starts_with(&root) || !path.is_file() {
+            return Err("web_search must name a file inside the skill".into());
+        }
+        let path = path.to_str().ok_or("the search script path is not UTF-8")?;
+        let command = format!(
+            "exec /system/bin/sh {} {}",
+            shell_arg(path),
+            shell_arg(query)
+        );
+        let task = self
+            .request(
+                "command",
+                "run",
+                json!({
+                    "command": command,
+                    "cwd": root,
+                    "run_as": "root",
+                    "as_task": true,
+                    "timeout_ms": SEARCH_SCRIPT_TIMEOUT.as_millis() as u64,
+                }),
+            )
+            .await?;
+        let output = tokio::time::timeout(
+            SEARCH_SCRIPT_TIMEOUT + SEARCH_TASK_SETTLE,
+            self.follow_task(task, control, None),
+        )
+        .await
+        .map_err(|_| format!("search skill {:?} did not finish in time", skill.name))??;
+        if output.outcome != ToolOutcome::Ok || output.output["exit_code"] != json!(0) {
+            let details = output.output["stderr"]
+                .as_str()
+                .or_else(|| output.output["error"]["message"].as_str())
+                .unwrap_or("the script did not exit successfully");
+            return Err(format!(
+                "search skill {:?} failed: {}",
+                skill.name,
+                cut(details.to_owned(), 1024)
+            ));
+        }
+        if output.output["stdout_truncated"] == true || output.output["stdout_ref"].is_string() {
+            return Err(format!(
+                "search skill {:?} returned too much output",
+                skill.name
+            ));
+        }
+        let text = output.output["stdout"]
+            .as_str()
+            .ok_or("the search script returned no standard output")?;
+        serde_json::from_str(text).map_err(|error| {
+            format!(
+                "search skill {:?} did not return a JSON array of results: {error}",
+                skill.name
+            )
+        })
+    }
+
     async fn copy_image(&self, image_ref: &str) -> Result<String, String> {
         let port = Arc::clone(&self.port);
         let blobs = self.blobs.clone();
@@ -549,6 +671,28 @@ impl RuntimeTools {
         .await
         .map_err(|_| "the screenshot copy was abandoned".to_owned())?
     }
+}
+
+fn shell_arg(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn validate_search_results(results: Vec<WebSearchResult>) -> Result<Value, String> {
+    for result in &results {
+        let url = reqwest::Url::parse(&result.url)
+            .map_err(|_| "search returned an invalid result URL")?;
+        if result.title.trim().is_empty()
+            || !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+        {
+            return Err("search results need a title and an HTTP(S) URL".into());
+        }
+    }
+    let wire = serde_json::to_vec(&results).map_err(|_| "cannot encode search results")?;
+    if wire.len() > TEXT_LIMIT_BYTES {
+        return Err("search results exceed the text output limit".into());
+    }
+    serde_json::to_value(results).map_err(|_| "cannot encode search results".into())
 }
 
 struct CancelOnDrop {
@@ -946,6 +1090,7 @@ mod tests {
                 "ask_user",
                 "skill",
                 "fetch",
+                "web_search",
                 "session"
             ]
         );

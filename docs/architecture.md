@@ -230,9 +230,9 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 - `ask_user`：轮次进入 `等待回答`；按 requirements.md §3.4 发通知；回答以 `user` 记录加入（§4.2）。
 - `session`：`read` 返回指定会话的摘要或最近 50 条记录（最多 64KB），可读本会话被清理的结果；
   对本会话调用 `compact` 在本轮结束后执行；对本会话调用 `stop` 被拒绝（直接结束本轮即可）。
-- `web_search`：搜索 skill 在 `SKILL.md` 头部声明 `web_search: <脚本相对路径>`，脚本接收查询参数、
-  向标准输出写 JSON 数组（`title`、`url`、`snippet`）。启用了多个时按 skill 查找优先级取第一个；
-  一个都没有时走 App 的 WebView 搜索（§6）。
+- `web_search`：搜索 skill 在 `SKILL.md` 头部声明 `web_search: <脚本相对路径>`。由 Runtime 的命令通道在 skill 目录运行 shell 脚本，把查询作为一个参数。
+  脚本向标准输出写 JSON 数组（`title`、`url`、`snippet`）。启用了多个时按 skill 查找优先级选择，同一级按名称顺序选择。
+  选中的脚本失败时把原因交回本轮。没有可用搜索 skill 时走 App 的 WebView 搜索（§6）。
 
 ## 5. 数据与文件
 
@@ -306,6 +306,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 - App 由模块安装成功后，安装脚本调用 daemon 授予 `android.permission.POST_NOTIFICATIONS`。通知开关存在 `config/settings.json`，关闭时 daemon 不会向 App 发通知请求。
   反向操作 `notification.session` 携带 `session_id` 和 `kind`（`question`、`completed` 或 `failed`）。App 回应 `posted`，活动界面已可见时回应 `false`。
   App 以会话 ID 更新同一条系统通知。点通知后等待后台可用，再打开对应会话。等待通知回执期间，daemon 保持运行。
+- 反向操作 `web_search` 携带 `query`，App 对 Bing 的结果页取标题、链接和摘要，返回 §4.7 的同一 JSON 数组。通知和搜索共用短时前台服务，最后一个请求结束后停止服务。
 - 版本：daemon 只在启动时检查自身与模块版本；App 发现与 daemon 版本不同时显示「已更新，重启后生效」。
 - App 显示的后台状态：正常、启动中（已唤醒、等待 daemon 连接）、未运行（supervisor 不可达，模块未启用）、异常。
 - 未配置任何服务商时，输入框不可发送，提示前往设置。

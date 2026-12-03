@@ -1660,7 +1660,7 @@ impl AgentHost {
     }
 }
 
-/// The tools of one turn: the agent's own (`skill`, `fetch`, `session`) and the Runtime's.
+/// The tools of one turn: the agent's own (including the web tools) and the Runtime's.
 struct TurnTools<'a> {
     host: &'a Arc<AgentHost>,
     id: &'a UuidV4,
@@ -1687,6 +1687,19 @@ impl Tools for TurnTools<'_> {
                     },
                     Err(error) => Err(error),
                 },
+                contract::WEB_SEARCH_OPERATION => {
+                    match tools::parse_call::<contract::WebSearchCall>(call) {
+                        Ok(contract::WebSearchCall::Query(input)) => {
+                            let result =
+                                self.runtime.web_search(&self.skills, input, control).await;
+                            if control.stopped() {
+                                return runner::cancelled_output();
+                            }
+                            result
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
                 "session" => tools::parse_call::<contract::SessionCall>(call)
                     .and_then(|parsed| self.session(parsed)),
                 _ => return self.runtime.call(call, control).await,

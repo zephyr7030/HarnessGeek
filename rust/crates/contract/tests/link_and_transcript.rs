@@ -1,6 +1,6 @@
 use contract::{
     FileChange, LinkFrame, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus,
-    Usage, UserSource, UuidV4,
+    Usage, UserSource, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
 };
 use serde_json::{Value, json};
 
@@ -52,8 +52,8 @@ fn link_frames_are_tagged_by_kind() {
     round_trip(
         &LinkFrame::ReverseRequest {
             id: 1,
-            operation: "web_search".into(),
-            payload: json!({"query": "x"}),
+            operation: WEB_SEARCH_OPERATION.into(),
+            payload: serde_json::to_value(WebSearchInput { query: "x".into() }).unwrap(),
         },
         json!({"kind": "reverse_request", "id": 1, "operation": "web_search", "payload": {"query": "x"}}),
     );
@@ -63,6 +63,18 @@ fn link_frames_are_tagged_by_kind() {
             payload: json!([]),
         },
         json!({"kind": "reverse_response", "id": 1, "payload": []}),
+    );
+}
+
+#[test]
+fn browser_search_results_are_an_array_with_the_skill_schema() {
+    round_trip(
+        &vec![WebSearchResult {
+            title: "Result".into(),
+            url: "https://example.com/".into(),
+            snippet: "Summary".into(),
+        }],
+        json!([{"title":"Result", "url":"https://example.com/", "snippet":"Summary"}]),
     );
 }
 

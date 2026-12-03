@@ -1,6 +1,9 @@
 use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use agent::tools::RuntimePort;
-use contract::{ErrorCode, SessionNotification, SessionNotificationKind, UuidV4};
+use contract::{
+    ErrorCode, SessionNotification, SessionNotificationKind, UuidV4, WebSearchInput,
+    WebSearchResult,
+};
 use domain::DomainError;
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +22,13 @@ impl RuntimePort for FakeRuntime {
         let payload = envelope["payload"].clone();
         self.calls.lock().unwrap().push(payload.clone());
         let result = match (payload["tool"].as_str(), payload["action"].as_str()) {
+            (Some("command"), Some("run"))
+                if payload["input"]["command"]
+                    .as_str()
+                    .is_some_and(|command| command.starts_with("exec /system/bin/sh ")) =>
+            {
+                json!({"task_id": "search", "state": "queued"})
+            }
             (Some("command"), Some("run")) => json!({"task_id": "t1", "state": "queued"}),
             (Some("filesystem"), Some("write")) => {
                 let input = &payload["input"];
@@ -28,6 +38,10 @@ impl RuntimePort for FakeRuntime {
                 )
                 .unwrap();
                 json!({"bytes_written": 1})
+            }
+            (Some("task_control"), Some("get")) if payload["input"]["task_id"] == "search" => {
+                json!({"task_id": "search", "state": "completed", "result": {"exit_code": 0,
+                    "stdout": r#"[{"title":"Skill result","url":"https://example.com/skill","snippet":"Search skill"}]"#}})
             }
             (Some("task_control"), Some("get")) => {
                 json!({"task_id": "t1", "state": "completed", "result": {"exit_code": 0, "stdout": "uid=0(root)"}})
@@ -39,6 +53,18 @@ impl RuntimePort for FakeRuntime {
 
     fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
         unreachable!()
+    }
+
+    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(json!({"tool":"browser_search", "query":input.query}));
+        Ok(vec![WebSearchResult {
+            title: "Browser result".into(),
+            url: "https://example.com/browser".into(),
+            snippet: "Frontend browser".into(),
+        }])
     }
 }
 
@@ -291,6 +317,122 @@ fn wait_idle(host: &Arc<AgentHost>) {
         assert!(Instant::now() < deadline, "the run did not finish");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn web_search_uses_the_highest_priority_enabled_skill_and_only_falls_back_when_none_exist() {
+    const SEARCH: &str = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"s1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"O'Reilly & sample\"}"}}]},"finish_reason":"tool_calls"}]}"#;
+    const REPLY: &str =
+        r#"{"choices":[{"index":0,"delta":{"content":"Done."},"finish_reason":"stop"}]}"#;
+    let (base_url, bodies) = serve(
+        (0..4)
+            .flat_map(|_| [vec![SEARCH, "[DONE]"], vec![REPLY, "[DONE]"]])
+            .collect(),
+    );
+    let dir = scratch();
+    let workspace = dir.join("workspace");
+    let local_skill = workspace.join(".agents/skills/z-local");
+    for (skill_path, name) in [
+        (&local_skill, "z-local"),
+        (&dir.join("data/skills/a-user"), "a-user"),
+    ] {
+        std::fs::create_dir_all(skill_path).unwrap();
+        std::fs::write(
+            skill_path.join("SKILL.md"),
+            format!("---\nname: {name}\nweb_search: search.sh\n---\nSearch.\n"),
+        )
+        .unwrap();
+        std::fs::write(skill_path.join("search.sh"), "#!/system/bin/sh\n").unwrap();
+    }
+    std::fs::write(
+        dir.join("module/agents/geek.md"),
+        format!(
+            "---\nname: geek\nworkspace: {}\n---\nBe brief.\n",
+            json!(workspace)
+        ),
+    )
+    .unwrap();
+    let runtime = Arc::new(FakeRuntime {
+        calls: Mutex::default(),
+    });
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        runtime.clone(),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{"name":"p", "protocol":"openai", "base_url":base_url, "api_key":"key", "models":[{"name":"m", "vision":false, "thinking":"none", "context_window":100000, "max_output":8000}]}]}),
+    );
+    let id = call("sessions.create", json!({"title":"Search"}))["id"].clone();
+    let search = || {
+        call("chat.send", json!({"id":id, "text":"Search"}));
+        wait_idle(&host);
+    };
+    search();
+    std::fs::remove_file(local_skill.join("search.sh")).unwrap();
+    search();
+    let mut settings = call("settings.get", json!({}))["settings"].clone();
+    settings["disabled_skills"] = json!(["z-local"]);
+    call("settings.set", json!({"settings":settings}));
+    search();
+    settings["disabled_skills"] = json!(["z-local", "a-user"]);
+    call("settings.set", json!({"settings":settings}));
+    search();
+
+    let calls = runtime.calls.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(
+        calls[0]["input"]["cwd"],
+        json!(local_skill.canonicalize().unwrap())
+    );
+    assert_eq!(
+        calls[2]["input"]["cwd"],
+        json!(dir.join("data/skills/a-user").canonicalize().unwrap())
+    );
+    assert!(
+        calls[0]["input"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(" 'O'\\''Reilly & sample'")
+    );
+    assert_eq!(
+        calls[4],
+        json!({"tool":"browser_search", "query":"O'Reilly & sample"})
+    );
+    let first: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert!(
+        first["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "web_search")
+    );
+    let snapshot = call("session.snapshot", json!({"id":id}));
+    let results: Vec<_> = snapshot["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["body"]["kind"] == "tool_result")
+        .collect();
+    assert_eq!(
+        results[0]["body"]["output"][0]["url"],
+        "https://example.com/skill"
+    );
+    assert_eq!(results[1]["body"]["outcome"], "error");
+    assert_eq!(results[2]["body"]["output"][0]["title"], "Skill result");
+    assert_eq!(
+        results[3]["body"]["output"][0]["url"],
+        "https://example.com/browser"
+    );
+    drop(calls);
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

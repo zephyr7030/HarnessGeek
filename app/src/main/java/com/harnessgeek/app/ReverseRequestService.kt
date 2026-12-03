@@ -52,6 +52,7 @@ class ReverseRequestService : Service() {
     private companion object {
         const val CHANNEL = "frontend_service"
         const val FOREGROUND_ID = 2
-        const val SERVICE_LIMIT_MILLIS = 25_000L
+        // The daemon normally stops the service when its last request finishes.
+        const val SERVICE_LIMIT_MILLIS = 60_000L
     }
 }

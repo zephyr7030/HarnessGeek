@@ -9,6 +9,7 @@ use crate::{
     magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
+    reverse_frontend::ReverseFrontend,
     session_notifications::{NoticeQueue, grant_frontend_permission},
     unix_transport::connect_abstract,
     wake_lock::WakeLock,
@@ -17,7 +18,10 @@ use agent::{
     host::{AgentHost, EventPort},
     tools::RuntimePort,
 };
-use contract::{ErrorCode, RuntimeHost, SessionNotification, UuidV4};
+use contract::{
+    ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
+    WebSearchResult,
+};
 use domain::{
     DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
 };
@@ -44,6 +48,7 @@ use std::{
 /// The main loop's period: how soon a newly opened frontend is connected.
 const TICK: Duration = Duration::from_secs(1);
 const IDLE_PERIOD: Duration = Duration::from_secs(60);
+const FRONTEND_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// The waits before another activation attempt after a failed one.
@@ -187,7 +192,11 @@ impl Daemon {
         let mut lock_failed = false;
         update_wake_lock(&mut wake_lock, true, &mut lock_failed);
         let daemon = Arc::downgrade(&self);
-        let notices = NoticeQueue::start(self.identity, Arc::clone(&self.pusher), move |notice| {
+        let frontend = Arc::new(ReverseFrontend::new(
+            self.identity,
+            Arc::clone(&self.pusher),
+        ));
+        let notices = NoticeQueue::start(Arc::clone(&frontend), move |notice| {
             let Some(daemon) = daemon.upgrade() else {
                 return Ok(false);
             };
@@ -200,7 +209,10 @@ impl Daemon {
             &self.base,
             &self.module_root,
             env!("CARGO_PKG_VERSION"),
-            Arc::new(DaemonRuntime(Arc::downgrade(&self))),
+            Arc::new(DaemonRuntime {
+                daemon: Arc::downgrade(&self),
+                frontend,
+            }),
             Arc::new(AndroidDevice),
             Arc::new(LinkEvents {
                 pusher: Arc::clone(&self.pusher),
@@ -661,11 +673,14 @@ fn update_wake_lock(wake_lock: &mut WakeLock, required: bool, failed: &mut bool)
 
 /// Creates the daemon's root-only state directory and, on first start, a store this host owns.
 /// The Runtime as the agent reaches it; it follows the host across reactivations.
-struct DaemonRuntime(Weak<Daemon>);
+struct DaemonRuntime {
+    daemon: Weak<Daemon>,
+    frontend: Arc<ReverseFrontend>,
+}
 
 impl DaemonRuntime {
     fn daemon(&self) -> Result<Arc<Daemon>, DomainError> {
-        self.0
+        self.daemon
             .upgrade()
             .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "the daemon has ended"))
     }
@@ -678,6 +693,22 @@ impl RuntimePort for DaemonRuntime {
 
     fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
         self.daemon()?.submitter()?.read_image(image_ref)
+    }
+
+    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+        let _activity = self.frontend.reserve_activity().ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::CapabilityUnavailable,
+                "daemon is ending its idle instance",
+            )
+        })?;
+        self.frontend
+            .request(WEB_SEARCH_OPERATION, input, FRONTEND_SEARCH_TIMEOUT, || {
+                Ok(true)
+            })?
+            .ok_or_else(|| {
+                DomainError::new(ErrorCode::InternalError, "browser search did not start")
+            })
     }
 }
 

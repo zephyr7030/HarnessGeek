@@ -64,6 +64,36 @@ pub struct FetchGetInput {
     pub url: String,
 }
 
+pub const WEB_SEARCH_OPERATION: &str = "web_search";
+
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "action",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum WebSearchCall {
+    Query(WebSearchInput),
+}
+
+/// Both the model's search input and the payload of a browser search request to the App.
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSearchInput {
+    #[schemars(length(min = 1))]
+    pub query: String,
+}
+
+/// One row returned by a search skill or the App's browser. The response is an array of rows.
+#[derive(Clone, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "action",
@@ -125,6 +155,7 @@ pub fn agent_tool_schema(name: &str) -> Option<Schema> {
         "ask_user" => schema_for!(AskUserCall),
         "skill" => schema_for!(SkillCall),
         "fetch" => schema_for!(FetchCall),
+        WEB_SEARCH_OPERATION => schema_for!(WebSearchCall),
         "session" => schema_for!(SessionCall),
         _ => return None,
     })
