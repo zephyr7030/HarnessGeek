@@ -11,10 +11,11 @@ use crate::runner::{
 };
 use crate::runner::{BoxFuture, Model, ToolOutput, Tools};
 use crate::settings::{ConfigStore, Providers, Settings};
-use crate::store::{SessionMeta, SessionStore, TitleOrigin, Transcript};
+use crate::store::{SessionMeta, SessionStore, TitleOrigin, Transcript, is_screenshot_blob};
 use crate::tools::{self, RuntimePort, RuntimeTools, tool_specs};
 use contract::{
-    ErrorCode, RecordBody, SessionNotification, SessionNotificationKind, TranscriptRecord,
+    ErrorCode, RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, SessionImageChunk,
+    SessionImageRequest, SessionNotification, SessionNotificationKind, TranscriptRecord,
     TurnEndStatus, UserSource, UuidV4,
 };
 use domain::DomainError;
@@ -26,7 +27,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 pub const MAX_RUNNING: usize = 4;
@@ -247,6 +248,10 @@ impl AgentHost {
                     .map(|record| json!(record))
                     .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no record has that seq"))
             }),
+            SESSION_IMAGE => serde_json::from_value::<SessionImageRequest>(payload.clone())
+                .map_err(|_| DomainError::invalid("image request is invalid"))
+                .and_then(|request| self.session_image(request))
+                .map(|chunk| json!(chunk)),
             // While a run is active a message is an interjection; if that turn has just ended,
             // it opens the next turn (see spawn_run).
             "chat.send" | "chat.interject" => id().and_then(|id| {
@@ -464,7 +469,7 @@ impl AgentHost {
             for (name, size) in files_in(&blobs) {
                 if is_upload(&name) {
                     attachments.add(size);
-                } else {
+                } else if is_screenshot_blob(&name) {
                     screenshots.add(size);
                 }
             }
@@ -481,48 +486,111 @@ impl AgentHost {
         }))
     }
 
+    /// Holds the run slot through blob deletion. With no live entry, holding the map
+    /// prevents a new run from opening the session.
+    fn with_idle_session(&self, id: &UuidV4, action: impl FnOnce()) -> bool {
+        let sessions = lock(&self.live);
+        let run = sessions.get(id.as_str()).map(|session| lock(&session.run));
+        if run.as_ref().is_some_and(|run| run.is_some()) {
+            return false;
+        }
+        action();
+        true
+    }
+
+    /// Runs on daemon startup and during maintenance. A queued or running turn may still
+    /// be using its screenshots, so the next sweep handles that session once it is idle.
+    pub fn expire_screenshots(&self) -> Result<(), DomainError> {
+        let days = u64::from(self.config.settings()?.screenshot_retention_days);
+        let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(days * 86_400)) else {
+            return Ok(());
+        };
+        let mut removed = false;
+        for (id, _) in self.sessions.list()? {
+            self.with_idle_session(&id, || {
+                if let Err(error) = self.sessions.expire_screenshots(&id, cutoff, &mut removed) {
+                    eprintln!("harnessgeekd: cannot expire screenshots for {id}: {error}");
+                }
+            });
+        }
+        if removed {
+            self.emit_global(SESSION_BLOBS_CHANGED, json!({}));
+        }
+        Ok(())
+    }
+
     /// Clears one kind from every session that is not running; a running session keeps its files.
     fn storage_clear(&self, kind: &str) -> Result<Value, DomainError> {
-        let running = |id: &UuidV4| {
-            lock(&self.live)
-                .get(id.as_str())
-                .is_some_and(|session| lock(&session.run).is_some())
-        };
+        if !matches!(kind, "screenshots" | "attachments" | "conversations") {
+            return Err(DomainError::invalid("unknown storage kind"));
+        }
         let mut removed = Usage::default();
         let mut skipped = 0;
         for (id, _) in self.sessions.list()? {
-            if running(&id) {
-                skipped += 1;
+            if kind == "conversations" {
+                let directory = self.sessions.blobs(&id);
+                let size = directory
+                    .parent()
+                    .map_or(Usage::default(), tree_usage)
+                    .bytes;
+                if self.delete(&id).is_ok() {
+                    removed.add(size);
+                } else {
+                    skipped += 1;
+                }
                 continue;
             }
-            match kind {
-                "screenshots" | "attachments" => {
-                    let blobs = self.sessions.blobs(&id);
-                    for (name, size) in files_in(&blobs) {
-                        if is_upload(&name) == (kind == "attachments")
-                            && std::fs::remove_file(blobs.join(&name)).is_ok()
-                        {
-                            removed.add(size);
-                        }
-                    }
-                }
-                "conversations" => {
-                    let directory = self.sessions.blobs(&id);
-                    let size = directory
-                        .parent()
-                        .map_or(Usage::default(), tree_usage)
-                        .bytes;
-                    // A run may have started since the check: it keeps its session.
-                    if self.delete(&id).is_ok() {
-                        removed.add(size);
+            if !self.with_idle_session(&id, || {
+                let blobs = self.sessions.blobs(&id);
+                for (name, size) in files_in(&blobs) {
+                    let matches = if kind == "attachments" {
+                        is_upload_name(&name)
                     } else {
-                        skipped += 1;
+                        is_screenshot_blob(&name)
+                    };
+                    if matches && std::fs::remove_file(blobs.join(&name)).is_ok() {
+                        removed.add(size);
                     }
                 }
-                _ => return Err(DomainError::invalid("unknown storage kind")),
+            }) {
+                skipped += 1;
             }
         }
+        if kind != "conversations" && removed.files > 0 {
+            self.emit_global(SESSION_BLOBS_CHANGED, json!({}));
+        }
         Ok(json!({"removed": removed, "skipped_running": skipped}))
+    }
+
+    fn session_image(
+        &self,
+        request: SessionImageRequest,
+    ) -> Result<SessionImageChunk, DomainError> {
+        let live = self.open(&request.id)?;
+        let transcript = lock(&live.transcript);
+        let records = transcript.records();
+        let name = records
+            .binary_search_by_key(&request.seq, |record| record.seq)
+            .ok()
+            .and_then(|index| match &records[index].body {
+                RecordBody::ToolResult { images, .. } => images
+                    .get(request.index)
+                    .filter(|name| is_screenshot_blob(name)),
+                RecordBody::User { attachments, .. } => attachments
+                    .get(request.index)
+                    .filter(|name| is_image_upload(name)),
+                _ => None,
+            })
+            .cloned()
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the record has no such image"))?;
+        drop(transcript);
+        let (total_bytes, bytes) = self
+            .sessions
+            .read_image(&request.id, &name, request.offset)?;
+        Ok(SessionImageChunk {
+            total_bytes,
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        })
     }
 
     fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
@@ -1920,7 +1988,15 @@ fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
                     &bytes,
                 ),
             },
-            Err(_) => Part::Text("[screenshot expired; observe again if it is needed]".to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Part::Text(
+                if is_image_upload(name) {
+                    "[image attachment was cleared]"
+                } else {
+                    "[screenshot expired or was cleared; observe again if it is needed]"
+                }
+                .to_owned(),
+            ),
+            Err(error) => Part::Text(format!("[image could not be read: {error}]")),
         },
     }
 }
@@ -2249,6 +2325,10 @@ fn tree_usage(directory: &Path) -> Usage {
 
 fn is_upload(name: &str) -> bool {
     name.starts_with(UPLOAD_PREFIX) || name.starts_with(IMAGE_UPLOAD_PREFIX)
+}
+
+fn is_image_upload(name: &str) -> bool {
+    name.starts_with(IMAGE_UPLOAD_PREFIX) && is_upload_name(name)
 }
 
 fn is_upload_name(name: &str) -> bool {

@@ -6,14 +6,40 @@ use domain::DomainError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
+    time::SystemTime,
 };
 
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
 const BLOBS: &str = "blobs";
+const IMAGE_CHUNK_BYTES: u64 = 512 * 1024;
+const SCREENSHOT_FORMATS: [(&str, &str); 3] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+];
+
+pub(crate) fn screenshot_extension(mime: &str) -> Option<&'static str> {
+    SCREENSHOT_FORMATS
+        .iter()
+        .find_map(|&(format, extension)| (format == mime).then_some(extension))
+}
+
+pub(crate) fn is_screenshot_blob(name: &str) -> bool {
+    let Some((stem, extension)) = name.split_once('.') else {
+        return false;
+    };
+    stem.len() == 32
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && SCREENSHOT_FORMATS
+            .iter()
+            .any(|&(_, candidate)| extension == candidate)
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,6 +208,76 @@ impl SessionStore {
             }
         }
         Ok(records)
+    }
+
+    /// Only the blob is removed. The transcript still describes the observation.
+    pub(crate) fn expire_screenshots(
+        &self,
+        id: &UuidV4,
+        cutoff: SystemTime,
+        removed: &mut bool,
+    ) -> Result<(), DomainError> {
+        let entries = match fs::read_dir(self.blobs(id)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error("cannot list screenshot blobs", &error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| io_error("cannot list screenshot blobs", &error))?;
+            if !entry.file_name().to_str().is_some_and(is_screenshot_blob) {
+                continue;
+            }
+            let checked = (|| {
+                let metadata = entry.metadata()?;
+                if metadata.is_file() && metadata.modified()? <= cutoff {
+                    fs::remove_file(entry.path())?;
+                    *removed = true;
+                }
+                Ok::<_, std::io::Error>(())
+            })();
+            if let Err(error) = checked
+                && error.kind() != ErrorKind::NotFound
+            {
+                return Err(io_error("cannot expire screenshot blob", &error));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a chunk of an image whose name was validated by the caller against the transcript.
+    pub(crate) fn read_image(
+        &self,
+        id: &UuidV4,
+        name: &str,
+        offset: u64,
+    ) -> Result<(u64, Vec<u8>), DomainError> {
+        let path = self.blobs(id).join(name);
+        let readable = |error: std::io::Error| {
+            if error.kind() == ErrorKind::NotFound {
+                DomainError::new(ErrorCode::NotFound, "the image has been cleared")
+            } else {
+                io_error("cannot read image blob", &error)
+            }
+        };
+        if !fs::symlink_metadata(&path).map_err(readable)?.is_file() {
+            return Err(DomainError::new(
+                ErrorCode::NotFound,
+                "the image is not a regular file",
+            ));
+        }
+        let mut file = File::open(&path).map_err(readable)?;
+        let total_bytes = file.metadata().map_err(readable)?.len();
+        if total_bytes == 0 {
+            return Err(DomainError::new(ErrorCode::IoError, "the image is empty"));
+        }
+        if offset >= total_bytes {
+            return Err(DomainError::invalid("offset is outside the image"));
+        }
+        file.seek(SeekFrom::Start(offset)).map_err(readable)?;
+        let size = (total_bytes - offset).min(IMAGE_CHUNK_BYTES) as usize;
+        let mut data = vec![0; size];
+        file.read_exact(&mut data).map_err(readable)?;
+        Ok((total_bytes, data))
     }
 
     pub fn blobs(&self, id: &UuidV4) -> PathBuf {

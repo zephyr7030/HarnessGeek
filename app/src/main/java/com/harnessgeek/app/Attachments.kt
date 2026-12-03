@@ -80,9 +80,14 @@ class AttachmentReader(private val resolver: ContentResolver) {
     }
 }
 
+private val uploadPrefix = Regex("^(att|img)-[0-9a-f]{8}-")
+
+internal fun isImageAttachment(name: String): Boolean =
+    uploadPrefix.find(name)?.groupValues?.get(1) == "img"
+
 /**
  * An attachment as the user knows it: a file on the phone by its full path, an upload by the name
  * the user gave it, without the daemon's `att-`/`img-xxxxxxxx-` prefix.
  */
 fun attachmentLabel(name: String): String =
-    if (name.startsWith("/")) name else Regex("^(att|img)-[0-9a-f]{8}-").replace(name.substringAfterLast('/'), "")
+    if (name.startsWith("/")) name else uploadPrefix.replace(name.substringAfterLast('/'), "")

@@ -11,6 +11,25 @@ pub const DAEMON_ROLE: &str = "harnessgeekd";
 pub const FRONTEND_ROLE: &str = "frontend";
 pub const FRONTEND_VISIBILITY: &str = "frontend.visibility";
 pub const SESSION_NOTIFICATION: &str = "notification.session";
+pub const SESSION_IMAGE: &str = "session.image";
+pub const SESSION_BLOBS_CHANGED: &str = "session_blobs_changed";
+
+/// Read an image referenced by a transcript record in bounded chunks.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionImageRequest {
+    pub id: UuidV4,
+    pub seq: u64,
+    pub index: usize,
+    pub offset: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionImageChunk {
+    pub total_bytes: u64,
+    pub data: String,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

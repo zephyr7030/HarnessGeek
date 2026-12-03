@@ -441,6 +441,7 @@ private fun Conversation(
     focusAnswer: () -> Unit,
 ) {
     val list = rememberLazyListState()
+    val imageOwner = state.sessionId?.let { ChatImageOwner(it, state.view, state.imageRevision) }
     // The list runs bottom-up, so new content stays in view while the reader is at the end.
     val reversed = remember(items) { items.asReversed() }
     // The reply that closes each turn carries the reply actions.
@@ -478,7 +479,7 @@ private fun Conversation(
             // What the run is doing sits under the newest message.
             activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
             items(reversed, key = { it.key }, contentType = { it.javaClass }) { item ->
-                ChatItemView(item, state.running, viewModel, openDiff, focusAnswer, endsTurn = item.key in turnEnds)
+                ChatItemView(item, state.running, viewModel, imageOwner, openDiff, focusAnswer, endsTurn = item.key in turnEnds)
             }
         }
         // Away from the newest message, one tap brings it back (and following resumes).

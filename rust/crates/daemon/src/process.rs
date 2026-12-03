@@ -51,6 +51,7 @@ const IDLE_PERIOD: Duration = Duration::from_secs(60);
 const FRONTEND_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
+const SCREENSHOT_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// How long a cleared stranded execution waits for an instance that still holds the live lock.
@@ -219,10 +220,11 @@ impl Daemon {
                 notices,
             }),
         )?;
-        let _ = self.agent.set(agent);
+        let _ = self.agent.set(Arc::clone(&agent));
         self.maintain_host();
         write_startup_line(DAEMON_READY_LINE)?;
         let mut idle = IdlePeriod::default();
+        let mut next_screenshot_sweep = Instant::now();
         loop {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
@@ -234,6 +236,12 @@ impl Daemon {
                     ErrorCode::IoError,
                     "execution cleanup is unverified; the supervisor restarts the daemon",
                 ));
+            }
+            if Instant::now() >= next_screenshot_sweep {
+                if let Err(error) = agent.expire_screenshots() {
+                    eprintln!("harnessgeekd: cannot expire screenshots: {error}");
+                }
+                next_screenshot_sweep = Instant::now() + SCREENSHOT_SWEEP_EVERY;
             }
             self.maintain_host();
             self.connect_frontend();

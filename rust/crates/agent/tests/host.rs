@@ -1566,14 +1566,15 @@ fn an_uploaded_attachment_goes_with_the_message() {
     assert!(body.contains("[attached file: "), "{body}");
 
     // Storage: a screenshot beside the attachment, counted and cleared by kind.
-    std::fs::write(path.with_file_name("shot.png"), b"png!").unwrap();
+    let screenshot = path.with_file_name(format!("{}.png", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&screenshot, b"png!").unwrap();
     let usage = call("storage.usage", json!({})).unwrap();
     assert_eq!(usage["attachments"], json!({"bytes": 11, "files": 1}));
     assert_eq!(usage["screenshots"], json!({"bytes": 4, "files": 1}));
     assert_eq!(usage["conversations"]["files"], 1);
     let cleared = call("storage.clear", json!({"kind": "screenshots"})).unwrap();
     assert_eq!(cleared["removed"], json!({"bytes": 4, "files": 1}));
-    assert!(path.exists() && !path.with_file_name("shot.png").exists());
+    assert!(path.exists() && !screenshot.exists());
     assert!(call("storage.clear", json!({"kind": "everything"})).is_err());
     // A provider that cannot be reached answers the model list with its failure class.
     let listed = call(
@@ -1588,6 +1589,151 @@ fn an_uploaded_attachment_goes_with_the_message() {
         call("sessions.list", json!({})).unwrap()["sessions"],
         json!([])
     );
+    drop(host);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
+    use agent::store::SessionStore;
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use contract::{RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, ToolOutcome, UserSource};
+    use std::time::SystemTime;
+
+    let dir = scratch();
+    let sink = Arc::new(Sink::default());
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        sink.clone(),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    let id: UuidV4 =
+        serde_json::from_value(call("sessions.create", json!({})).unwrap()["id"].clone()).unwrap();
+    let store = SessionStore::new(&dir.join("data"));
+    let blobs = store.blobs(&id);
+    let expired = format!("{}.jpg", uuid::Uuid::new_v4().simple());
+    let fresh = format!("{}.webp", uuid::Uuid::new_v4().simple());
+    let photo = "img-abcd1234-picture.gif";
+    let file = "att-abcd1234-picture.png";
+    let bytes = vec![0xA5; 600_000];
+    for (name, content) in [
+        (expired.as_str(), b"old".as_slice()),
+        (fresh.as_str(), bytes.as_slice()),
+        (photo, b"photo"),
+        (file, b"file"),
+    ] {
+        std::fs::write(blobs.join(name), content).unwrap();
+    }
+    let now = SystemTime::now();
+    for (name, days) in [(&expired[..], 3), (&fresh[..], 1), (photo, 3), (file, 3)] {
+        std::fs::File::options()
+            .write(true)
+            .open(blobs.join(name))
+            .unwrap()
+            .set_modified(now - Duration::from_secs(days * 86_400))
+            .unwrap();
+    }
+
+    let mut transcript = store.open_transcript(&id).unwrap();
+    let user_seq = transcript
+        .append(
+            0,
+            None,
+            RecordBody::User {
+                text: "Keep this text".into(),
+                attachments: vec![photo.into(), file.into(), "/screen.png".into()],
+                source: UserSource::User,
+                answers_call: None,
+            },
+        )
+        .unwrap()
+        .seq;
+    transcript
+        .append(
+            1,
+            None,
+            RecordBody::ToolCall {
+                call_id: "observe".into(),
+                tool: "visual".into(),
+                arguments: json!({"action": "observe"}),
+            },
+        )
+        .unwrap();
+    let result_seq = transcript
+        .append(
+            2,
+            None,
+            RecordBody::ToolResult {
+                call_id: "observe".into(),
+                outcome: ToolOutcome::Ok,
+                output: json!({"text": "Keep this result"}),
+                images: vec![expired.clone(), fresh.clone()],
+            },
+        )
+        .unwrap()
+        .seq;
+    drop(transcript);
+
+    let snapshot = || call("session.snapshot", json!({"id": id})).unwrap();
+    let read = |seq, index, offset| {
+        call(
+            SESSION_IMAGE,
+            json!({"id": id, "seq": seq, "index": index, "offset": offset}),
+        )
+    };
+    let decode = |reply: &Value| STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
+    let before = snapshot();
+    assert_eq!(decode(&read(result_seq, 0, 0).unwrap()), b"old");
+    assert_eq!(decode(&read(user_seq, 0, 0).unwrap()), b"photo");
+    for index in [1, 2] {
+        assert_eq!(
+            read(user_seq, index, 0).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+    let first = read(result_seq, 1, 0).unwrap();
+    assert_eq!(first["total_bytes"], bytes.len());
+    let mut read_bytes = decode(&first);
+    assert!(!read_bytes.is_empty() && read_bytes.len() < bytes.len());
+    read_bytes.extend(decode(&read(result_seq, 1, read_bytes.len()).unwrap()));
+    assert_eq!(read_bytes, bytes);
+    assert_eq!(
+        read(result_seq, 1, bytes.len()).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+
+    let mut settings = call("settings.get", json!({})).unwrap()["settings"].clone();
+    settings["screenshot_retention_days"] = json!(2);
+    call("settings.set", json!({"settings": settings})).unwrap();
+    host.expire_screenshots().unwrap();
+    host.expire_screenshots().unwrap();
+    assert!(!blobs.join(&expired).exists());
+    assert!(blobs.join(&fresh).exists() && blobs.join(photo).exists() && blobs.join(file).exists());
+    assert_eq!(
+        read(result_seq, 0, 0).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(snapshot()["records"], before["records"]);
+    assert_eq!(
+        sink.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.2 == SESSION_BLOBS_CHANGED)
+            .count(),
+        1,
+    );
+    call("storage.clear", json!({"kind": "attachments"})).unwrap();
+    assert_eq!(read(user_seq, 0, 0).unwrap_err().code, ErrorCode::NotFound);
+    assert!(blobs.join(&fresh).exists());
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
 }

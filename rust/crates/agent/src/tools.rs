@@ -657,12 +657,8 @@ impl RuntimeTools {
             let (bytes, mime) = port
                 .read_image(&image_ref)
                 .map_err(|error| format!("cannot read the screenshot: {}", error.reason))?;
-            let extension = match mime.as_str() {
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                _ => return Err(format!("unsupported screenshot type {mime}")),
-            };
+            let extension = crate::store::screenshot_extension(&mime)
+                .ok_or_else(|| format!("unsupported screenshot type {mime}"))?;
             let name = format!("{}.{extension}", uuid::Uuid::new_v4().simple());
             std::fs::write(blobs.join(&name), bytes)
                 .map_err(|error| format!("cannot keep the screenshot: {error}"))?;

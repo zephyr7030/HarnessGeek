@@ -97,6 +97,7 @@ data class ChatState(
     val view: Int = 0,
     /** The message being edited in the input, if any. */
     val editing: Editing? = null,
+    val imageRevision: Long = 0,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
     val emptyNewChat: Boolean get() = sessionId == null && timeline.records.isEmpty() && timeline.pending.isEmpty() && !sending
@@ -138,6 +139,7 @@ class ChatViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = mutableState.asStateFlow()
+    internal val thumbnails = ChatThumbnailReader(connection)
 
     private val mutableMessages = Channel<String>(Channel.BUFFERED)
 
@@ -154,6 +156,7 @@ class ChatViewModel(
         viewModelScope.launch {
             connection.generation.collect { generation ->
                 if (generation > 0) {
+                    refreshImages()
                     reloadAll()
                     state.value.sessionId?.let(::loadSnapshot)
                 }
@@ -166,6 +169,7 @@ class ChatViewModel(
         if (event.sessionId == null) {
             when (event.event) {
                 "sessions_changed" -> viewModelScope.launch { reloadSessions() }
+                "session_blobs_changed" -> refreshImages()
                 "error" -> event.payload.text("reason")?.let { mutableMessages.trySend(it) }
             }
             return
@@ -176,6 +180,10 @@ class ChatViewModel(
             return
         }
         apply(event)
+    }
+
+    private fun refreshImages() {
+        mutableState.update { it.copy(imageRevision = it.imageRevision + 1) }
     }
 
     private fun apply(event: LinkEvent) {

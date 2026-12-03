@@ -113,21 +113,36 @@ val RemovedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme())
 private val PrettyJson = Json { prettyPrint = true }
 
 @Composable
-fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, focusAnswer: () -> Unit, endsTurn: Boolean = false) {
+internal fun ChatItemView(
+    item: ChatItem,
+    running: Boolean,
+    viewModel: ChatViewModel,
+    imageOwner: ChatImageOwner?,
+    openDiff: (List<Long>) -> Unit,
+    focusAnswer: () -> Unit,
+    endsTurn: Boolean = false,
+) {
     when (item) {
-        is ChatItem.User -> UserBubble(item, running, viewModel)
+        is ChatItem.User -> UserBubble(item, running, viewModel, imageOwner)
         is ChatItem.Thinking -> ThinkingRow(item)
         is ChatItem.Reply -> ReplyBlock(item, running, endsTurn, viewModel)
-        is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
+        is ChatItem.Tool -> ToolRow(item, viewModel, imageOwner, openDiff)
         is ChatItem.Ask -> AskCard(item, focusAnswer) { viewModel.answer(it, item.callId) }
         is ChatItem.Summary -> SummaryDivider(item)
         is ChatItem.Ended -> EndedRow(item, running, viewModel::retry)
-        is ChatItem.Folded -> FoldedRows(item, running, viewModel, openDiff, focusAnswer)
+        is ChatItem.Folded -> FoldedRows(item, running, viewModel, imageOwner, openDiff, focusAnswer)
     }
 }
 
 @Composable
-private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, focusAnswer: () -> Unit) {
+private fun FoldedRows(
+    item: ChatItem.Folded,
+    running: Boolean,
+    viewModel: ChatViewModel,
+    imageOwner: ChatImageOwner?,
+    openDiff: (List<Long>) -> Unit,
+    focusAnswer: () -> Unit,
+) {
     var open by rememberSaveable(item.key) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -138,7 +153,7 @@ private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatV
             )
             Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (open) item.items.forEach { ChatItemView(it, running, viewModel, openDiff, focusAnswer) }
+        if (open) item.items.forEach { ChatItemView(it, running, viewModel, imageOwner, openDiff, focusAnswer) }
     }
 }
 
@@ -151,7 +166,7 @@ private fun rememberCopy(): (String) -> Unit {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatViewModel) {
+private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatViewModel, imageOwner: ChatImageOwner?) {
     var actions by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -163,10 +178,16 @@ private fun UserBubble(item: ChatItem.User, running: Boolean, viewModel: ChatVie
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            item.attachments.forEach { name ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.AttachFile, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(attachmentLabel(name), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item.attachments.forEachIndexed { index, name ->
+                val label = attachmentLabel(name)
+                if (!item.pending && imageOwner != null && isImageAttachment(name)) {
+                    ChatThumbnail(viewModel.thumbnails, imageOwner, item.seq, index, label, screenshot = false)
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.AttachFile, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             val bubble = RoundedCornerShape(20.dp, 4.dp, 20.dp, 20.dp)
@@ -313,7 +334,7 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
 }
 
 @Composable
-private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, imageOwner: ChatImageOwner?, openDiff: (List<Long>) -> Unit) {
     var open by rememberSaveable(item.key) { mutableStateOf(false) }
     var full by remember { mutableStateOf<RecordBody.ToolResult?>(null) }
     val scope = rememberCoroutineScope()
@@ -355,10 +376,15 @@ private fun ToolRow(item: ChatItem.Tool, viewModel: ChatViewModel, openDiff: (Li
                 CodeBox(stringResource(R.string.chat_arguments), pretty(item.arguments))
                 if (result != null) {
                     CodeBox(stringResource(R.string.chat_result), pretty(result.output))
-                    if (result.images.isNotEmpty()) {
-                        Text(stringResource(R.string.chat_images, result.images.size), style = MaterialTheme.typography.labelMedium)
-                    }
                     val resultSeq = item.resultSeq
+                    if (imageOwner != null && resultSeq != null) {
+                        result.images.indices.forEach { index ->
+                            ChatThumbnail(
+                                viewModel.thumbnails, imageOwner, resultSeq, index,
+                                stringResource(R.string.chat_screenshot), screenshot = true,
+                            )
+                        }
+                    }
                     if (result.truncated && resultSeq != null) {
                         TextButton(onClick = {
                             scope.launch { (viewModel.record(resultSeq)?.body as? RecordBody.ToolResult)?.let { full = it } }

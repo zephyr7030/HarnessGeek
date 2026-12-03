@@ -22,7 +22,11 @@
     <string name="chat_failed">Failed: %1$s</string>
     <string name="chat_file_changes">Changes</string>
     <string name="chat_history">Conversations</string>
-    <string name="chat_images">%1$d screenshot(s)</string>
+    <string name="chat_screenshot">Screenshot</string>
+    <string name="chat_image_loading">Loading image…</string>
+    <string name="chat_screenshot_cleared">Screenshot expired or cleared</string>
+    <string name="chat_attachment_cleared">Image attachment cleared</string>
+    <string name="chat_image_unavailable">Image unavailable</string>
     <string name="chat_incomplete">Reply cut off</string>
     <string name="chat_interject">Interject</string>
     <string name="chat_reply_cut">The reply reached the maximum output length and was cut off</string>

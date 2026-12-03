@@ -21,7 +21,11 @@
     <string name="chat_failed">出错：%1$s</string>
     <string name="chat_file_changes">文件改动</string>
     <string name="chat_history">对话列表</string>
-    <string name="chat_images">%1$d 张截图</string>
+    <string name="chat_screenshot">截图</string>
+    <string name="chat_image_loading">正在加载图片…</string>
+    <string name="chat_screenshot_cleared">截图已过期或已清理</string>
+    <string name="chat_attachment_cleared">图片附件已清理</string>
+    <string name="chat_image_unavailable">无法加载图片</string>
     <string name="chat_incomplete">回复未完成</string>
     <string name="chat_interject">插话</string>
     <string name="chat_reply_cut">回复达到最大输出长度，后面的内容被截断</string>
