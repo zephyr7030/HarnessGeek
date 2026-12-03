@@ -1130,13 +1130,18 @@ private fun Drawer(
     var renaming by remember { mutableStateOf<SessionSummary?>(null) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
     val groups = remember(state.sessions) { groupByDay(state.sessions) }
+    val list = rememberLazyListState()
+    // A list read from its top stays at its top: a conversation that becomes the newest (or a
+    // new "today") would otherwise land above the rows the list keeps in place.
+    val atTop = remember(groups) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
+    LaunchedEffect(groups) { if (atTop) list.requestScrollToItem(0) }
     Column(Modifier.fillMaxHeight().padding(top = 8.dp)) {
         ListItem(
             headlineContent = { Text(stringResource(R.string.chat_new)) },
             leadingContent = { Icon(Icons.Outlined.AddComment, null) },
             modifier = Modifier.clickable(onClick = newChat),
         )
-        LazyColumn(Modifier.weight(1f)) {
+        LazyColumn(Modifier.weight(1f), state = list) {
             groups.forEach { (group, sessions) ->
                 item(key = "g$group") {
                     Text(
