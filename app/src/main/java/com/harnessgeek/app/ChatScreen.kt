@@ -90,12 +90,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
@@ -134,7 +134,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -163,7 +162,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -278,33 +276,51 @@ private fun ChatPage(
     openSettings: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
-    var renaming by remember { mutableStateOf(false) }
+    var renaming by remember(state.view) { mutableStateOf(false) }
+    var naming by remember(state.view) { mutableStateOf(false) }
+    var answerFocus by remember(state.view) { mutableIntStateOf(0) }
     val untitled = stringResource(R.string.chat_untitled)
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                expandedHeight = if (renaming) 80.dp else 64.dp,
                 navigationIcon = {
                     if (openMenu != null) {
                         IconButton(onClick = openMenu) { Icon(Icons.Outlined.Menu, stringResource(R.string.chat_history)) }
                     }
                 },
                 title = {
-                    Column(
-                        Modifier.clickable(enabled = state.session != null) { renaming = true },
-                    ) {
-                        Text(
-                            state.session?.title?.ifEmpty { null } ?: untitled,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    val session = state.session
+                    if (renaming && session != null) {
+                        InlineEditor(
+                            stringResource(R.string.chat_rename),
+                            session.title,
+                            cancel = { renaming = false },
+                            save = { title ->
+                                naming = true
+                                viewModel.rename(session.id, title.trim()) { saved ->
+                                    naming = false
+                                    if (saved) renaming = false
+                                }
+                            },
+                            enabled = !naming,
                         )
-                        Text(
-                            listOfNotNull(state.agentName, state.modelRef?.substringAfter('/')).joinToString(" · "),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    } else {
+                        Column(Modifier.clickable(enabled = session != null) { renaming = true }) {
+                            Text(
+                                session?.title?.ifEmpty { null } ?: untitled,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                listOfNotNull(state.agentName, state.modelRef?.substringAfter('/')).joinToString(" · "),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 },
             )
@@ -387,7 +403,7 @@ private fun ChatPage(
                 if (items.isEmpty() && !state.loading) {
                     EmptyChat(Modifier.padding(bottom = inputSpace))
                 } else {
-                    Conversation(items, state, viewModel, openDiff, inputSpace)
+                    Conversation(items, state, viewModel, openDiff, inputSpace) { answerFocus++ }
                 }
             }
             if (pulling && !state.emptyNewChat) {
@@ -409,13 +425,9 @@ private fun ChatPage(
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding(),
             ) {
-                key(state.view) { InputArea(state, viewModel, openSettings) }
+                key(state.view) { InputArea(state, viewModel, openSettings, answerFocus) }
             }
         }
-    }
-    val session = state.session
-    if (renaming && session != null) {
-        RenameDialog(session.title, close = { renaming = false }) { viewModel.rename(session.id, it) }
     }
 }
 
@@ -426,6 +438,7 @@ private fun Conversation(
     viewModel: ChatViewModel,
     openDiff: (List<Long>) -> Unit,
     inputSpace: Dp,
+    focusAnswer: () -> Unit,
 ) {
     val list = rememberLazyListState()
     // The list runs bottom-up, so new content stays in view while the reader is at the end.
@@ -465,7 +478,7 @@ private fun Conversation(
             // What the run is doing sits under the newest message.
             activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
             items(reversed, key = { it.key }, contentType = { it.javaClass }) { item ->
-                ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
+                ChatItemView(item, state.running, viewModel, openDiff, focusAnswer, endsTurn = item.key in turnEnds)
             }
         }
         // Away from the newest message, one tap brings it back (and following resumes).
@@ -560,7 +573,7 @@ private fun ActivityRow(label: String) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: () -> Unit) {
+private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: () -> Unit, answerFocus: Int) {
     // The input belongs to one conversation (the caller keys it by `view`): leaving keeps the
     // draft for that conversation, coming back restores it.
     val conversation by rememberUpdatedState(state.sessionId)
@@ -616,7 +629,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
-    if (!state.hasModel && state.loaded) {
+    if (!state.hasModel && state.loaded && state.session?.state != "waiting") {
         InputBox(Modifier.clickable(onClick = openSettings)) {
             Text(
                 stringResource(R.string.chat_no_model),
@@ -627,6 +640,13 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         return
     }
     val waiting = state.session?.state == "waiting"
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(answerFocus) {
+        if (answerFocus > 0) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
     // The hint says what a message does now: answer the question, join the running turn, or start one.
     val placeholder = when {
         waiting -> stringResource(R.string.chat_hint_answer)
@@ -712,18 +732,11 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 },
                 field = {
                     Box(Modifier.padding(vertical = 6.dp)) {
-                        if (text.isEmpty()) {
-                            Text(placeholder, style = textStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        BasicTextField(
-                            state = input,
-                            textStyle = textStyle,
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        InputField(
+                            input,
+                            placeholder,
+                            Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused },
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focus)
-                                .onFocusChanged { focused = it.isFocused },
                         )
                     }
                 },
@@ -1219,23 +1232,6 @@ private fun SessionBadge(session: SessionSummary) {
     }
     Icon(icon, stringResource(meaning), Modifier.size(if (icon == Icons.Filled.Circle) 10.dp else 16.dp), tint = tint)
     Spacer(Modifier.width(10.dp))
-}
-
-@Composable
-fun RenameDialog(current: String, close: () -> Unit, save: (String) -> Unit) {
-    var title by remember { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(stringResource(R.string.chat_rename)) },
-        text = { OutlinedTextField(title, { title = it }, singleLine = true) },
-        confirmButton = {
-            TextButton(onClick = {
-                close()
-                save(title.trim())
-            }, enabled = title.isNotBlank()) { Text(stringResource(R.string.action_save)) }
-        },
-        dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.action_cancel)) } },
-    )
 }
 
 private val DrawerActionsWidth = 144.dp

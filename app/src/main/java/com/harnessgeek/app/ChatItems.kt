@@ -62,7 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -114,21 +113,21 @@ val RemovedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme())
 private val PrettyJson = Json { prettyPrint = true }
 
 @Composable
-fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, endsTurn: Boolean = false) {
+fun ChatItemView(item: ChatItem, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, focusAnswer: () -> Unit, endsTurn: Boolean = false) {
     when (item) {
         is ChatItem.User -> UserBubble(item, running, viewModel)
         is ChatItem.Thinking -> ThinkingRow(item)
         is ChatItem.Reply -> ReplyBlock(item, running, endsTurn, viewModel)
         is ChatItem.Tool -> ToolRow(item, viewModel, openDiff)
-        is ChatItem.Ask -> AskCard(item) { text, done -> viewModel.answer(text, item.callId, done) }
+        is ChatItem.Ask -> AskCard(item, focusAnswer) { viewModel.answer(it, item.callId) }
         is ChatItem.Summary -> SummaryDivider(item)
         is ChatItem.Ended -> EndedRow(item, running, viewModel::retry)
-        is ChatItem.Folded -> FoldedRows(item, running, viewModel, openDiff)
+        is ChatItem.Folded -> FoldedRows(item, running, viewModel, openDiff, focusAnswer)
     }
 }
 
 @Composable
-private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit) {
+private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatViewModel, openDiff: (List<Long>) -> Unit, focusAnswer: () -> Unit) {
     var open by rememberSaveable(item.key) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -139,7 +138,7 @@ private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatV
             )
             Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (open) item.items.forEach { ChatItemView(it, running, viewModel, openDiff) }
+        if (open) item.items.forEach { ChatItemView(it, running, viewModel, openDiff, focusAnswer) }
     }
 }
 
@@ -403,8 +402,7 @@ private fun CodeBox(label: String, text: String) {
  * for an answer of one's own. Once answered, the list stays with the answer checked.
  */
 @Composable
-private fun AskCard(item: ChatItem.Ask, answer: (String, (Boolean) -> Unit) -> Unit) {
-    var other by remember { mutableStateOf(false) }
+private fun AskCard(item: ChatItem.Ask, focusAnswer: () -> Unit, answer: (String) -> Unit) {
     val open = item.answer == null && !item.cancelled
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
@@ -415,7 +413,7 @@ private fun AskCard(item: ChatItem.Ask, answer: (String, (Boolean) -> Unit) -> U
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
         item.options.forEachIndexed { index, option ->
-            AskOption("${index + 1}.", option, chosen = item.answer == option, enabled = open) { answer(option) {} }
+            AskOption("${index + 1}.", option, chosen = item.answer == option, enabled = open) { answer(option) }
             HorizontalDivider()
         }
         when {
@@ -429,30 +427,10 @@ private fun AskCard(item: ChatItem.Ask, answer: (String, (Boolean) -> Unit) -> U
                 HorizontalDivider()
             }
             open -> {
-                AskOption("", stringResource(R.string.chat_ask_other), chosen = false, enabled = true) { other = true }
+                AskOption("", stringResource(R.string.chat_ask_other), chosen = false, enabled = true, choose = focusAnswer)
                 HorizontalDivider()
             }
         }
-    }
-    if (other) {
-        var text by remember { mutableStateOf("") }
-        var sending by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { other = false },
-            title = { Text(item.question) },
-            text = { OutlinedTextField(text, { text = it }) },
-            confirmButton = {
-                // The dialog stays until the daemon takes the answer, so a failure keeps the text.
-                TextButton(onClick = {
-                    sending = true
-                    answer(text.trim()) { taken ->
-                        sending = false
-                        if (taken) other = false
-                    }
-                }, enabled = text.isNotBlank() && !sending) { Text(stringResource(R.string.chat_send)) }
-            },
-            dismissButton = { TextButton(onClick = { other = false }) { Text(stringResource(R.string.action_cancel)) } },
-        )
     }
 }
 
