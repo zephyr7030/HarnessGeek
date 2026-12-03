@@ -43,6 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +74,13 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
             .onFailure { failure -> error = (failure as? LinkRefusal)?.reason?.ifEmpty { null } ?: failure.message ?: failure.toString() }
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        // The picker draws under the status bar, whose icons take the page's contrast.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val view = LocalView.current
+        val light = !darkTheme()
+        LaunchedEffect(window, light) {
+            window?.let { WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars = light }
+        }
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
