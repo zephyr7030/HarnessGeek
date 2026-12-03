@@ -1,17 +1,11 @@
 package com.harnessgeek.app
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imeAnimationTarget
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.pluralStringResource
@@ -38,6 +32,10 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -561,8 +559,9 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val saved = remember { viewModel.takeInputDraft(state.sessionId) }
     val input = rememberTextFieldState(saved.text)
     val text = input.text
-    var expanded by rememberSaveable { mutableStateOf(saved.text.isNotEmpty()) }
     var sheet by remember { mutableStateOf<String?>(null) }
+    // A sheet opened while typing takes the keyboard for a moment; it comes back when the sheet goes.
+    var refocus by remember { mutableStateOf(false) }
     val files = remember { mutableStateListOf<PendingAttachment>().apply { addAll(saved.files) } }
     val editing = state.editing
     val editingNow by rememberUpdatedState(editing)
@@ -570,6 +569,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     var beforeEdit by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    val focusedNow by rememberUpdatedState(focused)
     DisposableEffect(Unit) {
         onDispose {
             val kept = if (editingNow != null) beforeEdit else input.text.toString()
@@ -580,21 +580,33 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         if (editing != null) {
             beforeEdit = input.text.toString()
             input.setTextAndPlaceCursorAtEnd(editing.text)
-            expanded = true
+            focus.requestFocus()
+        }
+    }
+    LaunchedEffect(sheet) {
+        if (sheet == null && refocus) {
+            refocus = false
             focus.requestFocus()
         }
     }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
     }
-    // The keyboard put away by the system (back, a swipe) takes the focus with it, so an empty
-    // input goes back to rest.
+    // The keyboard put away by the system (back, a swipe) takes the focus with it once it is
+    // most of the way down, so the input goes back to rest as the keyboard leaves, not after.
     val focusManager = LocalFocusManager.current
-    val imeVisible = WindowInsets.isImeVisible
-    var imeShown by remember { mutableStateOf(imeVisible) }
-    LaunchedEffect(imeVisible) {
-        if (imeShown && !imeVisible && focused) focusManager.clearFocus()
-        imeShown = imeVisible
+    val density = LocalDensity.current
+    val ime = WindowInsets.ime
+    LaunchedEffect(ime, density) {
+        var peak = 0
+        snapshotFlow { ime.getBottom(density) }.collect { bottom ->
+            if (bottom > peak) {
+                peak = bottom
+            } else if (peak > 0 && bottom < peak / 2) {
+                peak = 0
+                if (focusedNow) focusManager.clearFocus()
+            }
+        }
     }
     if (!state.hasModel && state.loaded) {
         InputBox(Modifier.clickable(onClick = openSettings)) {
@@ -607,24 +619,23 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         return
     }
     val waiting = state.session?.state == "waiting"
-    val placeholder = state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
-        ?: stringResource(R.string.chat_tap_to_send)
+    // The hint says what a message does now: answer the question, join the running turn, or start one.
+    val placeholder = when {
+        waiting -> stringResource(R.string.chat_hint_answer)
+        state.running && editing == null -> stringResource(R.string.chat_hint_running)
+        else -> state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
+            ?: stringResource(R.string.chat_tap_to_send)
+    }
     val noModel = stringResource(R.string.chat_no_model)
     val endEdit = {
         viewModel.cancelEdit()
         input.setTextAndPlaceCursorAtEnd(beforeEdit)
     }
-    // Attachments go with a new message only, never with an answer, an interjection or an edit.
-    val attach: @Composable (Boolean) -> Unit = { floating ->
-        AttachButton(
-            floating = floating,
-            enabled = !waiting && !state.running && editing == null,
-            vision = state.model?.vision == true,
-            pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            pickFile = { sheet = "files" },
-        )
+    // A sheet over the input keeps it open, and gives the keyboard back if it took it.
+    val openSheet = { name: String ->
+        refocus = focused
+        sheet = name
     }
-    val open = expanded || text.isNotEmpty() || files.isNotEmpty() || editing != null
     val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null)) && !state.sending
     val submit = {
         val message = text.toString().trim()
@@ -642,124 +653,114 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                 viewModel.send(message, sent) {
                     if (input.text.toString().trim() == message) input.clearText()
                     files.removeAll(sent)
-                    // Sent with the keyboard put away: nothing is left to type, so the input rests.
-                    if (!focused && input.text.isEmpty() && files.isEmpty()) expanded = false
                 }
             }
         }
     }
+    // At rest the draft shows in the one row between the keys; a draft that takes more keeps
+    // the input open even with the keyboard down.
+    val textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
+    val measurer = rememberTextMeasurer()
+    var restWidth by remember { mutableIntStateOf(0) }
+    val draft = text.toString()
+    val fitsOneRow = remember(draft, restWidth, textStyle) {
+        draft.isEmpty() || (restWidth > 0 && '\n' !in draft &&
+            measurer.measure(draft, textStyle, constraints = Constraints(maxWidth = restWidth)).lineCount <= 1)
+    }
+    val open = focused || refocus || editing != null || files.isNotEmpty() || !fitsOneRow
+    val progress = animateFloatAsState(if (open) 1f else 0f, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "open")
     Column(Modifier.fillMaxWidth()) {
         if (editing != null) EditBanner(editing, cancel = endEdit)
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            InputBox(Modifier.weight(1f), inset = false) {
-                // The text field is the same at rest and open, so a tap focuses it at once: the
-                // keyboard rises, the page with it, while the controls unfold below the text.
-                val bottom by animateDpAsState(if (open) 8.dp else 12.dp, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "bottom")
-                Column(Modifier.padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = bottom)) {
-                    if (files.isNotEmpty()) {
-                        // Many attachments scroll in a short strip: the text and the send controls keep their room.
-                        FlowRow(
-                            Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            files.forEach { file ->
-                                Pill(
-                                    label = file.name,
-                                    leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
-                                    trailing = Icons.Outlined.Close,
-                                    trailingDescription = stringResource(R.string.chat_remove_attachment),
-                                    onClick = { files.remove(file) },
-                                )
-                            }
+        InputBox {
+            ComposerLayout(
+                progress = { progress.value },
+                onRestWidth = { restWidth = it },
+                tray = if (files.isEmpty()) null else ({
+                    // Many attachments scroll in a short strip: the text and the keys keep their room.
+                    FlowRow(
+                        Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        files.forEach { file ->
+                            Pill(
+                                label = file.name,
+                                leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
+                                trailing = Icons.Outlined.Close,
+                                trailingDescription = stringResource(R.string.chat_remove_attachment),
+                                onClick = { files.remove(file) },
+                            )
                         }
                     }
-                    Box {
+                }),
+                // Attachments go with a new message only, never with an answer, an interjection or an edit.
+                leading = {
+                    AttachButton(
+                        floating = false,
+                        enabled = !waiting && !state.running && editing == null,
+                        vision = state.model?.vision == true,
+                        pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        pickFile = { openSheet("files") },
+                    )
+                },
+                field = {
+                    Box(Modifier.padding(vertical = 6.dp)) {
                         if (text.isEmpty()) {
-                            Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(placeholder, style = textStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         BasicTextField(
                             state = input,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            textStyle = textStyle,
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 24.dp)
                                 .focusRequester(focus)
-                                .onFocusChanged {
-                                    // Focus opens the input; losing it closes an empty one. The first
-                                    // report is "not focused" before any focus: only a focus lost closes.
-                                    if (it.isFocused) {
-                                        expanded = true
-                                    } else if (focused && text.isEmpty() && files.isEmpty() && sheet == null && editingNow == null) {
-                                        expanded = false
-                                    }
-                                    focused = it.isFocused
-                                },
+                                .onFocusChanged { focused = it.isFocused },
                         )
                     }
-                    AnimatedVisibility(
-                        visible = open,
-                        enter = expandVertically(tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing)) + fadeIn(tween(INPUT_MORPH_MILLIS)),
-                        exit = shrinkVertically(tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing)) + fadeOut(tween(INPUT_MORPH_MILLIS / 2)),
-                    ) {
-                        Row(
-                            Modifier.padding(top = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            attach(false)
+                },
+                footer = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill(
+                            label = stringResource(R.string.chat_thinking_switch),
+                            leading = Icons.Outlined.Lightbulb,
+                            selected = state.thinking && state.canThink,
+                            role = Role.Switch,
+                            // A switch applies from the next turn; a waiting turn is not over yet.
+                            enabled = state.canThink && !waiting,
+                            onClick = { viewModel.setThinking(!state.thinking) },
+                        )
+                        // The model choice takes what the row leaves.
+                        Box(Modifier.weight(1f)) {
                             Pill(
-                                label = stringResource(R.string.chat_thinking_switch),
-                                leading = Icons.Outlined.Lightbulb,
-                                selected = state.thinking && state.canThink,
-                                role = Role.Switch,
-                                // A switch applies from the next turn; a waiting turn is not over yet.
-                                enabled = state.canThink && !waiting,
-                                onClick = { viewModel.setThinking(!state.thinking) },
+                                label = listOfNotNull(
+                                    state.agentName.takeIf { it != ChatState.DEFAULT_AGENT },
+                                    state.modelRef?.substringAfter('/'),
+                                ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
+                                trailing = Icons.Outlined.ExpandMore,
+                                enabled = !waiting,
+                                // With no model to choose, a sheet would open empty: say why instead.
+                                onClick = { if (state.hasModel) openSheet("model") else viewModel.notice(noModel) },
                             )
-                            // The model choice takes what the row leaves, so the send button stays at the end.
-                            Box(Modifier.weight(1f)) {
-                                Pill(
-                                    label = listOfNotNull(
-                                        state.agentName.takeIf { it != ChatState.DEFAULT_AGENT },
-                                        state.modelRef?.substringAfter('/'),
-                                    ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
-                                    trailing = Icons.Outlined.ExpandMore,
-                                    enabled = !waiting,
-                                    // With no model to choose, a sheet would open empty: say why instead.
-                                    onClick = { if (state.hasModel) sheet = "model" else viewModel.notice(noModel) },
-                                )
-                            }
-                            if (state.running && text.isBlank() && files.isEmpty() && editing == null) {
-                                RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
-                            } else {
-                                RoundButton(
-                                    Icons.Filled.ArrowUpward,
-                                    stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
-                                    enabled = canSend,
-                                    filled = true,
-                                    onClick = submit,
-                                )
-                            }
                         }
-
                     }
-                }
-            }
-            // At rest the plus floats beside the bubble; during a run its place stops the run.
-            AnimatedVisibility(visible = !open, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-                if (state.running) {
-                    RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, floating = true, onClick = viewModel::stop)
-                } else {
-                    attach(true)
-                }
-            }
+                },
+                // During a run an empty input's key stops the run; with text it joins the run.
+                trailing = {
+                    if (state.running && text.isBlank() && files.isEmpty() && editing == null) {
+                        RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
+                    } else {
+                        RoundButton(
+                            Icons.Filled.ArrowUpward,
+                            stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
+                            enabled = canSend,
+                            filled = true,
+                            onClick = submit,
+                        )
+                    }
+                },
+            )
         }
     }
     if (sheet == "files") {
@@ -767,7 +768,6 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             paths.filter { path -> files.none { it.path == path } }.forEach { path ->
                 files += PendingAttachment(uri = null, name = path.substringAfterLast('/'), image = false, path = path)
             }
-            expanded = true
         }
     }
     if (sheet == "model") {
@@ -814,6 +814,75 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
         }
     }
 }
+
+/** The round keys' size, and the gap that keeps them off the capsule's edge. */
+private val KEY_SIZE = 36.dp
+private val KEY_GAP = 6.dp
+/** Where the text sits once it has a row of its own. */
+private val OPEN_TEXT_INSET = 14.dp
+
+/**
+ * The input's capsule (ui.md §2.2). At rest it is one row: the plus, the text and the send key.
+ * While typing it opens: the text takes a row of its own above, the keys stay at the bottom
+ * corners, and the switches fade in between them. One value, [progress] from 0 (rest) to 1
+ * (open), moves the height, the text's place and width, and the switches together, so opening
+ * is one motion. [onRestWidth] reports how wide the text is at rest, for the caller to tell
+ * whether a draft still fits that row.
+ */
+@Composable
+private fun ComposerLayout(
+    progress: () -> Float,
+    onRestWidth: (Int) -> Unit,
+    tray: (@Composable () -> Unit)?,
+    leading: @Composable () -> Unit,
+    field: @Composable () -> Unit,
+    footer: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+) {
+    val reportRestWidth by rememberUpdatedState(onRestWidth)
+    Layout(contents = listOf(tray ?: {}, leading, field, footer, trailing)) { slots, constraints ->
+        val (trays, leads, fields, footers, trails) = slots
+        val t = progress()
+        val width = constraints.maxWidth
+        val pad = KEY_GAP.roundToPx()
+        val key = KEY_SIZE.roundToPx()
+        val inset = OPEN_TEXT_INSET.roundToPx()
+        val restX = pad + key + pad
+        val restWidth = (width - 2 * restX).coerceAtLeast(0)
+        reportRestWidth(restWidth)
+        val openWidth = (width - 2 * inset).coerceAtLeast(0)
+        val fieldWidth = lerp(restWidth, openWidth, t)
+        val trayPlaceable = trays.firstOrNull()?.measure(Constraints(maxWidth = openWidth))
+        val text = fields.first().measure(Constraints.fixedWidth(fieldWidth))
+        val lead = leads.first().measure(Constraints())
+        val trail = trails.first().measure(Constraints())
+        val foot = footers.first().measure(Constraints.fixedWidth(restWidth))
+        val trayHeight = trayPlaceable?.let { it.height + pad } ?: 0
+        val restHeight = maxOf(key, text.height) + 2 * pad
+        val openHeight = inset + trayHeight + text.height + pad + key + pad
+        val height = lerp(restHeight, openHeight, t)
+        layout(width, height) {
+            val keysY = height - pad - key
+            trayPlaceable?.placeRelativeWithLayer(inset, inset) { alpha = t }
+            text.placeRelative(
+                lerp(restX, inset, t),
+                lerp((restHeight - text.height) / 2, inset + trayHeight, t),
+            )
+            lead.placeRelative(pad + (key - lead.width) / 2, keysY + (key - lead.height) / 2)
+            trail.placeRelative(width - pad - key + (key - trail.width) / 2, keysY + (key - trail.height) / 2)
+            // The switches come in over the second part of the motion and leave over its first.
+            if (t > 0f) {
+                foot.placeRelativeWithLayer(restX, keysY + (key - foot.height) / 2) {
+                    alpha = ((t - FOOTER_FADE_START) / (1f - FOOTER_FADE_START)).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+}
+
+private const val FOOTER_FADE_START = 0.35f
+
+private fun lerp(from: Int, to: Int, fraction: Float): Int = (from + (to - from) * fraction).roundToInt()
 
 /** The message being edited, above the input that holds it, with what else the edit replaces. */
 @Composable

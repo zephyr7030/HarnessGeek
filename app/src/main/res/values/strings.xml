@@ -192,4 +192,6 @@
     <string name="files_root">Root</string>
     <string name="files_up">Up one folder</string>
     <string name="files_truncated">Only the first %1$d entries are shown</string>
+    <string name="chat_hint_answer">Answer the question above…</string>
+    <string name="chat_hint_running">Running: a message joins this turn…</string>
 </resources>

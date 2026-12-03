@@ -186,4 +186,6 @@
     <string name="files_root">根目录</string>
     <string name="files_up">上一级</string>
     <string name="files_truncated">只显示前 %1$d 项</string>
+    <string name="chat_hint_answer">回答上面的问题…</string>
+    <string name="chat_hint_running">运行中，发消息会插进这一轮…</string>
 </resources>
