@@ -48,21 +48,21 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   - 自动化到点：一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也会唤醒，
     交给 daemon 重新计算），用 `EPOLLWAKEUP` 注册；从唤醒起持有唤醒源，直到 daemon 启动完成。
 - 拉起 daemon 时传入启动原因：`boot`（开机后第一次）、`wake`、`alarm`、`restart`（崩溃后）。
-- daemon 的 stdout 接为管道，用于接收空闲退出时交来的下一个到点时间。
+- daemon 的 stdout 接为管道。初始化后发送 `ready`，让 supervisor 结束本次闹钟的启动唤醒保护。空闲退出前经同一管道交接下一个到点时间。
 
 **daemon 空闲退出**
 - 条件同时满足并持续 60 秒：
   - App 界面不可见（App 在 `ON_START` / `ON_STOP` 时发可见性请求，见 §6）；
   - 没有运行中的对话轮次（等待 `ask_user` 回答的轮次不算运行中，状态已落盘）；
-  - 没有运行中的后台任务、自动化执行，没有未完成的反向请求；
-  - 没有启用 `network.default_changed` 触发的自动化（需要持续监听；启用时 daemon 常驻）。
+  - 没有运行中的后台任务、自动化执行、待执行的手动自动化或尚未完成的请求；
+  - 没有启用 `network.default_changed` 触发的自动化（启用期间保持常驻）。
 - 退出前向 stdout 写一行 `next_due_ms=<毫秒时间戳>`（取自调度器最后一次装定的唤醒时间，没有则省略），
   再以约定的空闲退出码退出；退出码定义在 `domain`，supervisor 与 daemon 共用。空闲退出不计入崩溃退避。
 - 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算。
 
 **唤醒锁**
 - daemon 在不满足空闲条件期间，通过 `/sys/power/wake_lock` 持有命名唤醒锁 `harnessgeek_<module_id>`，
-  保证锁屏后流式请求、命令、任务、自动化不被休眠打断；只剩等待 `ask_user` 回答时释放。
+  保证锁屏后流式请求、命令、任务、自动化可以继续执行。只剩等待 `ask_user` 回答时释放。daemon 崩溃时由 supervisor 在重启前释放同名锁。
 
 **`runtime.ready` 事件（语义变更）**
 - 只在本次开机的第一个 Runtime 实例激活时触发（按上一个实例记下的开机 id 判断）；同一次开机里的按需启动、
@@ -288,6 +288,7 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | `event` | daemon → App | 带 `(session_id, seq)`；会话列表、任务等全局事件用 `session_id = null` |
 | `reverse_request` / `reverse_response` | daemon → App / 回应 | daemon 分配 id，与 App 的 id 空间分开 |
 
+- App 用 `frontend.visibility` 的 `{"visible": bool}` 上报界面可见性（§2.1），每次重连重报。断开时 daemon 清除该连接的可见状态。
 - 快照返回当前 `seq`，App 丢弃 `seq` 不大于快照的事件。
 - 每个连接一个有界发送队列，满了就断开，App 重连后重新取快照；推送不会阻塞智能体循环。
 - 会话快照分页；工具结果和 diff 在展开时单独读取；单帧上限沿用 4MB。

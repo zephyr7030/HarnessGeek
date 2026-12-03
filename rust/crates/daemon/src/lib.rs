@@ -351,37 +351,7 @@ fn valid_package_name(value: &str) -> bool {
     })
 }
 
-/// The fixed identity of one module build: its Magisk module id, the frontend package it installs
-/// and the abstract socket that frontend serves.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ModuleIdentity {
-    pub module_id: &'static str,
-    pub frontend_package: &'static str,
-    pub socket_name: &'static str,
-}
-
-impl ModuleIdentity {
-    pub const fn stable() -> Self {
-        Self {
-            module_id: "harnessgeek",
-            frontend_package: "com.harnessgeek",
-            socket_name: "harnessgeek.com.harnessgeek.u0.v1",
-        }
-    }
-
-    pub const fn debug() -> Self {
-        Self {
-            module_id: "harnessgeek_debug",
-            frontend_package: "com.harnessgeek.debug",
-            socket_name: "harnessgeek.com.harnessgeek.debug.u0.v1",
-        }
-    }
-
-    /// The daemon's own root-only state, apart from the module directory an update replaces.
-    pub fn state_base(&self) -> std::path::PathBuf {
-        std::path::Path::new("/data/adb/harnessgeek").join(self.module_id)
-    }
-}
+pub use domain::ModuleIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModuleObservation {
@@ -575,6 +545,9 @@ mod device_facts;
 
 #[cfg(unix)]
 mod automation_wake;
+
+#[cfg(unix)]
+mod wake_lock;
 
 #[cfg(unix)]
 pub mod process;

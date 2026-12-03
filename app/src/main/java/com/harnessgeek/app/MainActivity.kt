@@ -30,4 +30,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent { RootUi(root, chat, settings, graph) }
     }
+
+    override fun onStart() {
+        super.onStart()
+        graph.connection.activityVisibilityChanged(started = true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        graph.connection.activityVisibilityChanged(started = false)
+    }
 }

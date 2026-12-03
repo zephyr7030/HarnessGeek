@@ -159,18 +159,8 @@ where
     /// Whether an enabled `network.default_changed` Automation requires the sole S-NET-006
     /// subscription (S-AUTO-001).
     pub async fn requires_network_default_events(&self) -> Result<bool, DomainError> {
-        self.read_state(|state| {
-            Ok(state.automations.iter().any(|record| {
-                record.deleted_at.is_none()
-                    && record.automation.enabled
-                    && matches!(
-                        &record.automation.trigger,
-                        AutomationTrigger::Event { name, .. }
-                            if name == crate::NETWORK_DEFAULT_CHANGED_EVENT
-                    )
-            }))
-        })
-        .await
+        self.read_state(|state| Ok(state.requires_network_default_events()))
+            .await
     }
 
     /// Time-triggered Automations whose persisted due is at or before `timestamp`.

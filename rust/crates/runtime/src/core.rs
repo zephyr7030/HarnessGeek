@@ -24,7 +24,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::sync::{Mutex, Notify, Semaphore, watch};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, Semaphore, watch};
 
 /// The reason of a canonical commit the store refused for I/O; the settlement retry keys on it.
 pub(crate) const STORE_WRITE_FAILED: &str = "canonical store write failed";
@@ -1401,6 +1401,22 @@ where
             self.commit(state)?;
         }
         Ok(result)
+    }
+
+    /// The revision is evidence that an idle candidate has seen no intervening canonical work.
+    pub async fn idle_revision(&self) -> Result<Option<u64>, DomainError> {
+        self.read_state(|state| Ok(state.can_idle().then_some(state.revision)))
+            .await
+    }
+
+    /// Keeps admission and automation commits closed while the host ends this idle instance.
+    pub async fn lock_idle(
+        &self,
+        revision: u64,
+    ) -> Result<Option<OwnedMutexGuard<()>>, DomainError> {
+        let guard = Arc::clone(&self.mutation).lock_owned().await;
+        let state = self.persistence.load()?;
+        Ok((state.revision == revision && state.can_idle()).then_some(guard))
     }
 
     /// Runs one read against the current canonical state under the mutation lock.

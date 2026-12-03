@@ -1,6 +1,6 @@
 use contract::{
-    ExecutionClass, MotherTool, PublicError, RequestId, TaskId, TaskSnapshot, TaskState,
-    TaskSummary, TaskTerminalResult, UuidV4,
+    AutomationTrigger, ExecutionClass, MotherTool, PublicError, RequestId, TaskId, TaskSnapshot,
+    TaskState, TaskSummary, TaskTerminalResult, UuidV4,
 };
 use domain::{AdmittedExecutor, DedupIndex, ExecutorRequest, Provider, TaskLifecycle};
 use serde::{Deserialize, Serialize};
@@ -243,6 +243,26 @@ pub struct RuntimeState {
 }
 
 impl RuntimeState {
+    pub(crate) fn requires_network_default_events(&self) -> bool {
+        self.automations.iter().any(|record| {
+            record.deleted_at.is_none()
+                && record.automation.enabled
+                && matches!(
+                    &record.automation.trigger,
+                    AutomationTrigger::Event { name, .. } if name == crate::NETWORK_DEFAULT_CHANGED_EVENT
+                )
+        })
+    }
+
+    pub(crate) fn can_idle(&self) -> bool {
+        self.non_terminal_count() == 0
+            && !self.requires_network_default_events()
+            && !self
+                .automations
+                .iter()
+                .any(|record| record.run_requested_at.is_some())
+    }
+
     pub fn task(&self, task_id: &TaskId) -> Option<&TaskRecord> {
         self.tasks.iter().find(|task| &task.task_id == task_id)
     }

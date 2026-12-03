@@ -45,7 +45,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -74,6 +74,7 @@ pub(crate) struct MagiskHost {
     /// The fault that ended this instance's resident Automation scheduler, published as explicit
     /// capability loss by the next runtime fact refresh.
     automation_fault: Arc<StdMutex<Option<DomainError>>>,
+    next_due: Arc<AtomicI64>,
     async_runtime: tokio::runtime::Runtime,
 }
 
@@ -455,12 +456,14 @@ impl MagiskHost {
             helper.as_ref().map(|_| helper_generation.current()),
         )?;
         let automation_fault = Arc::new(StdMutex::new(None));
+        let next_due = Arc::new(AtomicI64::new(0));
         spawn_automation_scheduler(
             &async_runtime,
             core.clone(),
             lease.first_in_boot(),
             wake_alarm_ready,
             Arc::clone(&automation_fault),
+            Arc::clone(&next_due),
         );
         stop_watch.disarm();
         let submitter = HostSubmitter {
@@ -490,6 +493,7 @@ impl MagiskHost {
             cleanup_watch,
             executor,
             automation_fault,
+            next_due,
             async_runtime,
         })
     }
@@ -500,6 +504,26 @@ impl MagiskHost {
 
     pub(crate) fn submitter(&self) -> HostSubmitter {
         self.submitter.clone()
+    }
+
+    pub(crate) fn idle_revision(&self) -> Result<Option<u64>, DomainError> {
+        self.submitter
+            .handle
+            .block_on(self.submitter.core.idle_revision())
+    }
+
+    pub(crate) fn lock_idle(
+        &self,
+        revision: u64,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, DomainError> {
+        self.submitter
+            .handle
+            .block_on(self.submitter.core.lock_idle(revision))
+    }
+
+    pub(crate) fn next_due(&self) -> Option<i64> {
+        let timestamp = self.next_due.load(Ordering::Acquire);
+        (timestamp > 0).then_some(timestamp)
     }
 
     pub(crate) fn guard_ready(&self) -> bool {
@@ -799,6 +823,7 @@ fn spawn_automation_scheduler(
     boot_start: bool,
     wake_alarm_ready: bool,
     fault: Arc<StdMutex<Option<DomainError>>>,
+    next_due: Arc<AtomicI64>,
 ) {
     // A failed pass is retried by the loop itself; the supervisor keeps this stderr line.
     let report: FaultReport = Arc::new(|error: &DomainError| {
@@ -817,7 +842,7 @@ fn spawn_automation_scheduler(
                 report(&error);
             }
             if wake_alarm_ready {
-                let wake = RealtimeAlarmWake::new()?;
+                let wake = RealtimeAlarmWake::new(next_due)?;
                 scheduler.run(&wake).await
             } else {
                 scheduler.run_events_only().await

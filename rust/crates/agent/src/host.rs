@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -113,6 +113,7 @@ pub struct AgentHost {
     slots: Arc<tokio::sync::Semaphore>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     global_seq: AtomicU64,
+    title_requests: AtomicUsize,
 }
 
 impl AgentHost {
@@ -153,14 +154,20 @@ impl AgentHost {
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_RUNNING)),
             live: Mutex::default(),
             global_seq: AtomicU64::new(0),
+            title_requests: AtomicUsize::new(0),
         }))
     }
 
-    /// Whether a run is queued or running (the daemon's idle check, architecture.md §2.1).
+    /// Whether a turn is queued or running. A persisted question has no live run.
     pub fn busy(&self) -> bool {
         lock(&self.live)
             .values()
             .any(|live| lock(&live.run).is_some())
+    }
+
+    /// Includes detached title generation, which must finish before idle exit.
+    pub fn keeps_daemon_active(&self) -> bool {
+        self.busy() || self.title_requests.load(Ordering::Acquire) != 0
     }
 
     /// One App request. Unknown operations are `None`, for the daemon's own handler.
@@ -1158,8 +1165,11 @@ impl AgentHost {
         mut model: HttpModel,
         input: TitleInput,
     ) {
-        let host = Arc::clone(self);
+        self.title_requests.fetch_add(1, Ordering::AcqRel);
+        let title_request = PendingTitle(Arc::clone(self));
         self.reactor.spawn(async move {
+            let pending = title_request;
+            let host = &pending.0;
             model.spec.max_output = model.spec.max_output.min(TITLE_OUTPUT_TOKENS);
             let contents =
                 json!({"first_message": input.user, "last_reply": input.answer}).to_string();
@@ -1903,6 +1913,14 @@ struct TitleInput {
     end_seq: u64,
     user: String,
     answer: String,
+}
+
+struct PendingTitle(Arc<AgentHost>);
+
+impl Drop for PendingTitle {
+    fn drop(&mut self) {
+        self.0.title_requests.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Only the first conversational exchange may supply an automatic title.

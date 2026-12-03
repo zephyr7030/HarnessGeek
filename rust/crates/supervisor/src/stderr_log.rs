@@ -7,7 +7,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
 };
+
+static WRITER: Mutex<()> = Mutex::new(());
 
 /// The bytes one log file holds before the writer rotates to a fresh file.
 pub const LOG_FILE_LIMIT_BYTES: u64 = 65_536;
@@ -26,6 +29,7 @@ const FILE_MODE: u32 = 0o600;
 /// last always survive: a write larger than the limit fills the files it rotates through and loses
 /// only its own oldest part.
 pub fn append(directory: &Path, bytes: &[u8]) -> io::Result<()> {
+    let _writer = WRITER.lock().unwrap_or_else(PoisonError::into_inner);
     // Only the log directory itself is created. Its parent is the App's canonical base: when App
     // data is cleared under a running supervisor, recreating that base as root would leave it owned
     // by root, and the daemon, which authenticates the App against that owner, would never connect.

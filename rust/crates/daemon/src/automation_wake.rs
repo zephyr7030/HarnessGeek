@@ -9,16 +9,21 @@ use runtime::{AutomationWakeDue, AutomationWakeProjection, PortFuture};
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 use tokio::io::{Interest, unix::AsyncFd};
 
 pub(crate) struct RealtimeAlarmWake {
     timer: AsyncFd<OwnedFd>,
+    last_armed: Arc<AtomicI64>,
 }
 
 impl RealtimeAlarmWake {
     /// Creates the disarmed timer. It must be called inside the Runtime's Tokio reactor.
-    pub(crate) fn new() -> Result<Self, DomainError> {
+    pub(crate) fn new(last_armed: Arc<AtomicI64>) -> Result<Self, DomainError> {
         let descriptor = unsafe {
             libc::timerfd_create(
                 libc::CLOCK_REALTIME_ALARM,
@@ -35,7 +40,7 @@ impl RealtimeAlarmWake {
         let timer = unsafe { OwnedFd::from_raw_fd(descriptor) };
         let timer = AsyncFd::with_interest(timer, Interest::READABLE)
             .map_err(|error| wake_error("wake alarm timer registration failed", &error))?;
-        Ok(Self { timer })
+        Ok(Self { timer, last_armed })
     }
 
     fn settime(&self, flags: libc::c_int, value: libc::timespec) -> Result<(), DomainError> {
@@ -78,6 +83,7 @@ impl AutomationWakeProjection for RealtimeAlarmWake {
                     tv_nsec: 0,
                 },
             )?;
+            self.last_armed.store(0, Ordering::Release);
             return Ok(true);
         };
         // A due at or before the epoch cannot be persisted; clamp to the smallest armed value so
@@ -94,6 +100,7 @@ impl AutomationWakeProjection for RealtimeAlarmWake {
                 tv_nsec: nanos,
             },
         )?;
+        self.last_armed.store(millis, Ordering::Release);
         Ok(true)
     }
 
@@ -193,6 +200,7 @@ mod tests {
         let timer = unsafe { OwnedFd::from_raw_fd(descriptor) };
         RealtimeAlarmWake {
             timer: AsyncFd::with_interest(timer, Interest::READABLE).unwrap(),
+            last_armed: Arc::default(),
         }
     }
 
@@ -279,7 +287,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires an authorized isolated root device; briefly changes the system clock"]
     async fn rearm_after_clock_change_keeps_alarm() {
-        let wake = RealtimeAlarmWake::new().unwrap();
+        let wake = RealtimeAlarmWake::new(Arc::default()).unwrap();
         let mut restore = ClockRestore {
             wall: clock(libc::CLOCK_REALTIME).unwrap(),
             mono: clock(libc::CLOCK_MONOTONIC).unwrap(),

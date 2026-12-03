@@ -232,6 +232,27 @@ async fn disable(core: &TestCore, request_id: u64, automation_id: &UuidV4) {
     .await;
 }
 
+#[tokio::test]
+async fn a_network_automation_keeps_the_runtime_resident_and_invalidates_an_older_idle_revision() {
+    let (core, _) = make_core();
+    let before = core.idle_revision().await.unwrap().unwrap();
+    let automation = save(
+        &core,
+        1,
+        "Keep listening",
+        true,
+        json!({"type":"event", "name":"network.default_changed"}),
+    )
+    .await;
+    assert_eq!(core.idle_revision().await.unwrap(), None);
+    assert!(core.lock_idle(before).await.unwrap().is_none());
+    disable(&core, 2, &automation).await;
+    let after = core.idle_revision().await.unwrap().unwrap();
+    assert_ne!(before, after);
+    assert!(core.lock_idle(before).await.unwrap().is_none());
+    assert!(core.lock_idle(after).await.unwrap().is_some());
+}
+
 async fn mutate(core: &TestCore, request_id: u64, action: &str, input: Value) -> Value {
     let request = json!({
         "protocol_version": 1,

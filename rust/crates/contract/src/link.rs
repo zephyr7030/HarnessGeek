@@ -9,6 +9,7 @@ use serde_json::Value;
 pub const LINK_PROTOCOL_VERSION: u32 = 1;
 pub const DAEMON_ROLE: &str = "harnessgeekd";
 pub const FRONTEND_ROLE: &str = "frontend";
+pub const FRONTEND_VISIBILITY: &str = "frontend.visibility";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,13 @@ pub struct FrontendHello {
     pub protocol_version: u32,
     pub role: String,
     pub package: String,
+}
+
+/// The visibility of the App's activity, reported on each authenticated connection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontendVisibility {
+    pub visible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

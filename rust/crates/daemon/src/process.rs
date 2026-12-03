@@ -10,20 +10,25 @@ use crate::{
     magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
     unix_transport::connect_abstract,
+    wake_lock::WakeLock,
 };
 use agent::{
     host::{AgentHost, EventPort},
     tools::RuntimePort,
 };
 use contract::{ErrorCode, RuntimeHost, UuidV4};
-use domain::DomainError;
+use domain::{
+    DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
+};
 use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
     StateStore,
 };
+use runtime::{AutomationClock, BoottimeClock};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{self, Write},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -37,6 +42,7 @@ use std::{
 
 /// The main loop's period: how soon a newly opened frontend is connected.
 const TICK: Duration = Duration::from_secs(1);
+const IDLE_PERIOD: Duration = Duration::from_secs(60);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
 /// The waits before another activation attempt after a failed one.
@@ -50,14 +56,42 @@ const FAULT_FILE_LIMIT_BYTES: u64 = 65_536;
 pub fn main() -> ExitCode {
     // Magisk starts services with umask 0; everything this daemon creates is its own alone.
     unsafe { libc::umask(0o077) };
-    match Daemon::discover().and_then(|daemon| Arc::new(daemon).run()) {
-        Ok(()) => ExitCode::SUCCESS,
+    match run() {
+        Ok(()) => ExitCode::from(DAEMON_IDLE_EXIT),
         // The supervisor records only the exit code; the reason goes to the daemon's stderr log.
         Err(error) => {
             eprintln!("harnessgeekd: exiting: {:?} {}", error.code, error.reason);
             ExitCode::from(1)
         }
     }
+}
+
+fn run() -> Result<(), DomainError> {
+    let reason = std::env::args()
+        .nth(1)
+        .map_or(Ok(DaemonStart::Boot), |argument| {
+            DaemonStart::from_argument(&argument)
+                .ok_or_else(|| DomainError::invalid("invalid daemon startup reason"))
+        })?;
+    eprintln!("harnessgeekd: starting ({})", reason.argument());
+    let next_due = Arc::new(Daemon::discover()?).run()?;
+    if let Some(due) = next_due {
+        write_startup_line(&format!("{DAEMON_NEXT_DUE_PREFIX}{due}"))?;
+    }
+    Ok(())
+}
+
+fn write_startup_line(line: &str) -> Result<(), DomainError> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| {
+            DomainError::os(
+                ErrorCode::IoError,
+                "cannot report daemon lifecycle to supervisor",
+                &error,
+            )
+        })
 }
 
 struct Daemon {
@@ -135,7 +169,10 @@ impl Daemon {
         })
     }
 
-    fn run(self: Arc<Self>) -> Result<(), DomainError> {
+    fn run(self: Arc<Self>) -> Result<Option<i64>, DomainError> {
+        let mut wake_lock = WakeLock::new(self.identity);
+        let mut lock_failed = false;
+        update_wake_lock(&mut wake_lock, true, &mut lock_failed);
         let agent = AgentHost::new(
             &self.base,
             &self.module_root,
@@ -145,6 +182,9 @@ impl Daemon {
             Arc::new(LinkEvents(Arc::clone(&self.pusher))),
         )?;
         let _ = self.agent.set(agent);
+        self.maintain_host();
+        write_startup_line(DAEMON_READY_LINE)?;
+        let mut idle = IdlePeriod::default();
         loop {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
@@ -159,8 +199,71 @@ impl Daemon {
             }
             self.maintain_host();
             self.connect_frontend();
+            let (work, revision) = self.lifecycle_activity();
+            update_wake_lock(&mut wake_lock, work, &mut lock_failed);
+            if let Some((front, runtime)) = idle.observe(
+                Duration::from_millis(BoottimeClock.boot_millis()?),
+                revision,
+            ) && let Some(next_due) = self.try_idle_exit(front, runtime)
+            {
+                return Ok(next_due);
+            }
             self.recycle.sleep(TICK);
         }
+    }
+
+    fn lifecycle_activity(&self) -> (bool, Option<(u64, u64)>) {
+        let (frontend_busy, frontend_revision) = self.pusher.activity();
+        if frontend_busy
+            || self
+                .agent
+                .get()
+                .is_some_and(|agent| agent.keeps_daemon_active())
+        {
+            return (true, None);
+        }
+        // Keep an unactivated instance resident so it can retry or report its failure.
+        let slot = self.slot();
+        let Some(host) = slot.host.as_ref() else {
+            return (false, None);
+        };
+        match host.idle_revision() {
+            Ok(Some(revision)) => (false, Some((frontend_revision, revision))),
+            Ok(None) => (true, None),
+            Err(error) => {
+                eprintln!(
+                    "harnessgeekd: cannot check background activity: {}",
+                    error.reason
+                );
+                (true, None)
+            }
+        }
+    }
+
+    fn try_idle_exit(&self, frontend: u64, runtime: u64) -> Option<Option<i64>> {
+        let mut slot = self.slot();
+        let host = slot.host.as_ref()?;
+        let idle = match host.lock_idle(runtime) {
+            Ok(idle) => idle?,
+            Err(error) => {
+                eprintln!("harnessgeekd: cannot confirm idle exit: {}", error.reason);
+                return None;
+            }
+        };
+        if self
+            .agent
+            .get()
+            .is_some_and(|agent| agent.keeps_daemon_active())
+            || !self.pusher.begin_idle_shutdown(frontend)
+        {
+            return None;
+        }
+        let host = slot.host.take().expect("idle host is present");
+        drop(slot);
+        let next_due = host.next_due();
+        host.shutdown();
+        drop(idle);
+        Some(next_due)
     }
 
     /// Activates the host when its retry is due and observes an active host's facts.
@@ -502,6 +605,34 @@ impl Daemon {
     }
 }
 
+#[derive(Default)]
+struct IdlePeriod(Option<((u64, u64), Duration)>);
+
+impl IdlePeriod {
+    fn observe(&mut self, now: Duration, revisions: Option<(u64, u64)>) -> Option<(u64, u64)> {
+        let Some(revisions) = revisions else {
+            self.0 = None;
+            return None;
+        };
+        let (observed, since) = self.0.get_or_insert((revisions, now));
+        if *observed != revisions {
+            (*observed, *since) = (revisions, now);
+        }
+        (now.saturating_sub(*since) >= IDLE_PERIOD).then_some(revisions)
+    }
+}
+
+fn update_wake_lock(wake_lock: &mut WakeLock, required: bool, failed: &mut bool) {
+    match wake_lock.set(required) {
+        Ok(()) => *failed = false,
+        Err(error) if !*failed => {
+            eprintln!("harnessgeekd: cannot update wake lock: {error}");
+            *failed = true;
+        }
+        Err(_) => {}
+    }
+}
+
 /// Creates the daemon's root-only state directory and, on first start, a store this host owns.
 /// The Runtime as the agent reaches it; it follows the host across reactivations.
 struct DaemonRuntime(Weak<Daemon>);
@@ -619,4 +750,24 @@ pub(crate) const fn build_identity() -> ModuleIdentity {
 #[cfg(not(feature = "debug-module"))]
 pub(crate) const fn build_identity() -> ModuleIdentity {
     ModuleIdentity::stable()
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn idle_requires_sixty_seconds_without_new_frontend_or_runtime_activity() {
+        let mut idle = IdlePeriod::default();
+        let mut observe =
+            |seconds, revisions| idle.observe(Duration::from_secs(seconds), revisions);
+        assert_eq!(observe(10, Some((0, 1))), None);
+        assert_eq!(observe(69, Some((0, 1))), None);
+        assert_eq!(observe(70, Some((1, 1))), None);
+        assert_eq!(observe(130, Some((1, 2))), None);
+        assert_eq!(observe(189, Some((1, 2))), None);
+        assert_eq!(observe(190, Some((1, 2))), Some((1, 2)));
+        assert_eq!(observe(191, None), None);
+        assert_eq!(observe(260, Some((1, 2))), None);
+    }
 }

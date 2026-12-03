@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 pub mod stderr_log;
+#[cfg(unix)]
+mod wake;
 
 const RESTART_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 const CLEAN_RUN: Duration = Duration::from_secs(300);
@@ -25,26 +27,43 @@ impl RestartBackoff {
 
 #[cfg(unix)]
 pub mod process {
-    use super::{RestartBackoff, stderr_log};
+    use super::{
+        RestartBackoff, stderr_log,
+        wake::{Signal, WakeSources},
+    };
     use chrono::{SecondsFormat, Utc};
     use contract::{ErrorCode, UuidV4};
-    use domain::DomainError;
+    use domain::{
+        DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
+        ModuleIdentity,
+    };
     use persistence::{FaultFileStore, FaultRecord, FaultRole};
     use std::{
         fs,
-        os::unix::process::{CommandExt, ExitStatusExt},
-        path::{Path, PathBuf},
-        process::{Command, ExitCode, Stdio},
+        io::{self, BufRead, BufReader, Read, Write},
+        os::unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+        path::Path,
+        process::{Child, Command, ExitCode, ExitStatus, Stdio},
+        sync::mpsc,
         thread,
-        time::Instant,
+        time::{Duration, Instant},
     };
+
+    const SOURCE_RETRY: Duration = Duration::from_secs(1);
+    const SOURCE_RETRY_MILLIS: i32 = SOURCE_RETRY.as_millis() as i32;
 
     pub fn main() -> ExitCode {
         // Magisk starts services with umask 0; the log and fault files are root's alone.
         unsafe { libc::umask(0o077) };
         match run() {
             Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
+            Err(error) => {
+                eprintln!("harnessgeek-supervisor: {}", error.reason);
+                ExitCode::from(1)
+            }
         }
     }
 
@@ -64,15 +83,16 @@ pub mod process {
                 "supervisor executable is outside its module root",
             ));
         }
-        let module_id = match module_root.file_name().and_then(|value| value.to_str()) {
-            Some(id @ ("harnessgeek" | "harnessgeek_debug")) => id,
-            _ => {
-                return Err(DomainError::new(
+        let identity = module_root
+            .file_name()
+            .and_then(|value| value.to_str())
+            .and_then(ModuleIdentity::for_module_id)
+            .ok_or_else(|| {
+                DomainError::new(
                     ErrorCode::PermissionDenied,
                     "supervisor module identity is invalid",
-                ));
-            }
-        };
+                )
+            })?;
         let daemon = fs::canonicalize(module_root.join("bin/harnessgeekd"))
             .map_err(|_| error("cannot resolve daemon executable"))?;
         if daemon != module_root.join("bin/harnessgeekd") {
@@ -81,9 +101,20 @@ pub mod process {
                 "daemon executable escapes its module root",
             ));
         }
-        let canonical_base = PathBuf::from("/data/adb/harnessgeek").join(module_id);
+        let canonical_base = identity.state_base();
         let mut backoff = RestartBackoff::default();
+        let mut sources = None;
+        let mut reason = DaemonStart::Boot;
         loop {
+            if sources.is_none() {
+                sources = match WakeSources::new(identity) {
+                    Ok(sources) => Some(sources),
+                    Err(error) => {
+                        log_error(&canonical_base, "cannot initialize wake sources", &error);
+                        None
+                    }
+                };
+            }
             // The daemon's stderr outlives the process that wrote it: it is the only record of a
             // panic, which the fault store reports as an exit code alone. The log lives in the
             // daemon's state base, which the daemon creates on its first start, so stderr is kept
@@ -92,8 +123,9 @@ pub mod process {
             let started = Instant::now();
             let mut command = Command::new(&daemon);
             command
+                .arg(reason.argument())
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(if log_directory.is_some() {
                     Stdio::piped()
                 } else {
@@ -122,7 +154,9 @@ pub mod process {
                             .as_bytes(),
                         );
                     }
-                    return Err(error("cannot supervise daemon"));
+                    thread::sleep(backoff.after_run(started.elapsed()));
+                    reason = DaemonStart::Restart;
+                    continue;
                 }
             };
             let draining =
@@ -133,32 +167,200 @@ pub mod process {
                     .map(|(stderr, directory)| {
                         thread::spawn(move || stderr_log::drain(stderr, &directory))
                     });
-            let status = child.wait().map_err(|_| error("cannot supervise daemon"))?;
+            let (ready, startup) = mpsc::sync_channel(1);
+            let stdout = child.stdout.take().expect("daemon stdout is piped");
+            let handoff = thread::spawn(move || read_handoff(stdout, ready));
+            // Wait for startup before the next epoll_wait releases the alarm's wake source.
+            if reason == DaemonStart::Alarm
+                && let Err(error) = startup.recv()
+            {
+                log_error(
+                    &canonical_base,
+                    "daemon exited before completing startup",
+                    &error,
+                );
+            }
+            let status = wait_child(&mut sources, child, &canonical_base);
             if let Some(draining) = draining {
                 let _ = draining.join();
             }
-            if canonical_base.is_dir() {
-                let now = Utc::now();
-                let record = FaultRecord {
-                    record_id: new_uuid()?,
-                    at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-                    component: "harnessgeek-supervisor".to_owned(),
-                    code: "DAEMON_EXIT".to_owned(),
-                    phase: "supervise".to_owned(),
-                    product_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    boot_id: read_boot_id()?,
-                    runtime_instance_id: None,
-                    execution_id: None,
-                    exit_code: status.code(),
-                    signal: status.signal(),
-                    repeat_count: 1,
-                };
-                let now_ms = u64::try_from(now.timestamp_millis())
-                    .map_err(|_| error("supervisor clock is invalid"))?;
-                let _ = FaultFileStore::new(&canonical_base, FaultRole::Supervisor)
-                    .append(record, now_ms);
+            let due = handoff
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("daemon stdout reader panicked")));
+            match status {
+                Ok(status) if status.code() == Some(i32::from(DAEMON_IDLE_EXIT)) => {
+                    backoff = RestartBackoff::default();
+                    match (sources.as_mut(), due) {
+                        (Some(sources), Ok(due)) => match sources.arm(due) {
+                            Ok(()) => {
+                                reason = wait_for_wake(sources, &canonical_base);
+                                continue;
+                            }
+                            Err(error) => {
+                                log_error(&canonical_base, "cannot arm idle daemon's alarm", &error)
+                            }
+                        },
+                        (_, Err(error)) => {
+                            log_error(&canonical_base, "invalid idle daemon handoff", &error)
+                        }
+                        (None, Ok(_)) => {}
+                    }
+                    // If the handoff could not be applied, have the daemon rebuild it from disk.
+                    thread::sleep(SOURCE_RETRY);
+                }
+                Ok(status) => {
+                    if canonical_base.is_dir()
+                        && let Err(error) = record_exit(&canonical_base, status)
+                    {
+                        log_error(&canonical_base, "cannot record daemon exit", &error.reason);
+                    }
+                    thread::sleep(backoff.after_run(started.elapsed()));
+                    release_after_crash(identity, &canonical_base);
+                }
+                Err(error) => {
+                    log_error(&canonical_base, "cannot wait for daemon", &error);
+                    thread::sleep(backoff.after_run(started.elapsed()));
+                }
             }
-            thread::sleep(backoff.after_run(started.elapsed()));
+            reason = DaemonStart::Restart;
+        }
+    }
+
+    fn wait_for_wake(sources: &mut WakeSources, base: &Path) -> DaemonStart {
+        loop {
+            let timeout = match sources.bind_app() {
+                Ok(()) => -1,
+                Err(error) => {
+                    log_error(base, "cannot listen for an App wake", &error);
+                    SOURCE_RETRY_MILLIS
+                }
+            };
+            match sources.wait(timeout) {
+                Ok(Signal::App) => return DaemonStart::Wake,
+                Ok(Signal::Alarm) => return DaemonStart::Alarm,
+                Ok(_) => {}
+                Err(error) => {
+                    log_error(base, "wake source failed", &error);
+                    thread::sleep(SOURCE_RETRY);
+                }
+            }
+        }
+    }
+
+    fn wait_child(
+        sources: &mut Option<WakeSources>,
+        mut child: Child,
+        base: &Path,
+    ) -> io::Result<ExitStatus> {
+        let Some(sources) = sources.as_mut() else {
+            return child.wait();
+        };
+        sources.arm(None)?;
+        // Closing this socket delivers child completion alongside any App wakes. This also lets
+        // the supervisor consume wake requests while the daemon is already running.
+        let (finished, active) = match UnixStream::pair().and_then(|(finished, active)| {
+            sources.watch_child(&finished)?;
+            Ok((finished, active))
+        }) {
+            Ok(signal) => signal,
+            Err(error) => {
+                log_error(base, "cannot watch daemon completion", &error);
+                return child.wait();
+            }
+        };
+        let waiter = thread::spawn(move || {
+            let result = child.wait();
+            drop(active);
+            result
+        });
+        loop {
+            let timeout = match sources.bind_app() {
+                Ok(()) => -1,
+                Err(error) => {
+                    log_error(base, "cannot listen for an App wake", &error);
+                    SOURCE_RETRY_MILLIS
+                }
+            };
+            match sources.wait(timeout) {
+                Ok(Signal::Child) => break,
+                Ok(_) => {}
+                Err(error) => {
+                    log_error(base, "wake source failed while daemon was active", &error);
+                    if waiter.is_finished() {
+                        break;
+                    }
+                    thread::sleep(SOURCE_RETRY);
+                }
+            }
+        }
+        drop(finished);
+        waiter
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("daemon waiter panicked")))
+    }
+
+    fn read_handoff(reader: impl Read, started: mpsc::SyncSender<()>) -> io::Result<Option<i64>> {
+        let mut due = None;
+        for line in BufReader::new(reader).lines() {
+            let line = line?;
+            if line == DAEMON_READY_LINE {
+                let _ = started.try_send(());
+            } else if let Some(timestamp) = line.strip_prefix(DAEMON_NEXT_DUE_PREFIX) {
+                due = timestamp.parse::<i64>().ok().filter(|time| *time > 0);
+                if due.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid next due timestamp",
+                    ));
+                }
+            }
+        }
+        Ok(due)
+    }
+
+    fn record_exit(base: &Path, status: ExitStatus) -> Result<(), DomainError> {
+        let now = Utc::now();
+        let record = FaultRecord {
+            record_id: new_uuid()?,
+            at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            component: "harnessgeek-supervisor".to_owned(),
+            code: "DAEMON_EXIT".to_owned(),
+            phase: "supervise".to_owned(),
+            product_version: env!("CARGO_PKG_VERSION").to_owned(),
+            boot_id: read_boot_id()?,
+            runtime_instance_id: None,
+            execution_id: None,
+            exit_code: status.code(),
+            signal: status.signal(),
+            repeat_count: 1,
+        };
+        let now_ms = u64::try_from(now.timestamp_millis())
+            .map_err(|_| error("supervisor clock is invalid"))?;
+        FaultFileStore::new(base, FaultRole::Supervisor).append(record, now_ms)
+    }
+
+    fn release_after_crash(identity: ModuleIdentity, base: &Path) {
+        // A named kernel wake lock can outlive the crashed process. The next daemon has not started.
+        let released = fs::OpenOptions::new()
+            .write(true)
+            .open("/sys/power/wake_unlock")
+            .and_then(|mut file| file.write_all(identity.wake_lock_name().as_bytes()));
+        if let Err(error) = released
+            && !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOENT))
+        {
+            log_error(
+                base,
+                "cannot release the crashed daemon's wake lock",
+                &error,
+            );
+        }
+    }
+
+    fn log_error(base: &Path, context: &str, error: &impl std::fmt::Display) {
+        let line = format!("harnessgeek-supervisor: {context}: {error}\n");
+        eprint!("{line}");
+        if base.is_dir() {
+            let _ = stderr_log::append(&base.join("logs"), line.as_bytes());
         }
     }
 
@@ -175,5 +377,31 @@ pub mod process {
 
     const fn error(reason: &'static str) -> DomainError {
         DomainError::new(ErrorCode::IoError, reason)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn startup_and_idle_handoff_are_independent_signals() {
+            let (ready, startup) = mpsc::sync_channel(1);
+            let handoff = format!("{DAEMON_READY_LINE}\n{DAEMON_NEXT_DUE_PREFIX}120000\n");
+            assert_eq!(
+                read_handoff(handoff.as_bytes(), ready).unwrap(),
+                Some(120_000)
+            );
+            assert_eq!(startup.try_recv(), Ok(()));
+        }
+
+        #[test]
+        fn malformed_due_is_not_treated_as_a_disarmed_alarm() {
+            let (ready, _) = mpsc::sync_channel(1);
+            let handoff = format!("{DAEMON_NEXT_DUE_PREFIX}-1\n");
+            assert_eq!(
+                read_handoff(handoff.as_bytes(), ready).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 }

@@ -2,6 +2,10 @@ package com.harnessgeek.app
 
 import android.net.LocalServerSocket
 import android.net.LocalSocket
+import android.net.LocalSocketAddress
+import android.os.SystemClock
+import android.util.Log
+import androidx.annotation.MainThread
 import com.harnessgeek.ui.client.ClientState
 import com.harnessgeek.ui.client.RuntimeConnection
 import com.harnessgeek.ui.client.resolveContextRefresh
@@ -17,7 +21,6 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
@@ -27,6 +30,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -71,9 +76,9 @@ class DaemonConnection(
     private val requestIds = AtomicLong(0)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonObject>>()
 
-    @Volatile
-    private var link: Link? = null
-    private var absenceTimer: Job? = null
+    private val links = MutableStateFlow<Link?>(null)
+    private val activityVisible = MutableStateFlow(false)
+    private var startedActivities = 0
 
     private val mutableEvents = MutableSharedFlow<LinkEvent>(
         extraBufferCapacity = EVENT_BUFFER,
@@ -97,18 +102,30 @@ class DaemonConnection(
     /** Opens the socket the daemon connects to; the link lives as long as this process. */
     fun start() {
         val server = LocalServerSocket(socketName)
-        armAbsenceTimer()
         Thread({ acceptLoop(server) }, "harnessgeek-daemon-link").start()
+        scope.launch {
+            combine(links, activityVisible) { connection, visible -> connection to visible }
+                .collectLatest { (connection, visible) ->
+                    if (connection != null) reportVisibility(connection, visible)
+                    else if (visible) awaitDaemon()
+                }
+        }
         scope.launch {
             while (true) {
                 delay(REFRESH_MILLIS)
-                if (link != null && mutableState.subscriptionCount.value > 0) refresh()
+                if (activityVisible.value && links.value != null && mutableState.subscriptionCount.value > 0) refresh()
             }
         }
     }
 
+    @MainThread
+    fun activityVisibilityChanged(started: Boolean) {
+        startedActivities += if (started) 1 else -1
+        activityVisible.value = startedActivities > 0
+    }
+
     override fun recheck() {
-        scope.launch { refresh() }
+        if (activityVisible.value) scope.launch { refresh() }
     }
 
     override suspend fun submit(envelope: ByteArray): ByteArray {
@@ -159,8 +176,45 @@ class DaemonConnection(
         throw LinkRefusal(error.text("code") ?: "INTERNAL_ERROR", error.text("reason").orEmpty())
     }
 
-    private suspend fun request(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
-        val current = link ?: throw IOException("the root daemon is not connected")
+    private suspend fun awaitDaemon() {
+        val started = SystemClock.elapsedRealtime()
+        mutableState.value = ClientState.Connecting
+        while (links.value == null) {
+            val reachable = try {
+                LocalSocket().use { socket ->
+                    socket.connect(LocalSocketAddress("$socketName.wake", LocalSocketAddress.Namespace.ABSTRACT))
+                    socket.peerCredentials.uid == 0
+                }
+            } catch (_: IOException) {
+                false
+            }
+            if (links.value == null) {
+                mutableState.value = if (reachable || SystemClock.elapsedRealtime() - started < ABSENT_AFTER_MILLIS) {
+                    ClientState.Connecting
+                } else {
+                    ClientState.Unavailable(BACKEND_NOT_CONNECTED)
+                }
+            }
+            delay(WAKE_RETRY_MILLIS)
+        }
+    }
+
+    private suspend fun reportVisibility(connection: Link, visible: Boolean) {
+        try {
+            val reply = request(VISIBILITY_OPERATION, buildJsonObject { put("visible", visible) }, connection)
+            val error = reply["error"] as? JsonObject
+            if (error != null) Log.w(TAG, "Daemon refused frontend visibility: ${error.text("reason")}")
+        } catch (failure: IOException) {
+            Log.w(TAG, "Cannot report frontend visibility", failure)
+            runCatching { connection.socket.close() }
+        }
+    }
+
+    private suspend fun request(
+        operation: String,
+        payload: JsonObject = JsonObject(emptyMap()),
+        current: Link = links.value ?: throw IOException("the root daemon is not connected"),
+    ): JsonObject {
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
         pending[id] = answer
@@ -197,9 +251,7 @@ class DaemonConnection(
                 runCatching { socket.close() }
                 continue
             }
-            link?.let { previous -> runCatching { previous.socket.close() } }
-            link = connected
-            absenceTimer?.cancel()
+            links.value = connected
             mutableGeneration.value += 1
             scope.launch { refresh() }
             readLoop(connected)
@@ -258,22 +310,11 @@ class DaemonConnection(
         } catch (_: IllegalArgumentException) {
         } finally {
             runCatching { current.socket.close() }
-            if (link === current) {
-                link = null
+            if (links.compareAndSet(current, null)) {
                 pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }
                 mutableDaemon.value = null
                 mutableState.value = ClientState.Connecting
-                armAbsenceTimer()
             }
-        }
-    }
-
-    /** The daemon connects within a second of this socket opening; a longer silence means it is not running. */
-    private fun armAbsenceTimer() {
-        absenceTimer?.cancel()
-        absenceTimer = scope.launch {
-            delay(ABSENT_AFTER_MILLIS)
-            if (link == null) mutableState.value = ClientState.Unavailable(BACKEND_NOT_CONNECTED)
         }
     }
 
@@ -293,7 +334,7 @@ class DaemonConnection(
                 }.toString().encodeToByteArray(),
             )
         }.getOrNull()
-        if (link != null) mutableState.value = resolveContextRefresh(reply)
+        if (links.value != null) mutableState.value = resolveContextRefresh(reply)
     }
 
     private fun daemonStatus(value: JsonObject): DaemonStatus? = runCatching {
@@ -319,9 +360,12 @@ class DaemonConnection(
 
     companion object {
         const val BACKEND_NOT_CONNECTED = "BACKEND_NOT_CONNECTED"
+        private const val VISIBILITY_OPERATION = "frontend.visibility"
+        private const val TAG = "HarnessGeekLink"
         private const val PROTOCOL_VERSION = 1
         private const val MAX_FRAME_BYTES = 4 * 1024 * 1024
         private const val ABSENT_AFTER_MILLIS = 5_000L
+        private const val WAKE_RETRY_MILLIS = 1_000L
         private const val REFRESH_MILLIS = 5_000L
         private const val HANDSHAKE_TIMEOUT_MILLIS = 5_000
         private const val EVENT_BUFFER = 1024
