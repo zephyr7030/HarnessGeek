@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -36,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -60,13 +58,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -167,37 +165,43 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
      * for [name]. [done] gets the models, or the failure's class and message; it runs on every
      * outcome, a lost link or a refused request included.
      */
-    fun fetchModels(protocol: String, baseUrl: String, apiKey: String, name: String?, done: (List<ModelSpec>?, String?, String?) -> Unit) {
-        viewModelScope.launch {
-            runCatching {
-                val result = connection.call(
-                    "providers.models",
-                    buildJsonObject {
-                        put("protocol", protocol)
-                        put("base_url", baseUrl)
-                        if (apiKey.isNotEmpty()) put("api_key", apiKey)
-                        name?.let { put("name", it) }
-                    },
-                )
-                val failure = result.obj("failure")
-                if (failure != null) {
-                    done(null, failure.text("cause"), failure.text("message"))
-                    return@runCatching
-                }
-                val models = (result["models"] as? JsonArray).orEmpty().mapNotNull { element ->
-                    val model = element as? JsonObject ?: return@mapNotNull null
-                    ModelSpec(
-                        name = model.text("name") ?: return@mapNotNull null,
-                        vision = model.bool("vision") ?: false,
-                        thinking = model.text("thinking") ?: "none",
-                        contextWindow = model.long("context_window") ?: 0,
-                        maxOutput = model.long("max_output") ?: 0,
-                    )
-                }
-                done(models, null, null)
-            }.onFailure { failure ->
-                done(null, null, if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
+    suspend fun fetchModels(
+        protocol: String,
+        baseUrl: String,
+        apiKey: String,
+        name: String?,
+        done: (List<ModelSpec>?, String?, String?) -> Unit,
+    ) {
+        try {
+            val result = connection.call(
+                "providers.models",
+                buildJsonObject {
+                    put("protocol", protocol)
+                    put("base_url", baseUrl)
+                    if (apiKey.isNotEmpty()) put("api_key", apiKey)
+                    name?.let { put("name", it) }
+                },
+            )
+            val failure = result.obj("failure")
+            if (failure != null) {
+                done(null, failure.text("cause"), failure.text("message"))
+                return
             }
+            val models = (result["models"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val model = element as? JsonObject ?: return@mapNotNull null
+                ModelSpec(
+                    name = model.text("name") ?: return@mapNotNull null,
+                    vision = model.bool("vision") ?: false,
+                    thinking = model.text("thinking") ?: "none",
+                    contextWindow = model.long("context_window") ?: 0,
+                    maxOutput = model.long("max_output") ?: 0,
+                )
+            }
+            done(models, null, null)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            done(null, null, if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
         }
     }
 
@@ -295,9 +299,6 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         }
     }
 }
-
-/** The limits the daemon accepts: a context window larger than a maximum output above zero. */
-val ModelSpec.limitsValid: Boolean get() = maxOutput in 1 until contextWindow
 
 /** The pages under settings (ui.md §4). */
 enum class SettingsPage {
@@ -433,6 +434,20 @@ private fun thinkingLabel(style: String): String = stringResource(
     },
 )
 
+private data class ProviderPreset(val name: String, val protocol: String, val url: String)
+
+private val ProviderPresets = listOf(
+    ProviderPreset("OpenCode Go", "openai", "https://opencode.ai/inference/go/openai/v1"),
+    ProviderPreset("OpenCode Zen", "openai", "https://opencode.ai/inference/openai/v1"),
+    ProviderPreset("DeepSeek", "openai", "https://api.deepseek.com"),
+    ProviderPreset("OpenAI", "openai", "https://api.openai.com/v1"),
+    ProviderPreset("Anthropic", "anthropic", "https://api.anthropic.com"),
+    ProviderPreset("Gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta"),
+    ProviderPreset("OpenRouter", "openai", "https://openrouter.ai/api/v1"),
+)
+
+private data class ModelLookup(val protocol: String, val baseUrl: String, val key: String)
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
@@ -444,12 +459,45 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     var apiKey by remember { mutableStateOf("") }
     val models = remember { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
     var deleting by remember { mutableStateOf(false) }
-    var fetching by remember { mutableStateOf(false) }
+    var lookup by remember { mutableStateOf<ModelLookup?>(null) }
     var fetchFailure by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
-    // A renamed provider keeps its stored key: the daemon is told the name it had.
+    var selected by remember { mutableStateOf(index >= 0) }
+    var custom by remember { mutableStateOf(index >= 0) }
     val needsKey = existing == null || !existing.apiKeySet
-    val valid = name.isNotBlank() && baseUrl.isNotBlank() && models.isNotEmpty() && models.all { it.name.isNotBlank() && it.limitsValid } && (!needsKey || apiKey.isNotEmpty())
+    val addressValid = baseUrl.startsWith("https://") || baseUrl.startsWith("http://")
+    val duplicate = state.providers.any { it.name == name && it.name != existing?.name }
+    val valid = name.isNotBlank() && '/' !in name && !duplicate && addressValid &&
+        models.all { it.name.isNotBlank() && !it.limitsConflict } &&
+        models.map { it.name }.toSet().size == models.size && (!needsKey || apiKey.isNotEmpty())
+    fun fetch(key: String = apiKey) {
+        fetchFailure = null
+        lookup = ModelLookup(protocol, baseUrl, key)
+    }
+    LaunchedEffect(lookup) {
+        val request = lookup ?: return@LaunchedEffect
+        viewModel.fetchModels(request.protocol, request.baseUrl, request.key, existing?.name) { found, cause, message ->
+            if (lookup != request) return@fetchModels
+            lookup = null
+            if (found == null) fetchFailure = cause to message else offered = found
+        }
+    }
+    if (!selected) {
+        Page(stringResource(R.string.settings_provider_add), back, viewModel) {
+            LazyColumn {
+                items(ProviderPresets, key = { it.name }) { preset ->
+                    Entry(preset.name, protocolLabel(preset.protocol)) {
+                        name = preset.name
+                        protocol = preset.protocol
+                        baseUrl = preset.url
+                        selected = true
+                    }
+                }
+                item { Entry(stringResource(R.string.provider_custom)) { custom = true; selected = true } }
+            }
+        }
+        return
+    }
     Page(
         existing?.name ?: stringResource(R.string.settings_provider_add),
         back,
@@ -466,66 +514,55 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
         },
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                PROTOCOLS.forEachIndexed { position, value ->
-                    SegmentedButton(
-                        selected = protocol == value,
-                        onClick = {
-                            protocol = value
-                            // A thinking style of the other protocol does not apply any more.
-                            models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(value)) it else it.copy(thinking = "none") }
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(position, PROTOCOLS.size),
-                    ) { Text(protocolLabel(value)) }
-                }
+            EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
+            if (duplicate) {
+                Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
             }
-            OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.provider_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(
-                baseUrl,
-                { baseUrl = it },
-                label = { Text(stringResource(R.string.provider_base_url)) },
-                supportingText = {
-                    Text(
-                        stringResource(
-                            when (protocol) {
-                                "anthropic" -> R.string.provider_base_url_anthropic
-                                "gemini" -> R.string.provider_base_url_gemini
-                                else -> R.string.provider_base_url_openai
+            if (custom) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    PROTOCOLS.forEachIndexed { position, value ->
+                        SegmentedButton(
+                            selected = protocol == value,
+                            onClick = {
+                                protocol = value
+                                lookup = null
+                                models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(value)) it else it.copy(thinking = "none") }
                             },
-                        ),
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
+                            shape = SegmentedButtonDefaults.itemShape(position, PROTOCOLS.size),
+                        ) { Text(protocolLabel(value)) }
+                    }
+                }
+                EditableValue(
+                    stringResource(R.string.provider_base_url),
+                    baseUrl,
+                    { baseUrl = it.trim(); lookup = null },
+                    supporting = stringResource(when (protocol) {
+                        "anthropic" -> R.string.provider_base_url_anthropic
+                        "gemini" -> R.string.provider_base_url_gemini
+                        else -> R.string.provider_base_url_openai
+                    }),
+                    keyboardType = KeyboardType.Uri,
+                    valid = { it.trim().startsWith("https://") || it.trim().startsWith("http://") },
+                )
+            }
+            EditableValue(
+                stringResource(R.string.provider_api_key),
                 apiKey,
-                { apiKey = it },
-                label = { Text(stringResource(R.string.provider_api_key)) },
-                placeholder = { if (!needsKey) Text("••••••••") },
-                supportingText = { Text(stringResource(if (needsKey) R.string.provider_api_key_required else R.string.provider_api_key_kept)) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                modifier = Modifier.fillMaxWidth(),
+                { key ->
+                    apiKey = key.trim()
+                    if (index < 0 && addressValid) fetch(apiKey) else lookup = null
+                },
+                display = if (apiKey.isNotEmpty() || !needsKey) "••••••••" else "",
+                supporting = stringResource(if (needsKey && apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
+                keyboardType = KeyboardType.Password,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                 TextButton(
-                    enabled = baseUrl.isNotBlank() && (apiKey.isNotEmpty() || !needsKey) && !fetching,
-                    onClick = {
-                        fetching = true
-                        viewModel.fetchModels(protocol, baseUrl.trim(), apiKey, existing?.name) { found, cause, message ->
-                            fetching = false
-                            when {
-                                found == null -> fetchFailure = cause to message
-                                else -> offered = found
-                            }
-                        }
-                    },
-                ) { Text(stringResource(if (fetching) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
-                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 128_000, maxOutput = 8_192) }) {
+                    enabled = addressValid && (apiKey.isNotEmpty() || !needsKey) && lookup == null,
+                    onClick = { fetch() },
+                ) { Text(stringResource(if (lookup != null) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
+                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0) }) {
                     Text(stringResource(R.string.provider_model_add))
                 }
             }
@@ -594,7 +631,7 @@ private fun ModelPicker(offered: List<ModelSpec>, present: Set<String>, close: (
                 ListItem(
                     headlineContent = { Text(model.name) },
                     supportingContent = {
-                        val limits = if (model.contextWindow > 0) {
+                        val limits = if (model.limitsValid) {
                             stringResource(R.string.provider_model_limits, model.contextWindow / 1000, model.maxOutput / 1000)
                         } else {
                             stringResource(R.string.provider_model_limits_unknown)
@@ -620,13 +657,7 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    model.name,
-                    { change(model.copy(name = it.trim())) },
-                    label = { Text(stringResource(R.string.model_name)) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+                EditableValue(stringResource(R.string.model_name), model.name, { change(model.copy(name = it.trim())) }, Modifier.weight(1f))
                 IconButton(onClick = remove) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -634,12 +665,10 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
                 Switch(model.vision, { change(model.copy(vision = it)) })
             }
             ExposedDropdownMenuBox(expanded = styles, onExpandedChange = { styles = it }) {
-                OutlinedTextField(
-                    thinkingLabel(model.thinking),
-                    {},
-                    readOnly = true,
-                    label = { Text(stringResource(R.string.model_thinking)) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(styles) },
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.model_thinking)) },
+                    supportingContent = { Text(thinkingLabel(model.thinking)) },
+                    trailingContent = { ExposedDropdownMenuDefaults.TrailingIcon(styles) },
                     modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                 )
                 ExposedDropdownMenu(expanded = styles, onDismissRequest = { styles = false }) {
@@ -657,7 +686,11 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
             }
             // The daemon refuses limits like these; saying which model keeps the user from hunting for it.
             if (!model.limitsValid) {
-                Text(stringResource(R.string.model_limits_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    stringResource(if (model.limitsConflict) R.string.model_limits_invalid else R.string.provider_model_limits_unknown),
+                    color = if (model.limitsConflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -665,18 +698,14 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
 
 @Composable
 private fun NumberField(label: String, value: Long, modifier: Modifier = Modifier, supporting: String? = null, change: (Long) -> Unit) {
-    var text by remember(value) { mutableStateOf(value.toString()) }
-    OutlinedTextField(
-        text,
-        { input ->
-            text = input.filter(Char::isDigit)
-            text.toLongOrNull()?.let(change)
-        },
-        label = { Text(label) },
-        supportingText = supporting?.let { { Text(it) } },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier,
+    EditableValue(
+        label,
+        value.toString(),
+        { change(it.toLong()) },
+        modifier,
+        supporting,
+        keyboardType = KeyboardType.Number,
+        valid = { it.all(Char::isDigit) && it.toLongOrNull() != null },
     )
 }
 
@@ -693,7 +722,7 @@ fun ModelChoicePage(viewModel: SettingsViewModel, field: String, back: () -> Uni
                 ChoiceRow(unset, current == null) { viewModel.saveSettings(mapOf(field to JsonNull), back) }
             }
             state.providers.forEach { provider ->
-                items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
+                items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
                     val reference = "${provider.name}/${model.name}"
                     ChoiceRow(reference, current == reference) { viewModel.saveSettings(mapOf(field to JsonPrimitive(reference)), back) }
                 }

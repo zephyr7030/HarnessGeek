@@ -299,7 +299,7 @@ private fun ReplyBlock(item: ChatItem.Reply, running: Boolean, endsTurn: Boolean
             }
             LazyColumn(Modifier.navigationBarsPadding()) {
                 state.providers.forEach { provider ->
-                    items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
+                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
                         val reference = "${provider.name}/${model.name}"
                         ListItem(
                             headlineContent = { Text(model.name) },

@@ -33,11 +33,20 @@ pub async fn list(
 ) -> Result<Vec<ListedModel>, ProviderError> {
     let mut models = Vec::new();
     let mut cursor: Option<String> = None;
+    let openai_base = base_url.trim_end_matches('/');
+    let (openai_list, native_chat_only) = match openai_base {
+        "https://opencode.ai/inference/go/openai/v1" => (
+            "https://opencode.ai/inference/go/v1/models".to_owned(),
+            false,
+        ),
+        "https://opencode.ai/inference/openai/v1" => {
+            ("https://opencode.ai/inference/v1/models".to_owned(), true)
+        }
+        _ => (join_url(base_url, "models"), false),
+    };
     for _ in 0..PAGE_LIMIT {
         let request = match protocol {
-            Protocol::Openai => client
-                .get(join_url(base_url, "models"))
-                .bearer_auth(api_key),
+            Protocol::Openai => client.get(&openai_list).bearer_auth(api_key),
             Protocol::Anthropic => {
                 let after = cursor
                     .as_deref()
@@ -82,6 +91,12 @@ pub async fn list(
                         .as_array()
                         .into_iter()
                         .flatten()
+                        .filter(|model| {
+                            !native_chat_only
+                                || model["api"]
+                                    .as_object()
+                                    .is_none_or(|api| api.contains_key("chat-completions"))
+                        })
                         .filter_map(openai),
                 );
                 None

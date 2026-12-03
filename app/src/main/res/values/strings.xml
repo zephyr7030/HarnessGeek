@@ -194,4 +194,6 @@
     <string name="files_truncated">Only the first %1$d entries are shown</string>
     <string name="chat_hint_answer">Answer the question above…</string>
     <string name="chat_hint_running">Running: a message joins this turn…</string>
+    <string name="provider_custom">Custom provider</string>
+    <string name="provider_duplicate_name">This provider name is already in use.</string>
 </resources>

@@ -1,0 +1,141 @@
+package com.harnessgeek.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+internal val InputShape = RoundedCornerShape(26.dp)
+internal val InputButtonSize = 36.dp
+
+@Composable
+internal fun InputField(
+    state: TextFieldState,
+    hint: String,
+    modifier: Modifier = Modifier,
+    lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
+    keyboardType: KeyboardType = KeyboardType.Text,
+) {
+    val colors = MaterialTheme.colorScheme
+    val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
+    Box {
+        if (state.text.isEmpty()) {
+            Text(hint, style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        BasicTextField(
+            state = state,
+            modifier = modifier.fillMaxWidth(),
+            textStyle = style,
+            cursorBrush = SolidColor(colors.primary),
+            lineLimits = lineLimits,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            outputTransformation = if (keyboardType == KeyboardType.Password) {
+                OutputTransformation { replace(0, length, "\u2022".repeat(length)) }
+            } else null,
+        )
+    }
+}
+
+/** An existing label becomes an input in its place and stays there until saved or cancelled. */
+@Composable
+internal fun InlineEditor(
+    label: String,
+    initial: String,
+    cancel: () -> Unit,
+    save: (String) -> Unit,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    valid: (String) -> Boolean = { it.isNotBlank() },
+    enabled: Boolean = true,
+) {
+    val field = rememberTextFieldState(initial)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        focus.requestFocus()
+        keyboard?.show()
+    }
+    val value = field.text.toString()
+    Column(
+        Modifier.fillMaxWidth().clip(InputShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(start = 12.dp, top = 6.dp, end = 2.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(Modifier.weight(1f)) {
+                InputField(field, label, Modifier.focusRequester(focus), keyboardType = keyboardType)
+            }
+            IconButton(onClick = cancel, enabled = enabled) {
+                Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel))
+            }
+            IconButton(onClick = { save(value) }, enabled = enabled && valid(value)) {
+                Icon(Icons.Outlined.Check, stringResource(R.string.action_save))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EditableValue(
+    label: String,
+    value: String,
+    change: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    display: String = value,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    valid: (String) -> Boolean = { it.isNotBlank() },
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        if (open) {
+            InlineEditor(label, value, { open = false }, { next ->
+                open = false
+                change(next)
+            }, keyboardType, valid)
+        } else {
+            ListItem(
+                headlineContent = { Text(label) },
+                supportingContent = {
+                    Text(listOfNotNull(display.takeIf(String::isNotBlank), supporting).joinToString("\n"))
+                },
+                modifier = Modifier.clickable { open = true },
+            )
+        }
+    }
+}

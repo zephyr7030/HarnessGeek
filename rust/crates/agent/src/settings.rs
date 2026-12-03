@@ -61,6 +61,12 @@ pub struct ModelSpec {
     pub max_output: u64,
 }
 
+impl ModelSpec {
+    pub fn has_limits(&self) -> bool {
+        self.max_output > 0 && self.max_output < self.context_window
+    }
+}
+
 /// What one request needs to reach one model.
 #[derive(Clone, Copy, Debug)]
 pub struct Endpoint<'a> {
@@ -133,7 +139,7 @@ impl Providers {
         let model = provider
             .models
             .iter()
-            .find(|candidate| candidate.name == model)?;
+            .find(|candidate| candidate.name == model && candidate.has_limits())?;
         Some((provider, model))
     }
 
@@ -142,7 +148,8 @@ impl Providers {
         self.0.iter().find_map(|provider| {
             provider
                 .models
-                .first()
+                .iter()
+                .find(|model| model.has_limits())
                 .map(|model| format!("{}/{}", provider.name, model.name))
         })
     }
@@ -177,10 +184,7 @@ impl Providers {
                         "a model's thinking style does not fit its protocol",
                     ));
                 }
-                if model.context_window == 0
-                    || model.max_output == 0
-                    || model.max_output >= model.context_window
-                {
+                if model.context_window > 0 && model.max_output > 0 && !model.has_limits() {
                     return Err(invalid(
                         "a model needs a context window larger than its maximum output",
                     ));
@@ -285,6 +289,21 @@ mod tests {
         assert_eq!(providers.first().as_deref(), Some("ds/m"));
         assert!(providers.resolve("ds/m").is_some() && providers.resolve("ds/x").is_none());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn incomplete_models_can_be_saved_but_cannot_be_resolved() {
+        let mut config = provider("p", Protocol::Openai, ThinkingStyle::None);
+        let mut pending = config.models[0].clone();
+        pending.name = "pending".into();
+        pending.max_output = 0;
+        config.models.insert(0, pending);
+        let mut providers = Providers(vec![config]);
+        assert!(providers.validate().is_ok());
+        assert!(providers.resolve("p/pending").is_none());
+        assert_eq!(providers.first().as_deref(), Some("p/m"));
+        providers.0[0].models.remove(1);
+        assert!(providers.first().is_none());
     }
 
     #[test]

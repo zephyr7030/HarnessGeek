@@ -1416,6 +1416,13 @@ impl AgentHost {
                 if let Some(catalog) = catalog {
                     crate::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
                 }
+                for model in &mut models {
+                    if let (Some(context), Some(output)) = (model.context_window, model.max_output)
+                        && output >= context
+                    {
+                        model.max_output = None;
+                    }
+                }
                 json!({"models": models})
             }
             Ok(Err(error)) => json!({"models": [], "failure": {

@@ -13,6 +13,19 @@ class ChatModelTest {
     private fun timeline(vararg json: String) = json.fold(Timeline()) { timeline, line -> timeline.withRecord(record(line)) }
 
     @Test
+    fun saved_models_without_limits_stay_out_of_conversation_choices() {
+        val incomplete = ModelSpec("pending", false, "none", 128_000, 0)
+        val ready = ModelSpec("ready", true, "none", 128_000, 8_192)
+        val provider = ProviderInfo("p", "openai", "https://example.com", true, listOf(incomplete, ready))
+        val chat = ChatState(providers = listOf(provider))
+        assertEquals(listOf(ready), provider.availableModels)
+        assertEquals("p/ready", chat.modelRef)
+        assertEquals(ready, chat.model)
+        assertNull(chat.copy(draft = Draft(model = "p/pending")).model)
+        assertEquals(false, chat.copy(providers = listOf(provider.copy(models = listOf(incomplete)))).hasModel)
+    }
+
+    @Test
     fun a_turn_becomes_bubble_thinking_tool_row_and_reply() {
         val items = timeline(
             """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""",

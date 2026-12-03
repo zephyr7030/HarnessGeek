@@ -38,7 +38,10 @@ data class ModelSpec(
     val thinking: String,
     val contextWindow: Long,
     val maxOutput: Long,
-)
+) {
+    val limitsValid: Boolean get() = maxOutput in 1 until contextWindow
+    val limitsConflict: Boolean get() = contextWindow > 0 && maxOutput > 0 && !limitsValid
+}
 
 data class ProviderInfo(
     val name: String,
@@ -46,7 +49,9 @@ data class ProviderInfo(
     val baseUrl: String,
     val apiKeySet: Boolean,
     val models: List<ModelSpec>,
-)
+) {
+    val availableModels: List<ModelSpec> get() = models.filter(ModelSpec::limitsValid)
+}
 
 data class AgentInfo(
     val name: String,
@@ -104,12 +109,12 @@ data class ChatState(
         get() = (if (session != null) session?.model else draft.model)
             ?: agent?.model
             ?: defaultModel
-            ?: providers.firstNotNullOfOrNull { provider -> provider.models.firstOrNull()?.let { "${provider.name}/${it.name}" } }
+            ?: providers.firstNotNullOfOrNull { provider -> provider.availableModels.firstOrNull()?.let { "${provider.name}/${it.name}" } }
 
     val model: ModelSpec?
         get() {
             val (provider, name) = modelRef?.split('/', limit = 2)?.takeIf { it.size == 2 } ?: return null
-            return providers.firstOrNull { it.name == provider }?.models?.firstOrNull { it.name == name }
+            return providers.firstOrNull { it.name == provider }?.availableModels?.firstOrNull { it.name == name }
         }
 
     val thinking: Boolean get() = (if (session != null) session?.thinking else draft.thinking) ?: agent?.thinking ?: false
@@ -118,7 +123,7 @@ data class ChatState(
 
     val running: Boolean get() = session?.state == "running" || session?.state == "queued"
 
-    val hasModel: Boolean get() = providers.any { it.models.isNotEmpty() }
+    val hasModel: Boolean get() = providers.any { provider -> provider.models.any(ModelSpec::limitsValid) }
 
     companion object {
         const val DEFAULT_AGENT = "geek"

@@ -116,7 +116,8 @@ Magisk / KernelSU / APatch 模块 harnessgeek
   | `budget_tokens`（Anthropic 旧模型及兼容接口） | `thinking: {type: enabled, budget_tokens: 最大输出的一半，至少 1024}` | 不发 `thinking` |
   | `thinking_level`（Gemini 3 及以后） | `thinkingConfig: {thinkingLevel: HIGH, includeThoughts: true}` | `thinkingLevel: LOW`（Gemini 3 不能关闭思考） |
   | `thinking_budget`（Gemini 2.5） | `thinkingConfig: {thinkingBudget: -1, includeThoughts: true}` | `thinkingBudget: 0` |
-- 每个模型的上下文窗口和最大输出由用户在服务商设置里填写；缺少任一项的模型不能用于对话。
+- 模型可以随服务商保存为待补状态，上下文窗口或最大输出为 0 表示缺失。只有两个上限为正、且最大输出小于上下文窗口的模型
+  才能用于对话。目录或列表给出不合理的上限组合时，保留上下文窗口，最大输出留待用户补填。
 - 「从服务商获取」读服务商自己的模型列表；列表没给的上限、看图和思考方式，用模块自带的 `catalog/models.json` 补上
   （按完整 id 匹配，或作者之后的名字只有一条时匹配；服务商自己给的值优先）。这份资料由构建任务
   `fetch<Variant>ModelCatalog` 从 models.dev 的 `models.json`（与服务商无关的模型资料，MIT）精简生成：正式版每次构建
@@ -406,3 +407,4 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | D4 | 通知 | daemon 以 root 授予通知权限；App 设置里有通知开关，默认开；只发最少的必要通知（requirements.md §3.4） |
 | D5 | 自动化的屏幕步骤与对话抢屏幕 | 进入同一队列等待（§4.5） |
 | D6 | 前端 APK 发布签名 | 已生成：`%USERPROFILE%\.harnessgeek\release-keys\`（`harnessgeek-release.p12`、`keystore-password.txt`），所有者另有离线备份；证书指纹记在 `release-config.properties` 的 `apk_signer_sha256` |
+| D7 | 服务商接入 | 使用预设并自动获取模型，上限缺失的模型可以保存为待补状态（ui.md §4、本文 §4.1） |

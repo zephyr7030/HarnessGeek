@@ -797,7 +797,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                     item { SheetHeader(stringResource(R.string.chat_model)) }
                 }
                 state.providers.forEach { provider ->
-                    items(provider.models, key = { "${provider.name}/${it.name}" }) { model ->
+                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
                         val reference = "${provider.name}/${model.name}"
                         ListItem(
                             headlineContent = { Text(model.name) },
