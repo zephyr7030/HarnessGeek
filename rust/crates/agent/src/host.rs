@@ -538,7 +538,7 @@ impl AgentHost {
         let transcript = lock(&live.transcript);
         let records = crate::store::effective(transcript.records());
         let summary = records.iter().rev().find_map(|record| match &record.body {
-            contract::RecordBody::Summary { text, .. } => Some(cut_text(text, SUMMARY_BYTES)),
+            contract::RecordBody::Summary { text, .. } => Some(cut_json_text(text, SUMMARY_BYTES)),
             _ => None,
         });
         let mut answer = json!({
@@ -1691,6 +1691,19 @@ fn cut_text(text: &str, limit: usize) -> String {
     format!("{}…[cut at {end} of {} bytes]", &text[..end], text.len())
 }
 
+/// `text` cut to take at most `limit` bytes once written as a JSON string: a quote, a newline or
+/// a control character takes more there than its own bytes, so a raw cut alone can overrun.
+fn cut_json_text(text: &str, limit: usize) -> String {
+    let written = |text: &str| serde_json::to_string(text).map_or(usize::MAX, |json| json.len());
+    let mut keep = limit;
+    let mut cut = cut_text(text, keep);
+    while written(&cut) > limit && keep > 0 {
+        keep = keep.saturating_sub((written(&cut) - limit).max(1));
+        cut = cut_text(text, keep);
+    }
+    cut
+}
+
 /// A record cut to about `room` bytes of JSON: its longest text (a tool output, a message) is
 /// shortened and the record marked `cut`.
 fn shrink_record(mut record: Value, room: usize) -> Value {
@@ -2000,6 +2013,16 @@ mod tests {
         assert_eq!(cut["cut"], true);
         assert!(cut["body"]["output"].as_str().unwrap().contains("[cut at"));
         assert_eq!(cut_text("short", 100), "short");
+    }
+
+    #[test]
+    fn a_summary_is_cut_to_its_written_size() {
+        // A control character takes six bytes once escaped, a quote or a newline two.
+        let summary = "\u{1}\"\n".repeat(20_000);
+        let cut = cut_json_text(&summary, 16_384);
+        assert!(serde_json::to_string(&cut).unwrap().len() <= 16_384);
+        assert!(cut.contains("[cut at"));
+        assert_eq!(cut_json_text("plain", 100), "plain");
     }
 
     #[test]
