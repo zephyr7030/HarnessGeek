@@ -10,6 +10,8 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
@@ -58,13 +60,15 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,6 +98,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.WindowInsets
@@ -1114,13 +1119,14 @@ private fun Drawer(
     state: ChatState,
     open: (String) -> Unit,
     newChat: () -> Unit,
-    rename: (String, String) -> Unit,
+    rename: (String, String, (Boolean) -> Unit) -> Unit,
     compact: (String) -> Unit,
     delete: (String) -> Unit,
     openSettings: () -> Unit,
 ) {
-    var menuFor by remember { mutableStateOf<String?>(null) }
-    var renaming by remember { mutableStateOf<SessionSummary?>(null) }
+    var revealed by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
     val groups = remember(state.sessions) { groupByDay(state.sessions) }
     val list = rememberLazyListState()
@@ -1136,7 +1142,7 @@ private fun Drawer(
         )
         LazyColumn(Modifier.weight(1f), state = list) {
             groups.forEach { (group, sessions) ->
-                item(key = "g$group") {
+                item(key = "g$group", contentType = "day") {
                     Text(
                         stringResource(group),
                         style = MaterialTheme.typography.labelMedium,
@@ -1144,46 +1150,32 @@ private fun Drawer(
                         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                     )
                 }
-                items(sessions, key = { it.id }) { session ->
-                    Box {
-                        val selected = session.id == state.sessionId
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                                .combinedClickable(onClick = { open(session.id) }, onLongClick = { menuFor = session.id })
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SessionBadge(session)
-                            Text(
-                                session.title.ifEmpty { stringResource(R.string.chat_untitled) },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        }
-                        DropdownMenu(expanded = menuFor == session.id, onDismissRequest = { menuFor = null }) {
-                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_rename)) }, onClick = {
-                                menuFor = null
-                                renaming = session
-                            })
-                            // A running turn or an open question is not summarized (the daemon refuses too).
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.chat_compact)) },
-                                enabled = session.state == "idle",
-                                onClick = {
-                                    menuFor = null
-                                    compact(session.id)
-                                },
-                            )
-                            DropdownMenuItem(text = { Text(stringResource(R.string.chat_delete)) }, onClick = {
-                                menuFor = null
-                                deleting = session
-                            })
-                        }
+                items(sessions, key = { it.id }, contentType = { "session" }) { session ->
+                    if (renaming == session.id) {
+                        InlineEditor(
+                            stringResource(R.string.chat_rename),
+                            session.title,
+                            cancel = { renaming = null },
+                            save = { title ->
+                                naming = true
+                                rename(session.id, title.trim()) { saved ->
+                                    naming = false
+                                    if (saved && renaming == session.id) renaming = null
+                                }
+                            },
+                            enabled = !naming,
+                        )
+                    } else {
+                        SwipeSessionRow(
+                            session, session.id == state.sessionId, revealed == session.id,
+                            reveal = { revealed = session.id },
+                            open = {
+                                if (revealed == session.id) revealed = null else open(session.id)
+                            },
+                            rename = { revealed = null; renaming = session.id },
+                            compact = { revealed = null; compact(session.id) },
+                            delete = { revealed = null; deleting = session },
+                        )
                     }
                 }
             }
@@ -1198,9 +1190,6 @@ private fun Drawer(
             Spacer(Modifier.width(12.dp))
             Text(stringResource(R.string.settings_title))
         }
-    }
-    renaming?.let { session ->
-        RenameDialog(session.title, close = { renaming = null }) { rename(session.id, it) }
     }
     deleting?.let { session ->
         AlertDialog(
@@ -1247,6 +1236,97 @@ fun RenameDialog(current: String, close: () -> Unit, save: (String) -> Unit) {
         },
         dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.action_cancel)) } },
     )
+}
+
+private val DrawerActionsWidth = 144.dp
+
+@Composable
+private fun SwipeSessionRow(
+    session: SessionSummary,
+    selected: Boolean,
+    revealed: Boolean,
+    reveal: () -> Unit,
+    open: () -> Unit,
+    rename: () -> Unit,
+    compact: () -> Unit,
+    delete: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(24.dp)
+    val width = with(LocalDensity.current) { DrawerActionsWidth.toPx() }
+    var offset by remember(session.id) { mutableFloatStateOf(0f) }
+    var dragging by remember(session.id) { mutableStateOf(false) }
+    val showActions by remember { derivedStateOf { offset > 0f } }
+    val show by rememberUpdatedState(reveal)
+    val isRevealed by rememberUpdatedState(revealed)
+    val renameLabel = stringResource(R.string.chat_rename)
+    val compactLabel = stringResource(R.string.chat_compact)
+    val deleteLabel = stringResource(R.string.chat_delete)
+    val canCompact = session.state == "idle"
+    LaunchedEffect(revealed, width, dragging) {
+        if (!dragging) {
+            animate(offset, if (revealed) width else 0f) { value, _ -> offset = value }
+        }
+    }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(shape)) {
+        if (showActions) {
+            Row(Modifier.width(DrawerActionsWidth).align(Alignment.CenterStart)) {
+                IconButton(onClick = rename, enabled = revealed) { Icon(Icons.Outlined.Edit, renameLabel) }
+                IconButton(onClick = compact, enabled = revealed && canCompact) { Icon(Icons.Outlined.RemoveCircleOutline, compactLabel) }
+                IconButton(onClick = delete, enabled = revealed) { Icon(Icons.Outlined.Delete, deleteLabel) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth()
+                .graphicsLayer { translationX = offset }
+                .clip(shape)
+                .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
+                .pointerInput(width) {
+                    // Only a right swipe belongs to this row. A left swipe can still close the drawer.
+                    awaitEachGesture {
+                        if (isRevealed) return@awaitEachGesture
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var distance = 0f
+                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                            if (over > 0f) {
+                                change.consume()
+                                distance = over
+                            }
+                        } ?: return@awaitEachGesture
+                        dragging = true
+                        offset = distance.coerceIn(0f, width)
+                        try {
+                            val finished = horizontalDrag(drag.id) { change ->
+                                distance += change.positionChange().x
+                                change.consume()
+                                offset = distance.coerceIn(0f, width)
+                            }
+                            if (finished && distance >= width / 2) show()
+                        } finally {
+                            dragging = false
+                        }
+                    }
+                }
+                .clickable(onClick = open)
+                .semantics {
+                    customActions = buildList {
+                        add(CustomAccessibilityAction(renameLabel) { rename(); true })
+                        if (canCompact) add(CustomAccessibilityAction(compactLabel) { compact(); true })
+                        add(CustomAccessibilityAction(deleteLabel) { delete(); true })
+                    }
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SessionBadge(session)
+            Text(
+                session.title.ifEmpty { stringResource(R.string.chat_untitled) },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
+    }
 }
 
 /** Sessions by last activity: today, yesterday, the last 7 days and earlier (ui.md §3). */

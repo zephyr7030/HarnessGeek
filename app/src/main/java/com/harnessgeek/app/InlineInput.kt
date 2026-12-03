@@ -51,6 +51,7 @@ internal fun InputField(
     modifier: Modifier = Modifier,
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     keyboardType: KeyboardType = KeyboardType.Text,
+    readOnly: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
@@ -64,6 +65,7 @@ internal fun InputField(
             textStyle = style,
             cursorBrush = SolidColor(colors.primary),
             lineLimits = lineLimits,
+            readOnly = readOnly,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
             outputTransformation = if (keyboardType == KeyboardType.Password) {
                 OutputTransformation { replace(0, length, "\u2022".repeat(length)) }
@@ -98,7 +100,7 @@ internal fun InlineEditor(
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Box(Modifier.weight(1f)) {
-                InputField(field, label, Modifier.focusRequester(focus), keyboardType = keyboardType)
+                InputField(field, label, Modifier.focusRequester(focus), keyboardType = keyboardType, readOnly = !enabled)
             }
             IconButton(onClick = cancel, enabled = enabled) {
                 Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel))

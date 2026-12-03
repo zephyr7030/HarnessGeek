@@ -487,7 +487,8 @@ class ChatViewModel(
 
     fun retry() = sessionCall("chat.retry")
 
-    fun rename(id: String, title: String) = call("sessions.rename", buildJsonObject { put("id", id); put("title", title) })
+    fun rename(id: String, title: String, done: (Boolean) -> Unit = {}) =
+        call("sessions.rename", buildJsonObject { put("id", id); put("title", title) }, done)
 
     fun compact(id: String) = call("sessions.compact", idPayload(id))
 
