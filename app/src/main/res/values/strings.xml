@@ -152,9 +152,9 @@
     <string name="storage_clear_body">Running conversations are skipped. This cannot be undone.</string>
     <string name="storage_cleared">Cleared %1$s</string>
     <string name="storage_cleared_skipping">Cleared %1$s; skipped %2$d running conversation(s)</string>
-    <plurals name="chat_folded_tools">
-        <item quantity="one">Process · %1$d tool call</item>
-        <item quantity="other">Process · %1$d tool calls</item>
+    <plurals name="chat_folded_steps">
+        <item quantity="one">%d step completed</item>
+        <item quantity="other">%d steps completed</item>
     </plurals>
     <string name="provider_base_url_gemini">Up to the version path, e.g. https://generativelanguage.googleapis.com/v1beta</string>
     <string name="thinking_level">thinkingLevel (Gemini 3+)</string>
@@ -184,7 +184,6 @@
     <string name="chat_awaiting">Waiting for a reply</string>
     <string name="chat_editing">Editing a message</string>
     <string name="chat_edit_cancel">Cancel editing</string>
-    <string name="chat_folded_process">Process</string>
     <string name="files_title">Choose files</string>
     <string name="files_done">Add (%1$d)</string>
     <string name="files_storage">Storage</string>

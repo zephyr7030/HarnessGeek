@@ -459,7 +459,7 @@ private fun Conversation(
         ) {
             // What the run is doing sits under the newest message.
             activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
-            items(reversed, key = { it.key }) { item ->
+            items(reversed, key = { it.key }, contentType = { it.javaClass }) { item ->
                 ChatItemView(item, state.running, viewModel, openDiff, endsTurn = item.key in turnEnds)
             }
         }

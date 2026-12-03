@@ -149,8 +149,8 @@
     <string name="storage_clear_body">正在运行的对话会被跳过。清理后无法恢复。</string>
     <string name="storage_cleared">已清理 %1$s</string>
     <string name="storage_cleared_skipping">已清理 %1$s，跳过 %2$d 个正在运行的对话</string>
-    <plurals name="chat_folded_tools">
-        <item quantity="other">处理过程 · %1$d 次工具调用</item>
+    <plurals name="chat_folded_steps">
+        <item quantity="other">已完成 %d 项</item>
     </plurals>
     <string name="provider_base_url_gemini">包含版本路径，如 https://generativelanguage.googleapis.com/v1beta</string>
     <string name="thinking_level">thinkingLevel（Gemini 3 及以后）</string>
@@ -178,7 +178,6 @@
     <string name="chat_awaiting">待响应</string>
     <string name="chat_editing">编辑消息</string>
     <string name="chat_edit_cancel">取消编辑</string>
-    <string name="chat_folded_process">处理过程</string>
     <string name="files_title">选择文件</string>
     <string name="files_done">添加（%1$d）</string>
     <string name="files_storage">内部存储</string>

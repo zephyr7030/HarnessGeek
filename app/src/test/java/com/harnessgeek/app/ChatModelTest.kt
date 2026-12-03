@@ -42,6 +42,7 @@ class ChatModelTest {
             """{"seq":4,"at_ms":0,"body":{"kind":"diff","call_id":"c1","path":"/a.sh","change":{"type":"text","added":6,"removed":2}}}""",
             """{"seq":5,"at_ms":0,"body":{"kind":"tool_result","call_id":"c1","outcome":"ok","output":"done"}}""",
             """{"seq":6,"at_ms":0,"body":{"kind":"assistant","text":"ok","complete":true}}""",
+            """{"seq":7,"at_ms":0,"body":{"kind":"turn_end","status":"stopped"}}""",
         ).items()
         assertEquals(listOf("u1", "t2", "c3", "r6"), items.map { it.key })
         val tool = items[2] as ChatItem.Tool
@@ -153,7 +154,7 @@ class ChatModelTest {
     }
 
     @Test
-    fun a_finished_turn_folds_its_process_and_a_running_or_stopped_turn_does_not() {
+    fun finished_and_running_steps_fold_but_a_stopped_turn_stays_open() {
         val call = { seq: Int, id: String ->
             """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_call","call_id":"$id","tool":"command","arguments":{"action":"run","input":{"command":"ls"}}}}"""
         }
@@ -175,11 +176,30 @@ class ChatModelTest {
             .withRecord(record(call(10, "c")))
             .withRecord(record(result(11, "c")))
             .withRecord(record(call(12, "d")))
-        assertEquals(listOf("u1", "ft2", "r7", "u9", "c10", "c12"), running.items().map { it.key })
+        assertEquals(listOf("u1", "ft2", "r7", "u9", "fc10", "c12"), running.items().map { it.key })
         val stopped = running
             .withRecord(record(result(13, "d")))
             .withRecord(record("""{"seq":14,"at_ms":0,"body":{"kind":"turn_end","status":"interrupted"}}"""))
         assertEquals(listOf("u1", "ft2", "r7", "u9", "c10", "c12", "e14"), stopped.items().map { it.key })
+    }
+
+    @Test
+    fun an_active_turn_folds_three_finished_tools_and_leaves_the_current_step_out() {
+        val user = """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}"""
+        fun call(seq: Int, id: Int) = """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_call","call_id":"$id","tool":"command","arguments":{}}}"""
+        fun result(seq: Int, id: Int) = """{"seq":$seq,"at_ms":0,"body":{"kind":"tool_result","call_id":"$id","outcome":"ok","output":"x"}}"""
+        val running = timeline(user, call(2, 1), result(3, 1), call(4, 2), result(5, 2), call(6, 3), result(7, 3), call(8, 4))
+        assertEquals(listOf("u1", "fc2", "c8"), running.items().map { it.key })
+        assertEquals(3, (running.items()[1] as ChatItem.Folded).tools)
+        val streamed = running.withRecord(record(result(9, 4))).withDelta(10, "text", "answer", null)
+        assertEquals(listOf("u1", "fc2", "r10"), streamed.items().map { it.key })
+        val interjected = running.withRecord(record(result(9, 4)))
+            .withRecord(record("""{"seq":10,"at_ms":0,"body":{"kind":"user","text":"also","source":"interjection"}}"""))
+            .withRecord(record(call(11, 5)))
+            .withRecord(record(result(12, 5)))
+        assertEquals(listOf("u1", "fc2", "u10", "fc11"), interjected.items().map { it.key })
+        val failed = interjected.withRecord(record("""{"seq":13,"at_ms":0,"body":{"kind":"turn_end","status":"failed"}}"""))
+        assertEquals(listOf("u1", "c2", "c4", "c6", "c8", "u10", "c11", "e13"), failed.items().map { it.key })
     }
 
     @Test

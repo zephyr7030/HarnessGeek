@@ -133,11 +133,7 @@ private fun FoldedRows(item: ChatItem.Folded, running: Boolean, viewModel: ChatV
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (item.tools > 0) {
-                    pluralStringResource(R.plurals.chat_folded_tools, item.tools, item.tools)
-                } else {
-                    stringResource(R.string.chat_folded_process)
-                },
+                pluralStringResource(R.plurals.chat_folded_steps, item.items.size, item.items.size),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

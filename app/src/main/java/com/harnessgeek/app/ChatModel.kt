@@ -172,7 +172,8 @@ sealed interface ChatItem {
     }
 
     /** A completed turn's process: its thinking, tool calls and the replies before its answer. */
-    data class Folded(val items: List<ChatItem>, val tools: Int) : ChatItem {
+    data class Folded(val items: List<ChatItem>) : ChatItem {
+        val tools: Int get() = items.count { it is Tool }
         override val key get() = "f" + items.first().key
     }
 
@@ -263,9 +264,10 @@ data class Timeline(
         streaming?.tools?.lastOrNull()?.let { return it }
         val closed = records.mapNotNull { (it.body as? RecordBody.ToolResult)?.callId }.toSet()
         val answered = records.mapNotNull { (it.body as? RecordBody.User)?.answersCall }.toSet()
-        return records.lastOrNull { record ->
+        val lastEnd = records.lastOrNull { it.body is RecordBody.TurnEnd }?.seq ?: 0L
+        return records.firstOrNull { record ->
             val body = record.body
-            body is RecordBody.ToolCall && body.callId !in closed && body.callId !in answered
+            record.seq > lastEnd && body is RecordBody.ToolCall && body.callId !in closed && body.callId !in answered
         }?.let { (it.body as RecordBody.ToolCall).tool }
     }
 
@@ -338,7 +340,11 @@ data class Timeline(
         val ends = records.mapNotNull { record ->
             (record.body as? RecordBody.TurnEnd)?.let { record.seq to (it.status == "completed") }
         }
-        val folded = fold(items.toList(), ends)
+        val activeFrom = records.lastOrNull { record ->
+            val body = record.body
+            body is RecordBody.User && body.source in TURN_OPENINGS
+        }?.seq
+        val folded = fold(items, ends, activeFrom)
         items.clear()
         items += folded
         streaming?.let { live ->
@@ -353,34 +359,57 @@ data class Timeline(
 
     companion object {
         const val ASK_USER = "ask_user"
+        private val TURN_OPENINGS = setOf("user", "automation", "session")
 
         /**
-         * Folds the process of each completed turn into one row: its thinking, tool calls and the
-         * replies before its last one, which stays out as the answer. Questions stay out too. A
-         * message sent during the run splits the turn, and each piece folds on its own. A turn
-         * still running, stopped or failed stays open, so where it stopped is in sight. [ends]
-         * holds each turn end's seq and whether the turn completed.
+         * A successful piece leaves its last reply and its questions outside. An open piece
+         * folds completed work and leaves its pending tool outside; live deltas are added later.
+         * Interrupted and failed pieces keep their original order and stay open.
          */
-        fun fold(items: List<ChatItem>, ends: List<Pair<Long, Boolean>>): List<ChatItem> {
-            if (ends.isEmpty()) return items
+        private fun fold(items: List<ChatItem>, ends: List<Pair<Long, Boolean>>, activeFrom: Long?): List<ChatItem> {
             val folded = ArrayList<ChatItem>(items.size)
             val piece = ArrayList<ChatItem>()
-            var pieceEnd: Long? = null
+            var endIndex = 0
+
             fun flush() {
-                val answer = piece.lastOrNull() as? ChatItem.Reply
-                val process = piece.filter { it !== answer && it !is ChatItem.Ask }
-                val tools = process.count { it is ChatItem.Tool }
-                val replies = process.count { it is ChatItem.Reply }
-                if (tools == 0 && replies == 0) {
-                    folded += piece
-                } else {
-                    folded += ChatItem.Folded(process, tools)
-                    folded += piece.filterIsInstance<ChatItem.Ask>()
-                    answer?.let { folded += it }
+                val turn = ends.getOrNull(endIndex)
+                when (turn?.second) {
+                    false -> folded += piece
+                    true -> {
+                        val answer = piece.lastOrNull() as? ChatItem.Reply
+                        val process = piece.filter { it !== answer && it !is ChatItem.Ask }
+                        if (process.none { it is ChatItem.Tool || it is ChatItem.Reply }) {
+                            folded += piece
+                        } else {
+                            folded += ChatItem.Folded(process)
+                            folded += piece.filterIsInstance<ChatItem.Ask>()
+                            answer?.let { folded += it }
+                        }
+                    }
+                    null -> {
+                        val finished = ArrayList<ChatItem>()
+                        val outside = ArrayList<ChatItem>()
+                        var pendingTool = false
+                        for (step in piece) {
+                            when (step) {
+                                is ChatItem.Thinking -> if (step.live) outside += step else finished += step
+                                is ChatItem.Reply -> if (step.complete && !step.live) finished += step else outside += step
+                                is ChatItem.Tool -> if (step.result != null) {
+                                    finished += step
+                                } else if (!pendingTool) {
+                                    outside += step
+                                    pendingTool = true
+                                }
+                                else -> outside += step
+                            }
+                        }
+                        if (finished.isNotEmpty()) folded += ChatItem.Folded(finished)
+                        folded += outside
+                    }
                 }
                 piece.clear()
-                pieceEnd = null
             }
+
             for (item in items) {
                 val seq = when (item) {
                     is ChatItem.Thinking -> item.seq
@@ -389,15 +418,20 @@ data class Timeline(
                     is ChatItem.Ask -> item.seq
                     else -> null
                 }
-                val end = seq?.let { at -> ends.firstOrNull { it.first > at } }
-                if (end == null || !end.second) {
+                if (seq == null) {
                     flush()
                     folded += item
                     continue
                 }
-                if (pieceEnd != end.first) flush()
-                pieceEnd = end.first
-                piece += item
+                while (endIndex < ends.size && ends[endIndex].first <= seq) {
+                    flush()
+                    endIndex++
+                }
+                if (endIndex == ends.size && activeFrom != null && seq < activeFrom) {
+                    folded += item
+                } else {
+                    piece += item
+                }
             }
             flush()
             return folded
