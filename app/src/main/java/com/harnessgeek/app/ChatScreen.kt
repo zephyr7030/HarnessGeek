@@ -1048,16 +1048,17 @@ private fun Pill(
     val shape = RoundedCornerShape(50)
     val colors = MaterialTheme.colorScheme
     val content = when {
-        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+        !enabled -> colors.onSurface.copy(alpha = 0.38f)
         selected -> colors.onPrimaryContainer
-        else -> colors.onSurfaceVariant
+        else -> colors.onSurface
     }
     Row(
         modifier
             .clip(shape)
-            // Inside the input bubble a capsule takes a tone of its own, never the bubble's.
-            .background(if (selected) colors.primaryContainer else colors.surfaceContainerHighest)
-            .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
+            // Inside the input bubble a capsule stands apart from it: the page's own surface,
+            // edged in the outline colour (at least 3:1 against both, WCAG 2.2 non-text contrast).
+            .background(if (selected) colors.primaryContainer else colors.surface)
+            .border(1.dp, if (selected) colors.primary else colors.outline, shape)
             .then(
                 when (role) {
                     Role.Switch -> Modifier.toggleable(value = selected, enabled = enabled, role = role) { onClick() }
@@ -1094,22 +1095,21 @@ private fun RoundButton(
     val colors = MaterialTheme.colorScheme
     val background = when {
         filled && enabled -> colors.primary
-        filled -> colors.surfaceContainerHighest
         floating -> colors.surfaceContainerHigh
-        // Inside the input bubble a button takes a tone of its own, never the bubble's.
-        else -> colors.surfaceContainerHighest
+        // Inside the input bubble a button stands apart from it, like the capsules beside it.
+        else -> colors.surface
     }
     val tint = when {
         filled && enabled -> colors.onPrimary
         enabled -> colors.onSurface
-        else -> colors.onSurfaceVariant.copy(alpha = 0.38f)
+        else -> colors.onSurface.copy(alpha = 0.38f)
     }
     Box(
         Modifier
             .size(if (floating) 48.dp else 36.dp)
             .clip(CircleShape)
             .background(background)
-            .then(if (filled) Modifier else Modifier.border(1.dp, colors.outlineVariant, CircleShape))
+            .then(if (filled && enabled) Modifier else Modifier.border(1.dp, colors.outline, CircleShape))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, Modifier.size(20.dp), tint = tint) }
