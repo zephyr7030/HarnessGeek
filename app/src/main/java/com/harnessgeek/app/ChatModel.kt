@@ -206,6 +206,8 @@ data class Timeline(
     val streaming: Streaming? = null,
     val retry: RetryWait? = null,
     val pending: List<PendingMessage> = emptyList(),
+    /** Each rewind seen, as the seq it went back to and its own seq: what lies between is void. */
+    val rewinds: List<Pair<Long, Long>> = emptyList(),
 ) {
     fun withRecord(record: Record): Timeline {
         if (record.seq <= lastSeq) return this
@@ -220,6 +222,7 @@ data class Timeline(
             streaming = streaming?.takeIf { it.seq > record.seq },
             retry = null,
             pending = if (arrived != null) pending - arrived else pending,
+            rewinds = if (body is RecordBody.Rewind) rewinds + (body.toSeq to record.seq) else rewinds,
         )
     }
 
@@ -241,10 +244,16 @@ data class Timeline(
         return copy(streaming = next, retry = null)
     }
 
-    /** Older records read page by page before the ones held. */
+    /**
+     * Older records read page by page before the ones held. A page asked for before a rewind
+     * arrived can still hold records the rewind voided; they stay out.
+     */
     fun withOlder(older: List<Record>): Timeline {
         val first = records.firstOrNull()?.seq ?: Long.MAX_VALUE
-        return copy(records = older.filter { it.seq < first } + records)
+        val kept = older.filter { record ->
+            record.seq < first && rewinds.none { (to, at) -> record.seq > to && record.seq < at }
+        }
+        return copy(records = kept + records)
     }
 
     val firstSeq: Long? get() = records.firstOrNull()?.seq

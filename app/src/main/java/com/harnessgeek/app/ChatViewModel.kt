@@ -332,6 +332,7 @@ class ChatViewModel(
         val current = state.value
         val id = current.sessionId ?: return
         val before = current.timeline.firstSeq ?: return
+        val view = current.view
         if (!current.more || current.loading) return
         mutableState.update { it.copy(loading = true) }
         viewModelScope.launch {
@@ -339,8 +340,9 @@ class ChatViewModel(
                 connection.call("session.snapshot", buildJsonObject { put("id", id); put("before_seq", before) })
             }.onSuccess { page ->
                 val older = (page["records"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(Records::parse) }
+                // A page for a conversation since left, or reopened, belongs to nothing here.
                 mutableState.update {
-                    if (it.sessionId != id) it
+                    if (it.sessionId != id || it.view != view) it
                     else it.copy(timeline = it.timeline.withOlder(older), more = page.bool("more") ?: false, loading = false)
                 }
             }.onFailure {

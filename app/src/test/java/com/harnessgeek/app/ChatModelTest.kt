@@ -96,6 +96,18 @@ class ChatModelTest {
     }
 
     @Test
+    fun an_older_page_asked_for_before_a_rewind_does_not_bring_back_what_it_voided() {
+        val user = { seq: Int, text: String -> """{"seq":$seq,"at_ms":0,"body":{"kind":"user","text":"$text","source":"user"}}""" }
+        val reply = { seq: Int -> """{"seq":$seq,"at_ms":0,"body":{"kind":"assistant","text":"r$seq","complete":true}}""" }
+        // The latest page: 10 and 11; the older page, asked for before the rewind, holds 5 to 9.
+        var timeline = timeline(user(10, "ten"), reply(11))
+        timeline = timeline.withRecord(record("""{"seq":12,"at_ms":0,"body":{"kind":"rewind","to_seq":7}}"""))
+            .withRecord(record(user(13, "edited")))
+        val older = listOf(user(5, "five"), reply(6), user(7, "seven"), reply(8), user(9, "nine")).map(::record)
+        assertEquals(listOf("u5", "r6", "u7", "u13"), timeline.withOlder(older).items().map { it.key })
+    }
+
+    @Test
     fun an_unknown_record_kind_is_kept_out_of_sight() {
         val timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"future","x":1}}""")
         assertTrue(timeline.items().isEmpty())
