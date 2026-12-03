@@ -193,7 +193,6 @@ private val WaitingColor: Color @Composable @ReadOnlyComposable get() = if (dark
 @Composable
 fun ChatRoute(
     viewModel: ChatViewModel,
-    backend: BackendStatus,
     openSettings: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
@@ -207,7 +206,6 @@ fun ChatRoute(
         val drawer: @Composable () -> Unit = {
             Drawer(
                 state = state,
-                backend = backend,
                 open = { id ->
                     viewModel.open(id)
                     scope.launch { drawerState.close() }
@@ -1052,7 +1050,6 @@ private fun RoundButton(
 @OptIn(ExperimentalFoundationApi::class)
 private fun Drawer(
     state: ChatState,
-    backend: BackendStatus,
     open: (String) -> Unit,
     newChat: () -> Unit,
     rename: (String, String) -> Unit,
@@ -1125,23 +1122,14 @@ private fun Drawer(
             }
         }
         HorizontalDivider()
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).clickable(onClick = openSettings).padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Settings, null)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.settings_title))
-            }
-            Row(
-                Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Circle, null, Modifier.size(10.dp), tint = backendColor(backend))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(backendLabel(backend)), style = MaterialTheme.typography.labelLarge)
-            }
+        // The backend's state is not shown here: the conversation only opens over a running one.
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = openSettings).padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Settings, null)
+            Spacer(Modifier.width(12.dp))
+            Text(stringResource(R.string.settings_title))
         }
     }
     renaming?.let { session ->
@@ -1175,22 +1163,6 @@ private fun SessionBadge(session: SessionSummary) {
     }
     Icon(icon, stringResource(meaning), Modifier.size(if (icon == Icons.Filled.Circle) 10.dp else 16.dp), tint = tint)
     Spacer(Modifier.width(10.dp))
-}
-
-@Composable
-private fun backendColor(status: BackendStatus): Color = when (status) {
-    BackendStatus.Normal -> Color(0xFF2E7D32)
-    BackendStatus.Starting -> WaitingColor
-    BackendStatus.Updated -> MaterialTheme.colorScheme.primary
-    BackendStatus.NotRunning, BackendStatus.Faulty -> MaterialTheme.colorScheme.error
-}
-
-private fun backendLabel(status: BackendStatus): Int = when (status) {
-    BackendStatus.Normal -> R.string.backend_normal
-    BackendStatus.Starting -> R.string.backend_starting
-    BackendStatus.NotRunning -> R.string.backend_not_running
-    BackendStatus.Faulty -> R.string.backend_faulty
-    BackendStatus.Updated -> R.string.backend_updated
 }
 
 @Composable

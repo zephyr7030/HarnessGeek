@@ -102,7 +102,6 @@ fun RootUi(root: RootViewModel, chat: ChatViewModel, settings: SettingsViewModel
                     }
                     ChatRoute(
                         viewModel = chat,
-                        backend = state.backend,
                         openSettings = { backStack.add(Settings) },
                         openDiff = { seqs -> backStack.add(Diff(seqs)) },
                     )

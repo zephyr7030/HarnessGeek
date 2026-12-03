@@ -6,11 +6,6 @@
     <string name="action_close">Close</string>
     <string name="action_copy">Copy</string>
     <string name="action_save">Save</string>
-    <string name="backend_normal">Backend OK</string>
-    <string name="backend_starting">Starting</string>
-    <string name="backend_not_running">Not running</string>
-    <string name="backend_faulty">Backend error</string>
-    <string name="backend_updated">Updated, restart to apply</string>
     <string name="chat_agent">Agent</string>
     <string name="chat_arguments">Arguments</string>
     <string name="chat_ask_cancelled">Not answered: the turn was stopped</string>
