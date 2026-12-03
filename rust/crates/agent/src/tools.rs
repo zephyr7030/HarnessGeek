@@ -959,7 +959,7 @@ pub fn load_skill(
         .iter()
         .find(|skill| skill.name == name)
         .ok_or_else(|| format!("no available skill is named {name:?}"))?;
-    let relative = file.unwrap_or("SKILL.md");
+    let relative = file.unwrap_or(crate::catalog::SKILL_FILE);
     if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
         return Err("file must be a path inside the skill".into());
     }

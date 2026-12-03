@@ -3,6 +3,7 @@
 //! (architecture.md §4.3, §6). Operations answer at once; results arrive as events.
 
 use crate::catalog::{self, AgentDef, SkillSource};
+use crate::catalog_edit::CatalogWrites;
 use crate::compact;
 use crate::prompt::{self, FixedFacts, TurnFacts};
 use crate::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
@@ -32,7 +33,7 @@ use std::{
 
 pub const MAX_RUNNING: usize = 4;
 /// One attachment's limit (architecture.md §6).
-const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const ATTACHMENT_LIMIT_BYTES: u64 = 20 * 1024 * 1024;
 /// Uploaded attachments are named apart from the screenshots in the same folder.
 /// An upload the user sent as a file: the model gets its path, whatever its extension.
 const UPLOAD_PREFIX: &str = "att-";
@@ -110,6 +111,7 @@ pub struct AgentHost {
     version: String,
     sessions: SessionStore,
     config: ConfigStore,
+    catalog_writes: Mutex<CatalogWrites>,
     runtime_port: Arc<dyn RuntimePort>,
     device: Arc<dyn DevicePort>,
     events: Arc<dyn EventPort>,
@@ -130,6 +132,9 @@ impl AgentHost {
         device: Arc<dyn DevicePort>,
         events: Arc<dyn EventPort>,
     ) -> Result<Arc<Self>, DomainError> {
+        if let Err(error) = CatalogWrites::discard_interrupted_import(base) {
+            eprintln!("harnessgeekd: cannot clear an interrupted skill import: {error}");
+        }
         let reactor = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("harnessgeek-agent")
@@ -151,6 +156,7 @@ impl AgentHost {
             version: version.to_owned(),
             sessions: SessionStore::new(base),
             config: ConfigStore::new(base),
+            catalog_writes: Mutex::default(),
             runtime_port,
             device,
             events,
@@ -341,7 +347,14 @@ impl AgentHost {
             "files.list" => text("path")
                 .ok_or_else(|| DomainError::invalid("path is missing"))
                 .and_then(|path| list_directory(Path::new(&path))),
-            _ => return None,
+            _ => {
+                return lock(&self.catalog_writes).handle(
+                    &self.base,
+                    &self.module_root,
+                    operation,
+                    payload,
+                );
+            }
         })
     }
 

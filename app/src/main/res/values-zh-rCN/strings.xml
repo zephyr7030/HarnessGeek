@@ -86,6 +86,14 @@
     <string name="settings_summary_model">摘要模型</string>
     <string name="settings_summary_model_unset">未设置：使用会话的模型</string>
     <string name="settings_agents">智能体</string>
+    <string name="settings_new_agent">新建智能体</string>
+    <string name="settings_agent_definition">智能体定义</string>
+    <string name="settings_import_skill">导入 skill</string>
+    <string name="settings_delete_definition">删除 %1$s？</string>
+    <string name="settings_delete">删除</string>
+    <string name="settings_retry">重试</string>
+    <string name="settings_discard_definition">放弃未保存的修改？</string>
+    <string name="settings_discard">放弃</string>
     <string name="settings_skills">Skill</string>
     <string name="settings_skills_count">已启用 %1$d 个</string>
     <string name="settings_skills_empty">没有安装 skill。</string>

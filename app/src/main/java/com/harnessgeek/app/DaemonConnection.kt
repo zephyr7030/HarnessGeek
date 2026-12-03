@@ -50,7 +50,7 @@ import kotlinx.serialization.json.put
 data class LinkEvent(val sessionId: String?, val seq: Long, val event: String, val payload: JsonObject)
 
 /** A request the daemon refused, with its error code and reason. */
-class LinkRefusal(val code: String, val reason: String) : IOException("$code: $reason")
+class LinkRefusal(val code: String, val reason: String, val detail: String? = null) : IOException("$code: $reason")
 
 /** What the daemon reports about itself on the `status` operation. */
 data class DaemonStatus(
@@ -178,7 +178,7 @@ class DaemonConnection(
     suspend fun call(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
         val reply = request(operation, payload)
         val error = reply["error"] as? JsonObject ?: return reply
-        throw LinkRefusal(error.text("code") ?: "INTERNAL_ERROR", error.text("reason").orEmpty())
+        throw LinkRefusal(error.text("code") ?: "INTERNAL_ERROR", error.text("reason").orEmpty(), error.text("peer_reason"))
     }
 
     private suspend fun awaitDaemon() {

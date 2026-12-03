@@ -34,6 +34,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object Settings : NavKey
 @Serializable data class SettingsSub(val page: SettingsPage) : NavKey
 @Serializable data class ProviderEdit(val index: Int) : NavKey
+@Serializable data class AgentDefinitionEdit(val name: String?) : NavKey
+@Serializable data class SkillDefinition(val name: String) : NavKey
 @Serializable data class Diff(val seqs: List<Long>) : NavKey
 @Serializable data object MaintenanceRecovery : NavKey
 
@@ -133,8 +135,8 @@ fun RootUi(
                         SettingsPage.Providers -> ProvidersPage(settings, edit = { backStack.add(ProviderEdit(it)) }, back = back)
                         SettingsPage.DefaultModel -> ModelChoicePage(settings, "default_model", back)
                         SettingsPage.SummaryModel -> ModelChoicePage(settings, "summary_model", back)
-                        SettingsPage.Agents -> AgentsPage(settings, back)
-                        SettingsPage.Skills -> SkillsPage(settings, back)
+                        SettingsPage.Agents -> AgentsPage(settings, edit = { backStack.add(AgentDefinitionEdit(it)) }, back = back)
+                        SettingsPage.Skills -> SkillsPage(settings, open = { backStack.add(SkillDefinition(it)) }, back = back)
                         SettingsPage.Context, SettingsPage.Run -> NumbersPage(settings, key.page, back)
                         SettingsPage.About -> AboutRoute(
                             repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
@@ -145,6 +147,12 @@ fun RootUi(
                     }
                 }
                 entry<ProviderEdit> { key -> ProviderEditor(settings, key.index, back) }
+                entry<AgentDefinitionEdit> { key ->
+                    CatalogDocumentPage(viewModel { CatalogDocumentViewModel(settings, key.name, skill = false) }, settings, back)
+                }
+                entry<SkillDefinition> { key ->
+                    CatalogDocumentPage(viewModel { CatalogDocumentViewModel(settings, key.name, skill = true) }, settings, back)
+                }
                 entry<Diff> { key -> DiffPage(chat, key.seqs, back) }
                 entry<MaintenanceRecovery> {
                     MaintenanceRecoveryRoute(viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }) {

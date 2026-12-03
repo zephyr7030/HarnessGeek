@@ -641,15 +641,22 @@ pub fn atomic_replace_json<T: Serialize>(
 ) -> Result<(), DomainError> {
     let bytes = serde_json::to_vec(value)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
+    atomic_replace_bytes(base, name, &bytes)
+}
+
+pub fn atomic_replace_bytes(base: &Path, name: &str, bytes: &[u8]) -> Result<(), DomainError> {
     let temporary = base.join(format!(".{name}.tmp"));
     if temporary.exists() {
         fs::remove_file(&temporary).map_err(io_error)?;
         sync_directory(base)?;
     }
     let mut file = open_new_private(&temporary)?;
-    file.write_all(&bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
+    if let Err(error) = result {
+        discard_temporary(base, &temporary);
+        return Err(io_error(error));
+    }
     replace_file(&temporary, &base.join(name))?;
     sync_directory(base)
 }

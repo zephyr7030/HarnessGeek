@@ -20,6 +20,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal const val UPLOAD_CHUNK_BYTES = 512 * 1024
+
 data class SessionSummary(
     val id: String,
     val title: String,
@@ -563,7 +565,6 @@ class ChatViewModel(
 
     companion object {
         /** Raw bytes per chunk: about 700 KB once base64-encoded, far below a link frame. */
-        private const val UPLOAD_CHUNK_BYTES = 512 * 1024
 
         fun parseProviders(reply: JsonObject): List<ProviderInfo> =
             (reply["providers"] as? JsonArray).orEmpty().mapNotNull { element ->

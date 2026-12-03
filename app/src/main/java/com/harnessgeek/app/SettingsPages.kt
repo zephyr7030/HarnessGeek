@@ -5,6 +5,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Checkbox
 import android.text.format.Formatter
 import android.content.Intent
+import java.io.IOException
 import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
@@ -115,29 +116,98 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
 
     fun load() {
         viewModelScope.launch {
-            attempt {
-                val settings = connection.call("settings.get")
-                val providers = connection.call("providers.get")
-                val agents = connection.call("agents.list")
-                val skills = connection.call("skills.list")
-                mutableState.value = SettingsState(
-                    settings = settings["settings"] as? JsonObject,
-                    defaults = settings["defaults"] as? JsonObject,
-                    providers = ChatViewModel.parseProviders(providers),
-                    agents = ChatViewModel.parseAgents(agents),
-                    skills = (skills["skills"] as? JsonArray).orEmpty().mapNotNull { element ->
-                        val value = element as? JsonObject ?: return@mapNotNull null
-                        SkillInfo(
-                            name = value.text("name") ?: return@mapNotNull null,
-                            description = value.text("description").orEmpty(),
-                            builtin = value.bool("builtin") ?: false,
-                            enabled = value.bool("enabled") ?: true,
-                        )
-                    },
-                )
+            writes.withLock {
+                attempt {
+                    val settings = connection.call("settings.get")
+                    val providers = connection.call("providers.get")
+                    val agents = connection.call("agents.list")
+                    val skills = connection.call("skills.list")
+                    mutableState.value = SettingsState(
+                        settings = settings["settings"] as? JsonObject,
+                        defaults = settings["defaults"] as? JsonObject,
+                        providers = ChatViewModel.parseProviders(providers),
+                        agents = ChatViewModel.parseAgents(agents),
+                        skills = parseSkills(skills),
+                        storage = state.value.storage,
+                    )
+                }
             }
         }
     }
+
+    internal var importingSkill by mutableStateOf(false)
+        private set
+
+    internal suspend fun readCatalogDocument(name: String, skill: Boolean): CatalogDocument {
+        val operation = if (skill) "skills.read" else "agents.read"
+        val reply = connection.call(operation, buildJsonObject { put("name", name) })
+        return CatalogDocument(
+            reply.text("text") ?: throw IOException("The definition text is missing"),
+            reply.bool("builtin") ?: false,
+        )
+    }
+
+    internal suspend fun saveAgent(name: String?, document: CatalogDocument?, text: String) {
+        writes.withLock {
+            connection.call("agents.save", buildJsonObject {
+                if (name != null && document != null) put("original", buildJsonObject {
+                    put("name", name)
+                    put("document", buildJsonObject {
+                        put("text", document.text)
+                        put("builtin", document.builtin)
+                    })
+                })
+                put("text", text)
+            })
+            attempt { reloadCatalog() }
+        }
+    }
+
+    internal fun deleteCatalogEntry(name: String, skill: Boolean) {
+        viewModelScope.launch {
+            writes.withLock {
+                attempt {
+                    val operation = if (skill) "skills.delete" else "agents.delete"
+                    connection.call(operation, buildJsonObject { put("name", name) })
+                    reloadCatalog()
+                }
+            }
+        }
+    }
+
+    internal fun importSkill(reader: AttachmentReader, uri: Uri) {
+        if (importingSkill) return
+        importingSkill = true
+        viewModelScope.launch {
+            try {
+                writes.withLock {
+                    attempt {
+                        SkillImporter(connection, reader).install(uri)
+                        reloadCatalog()
+                    }
+                }
+            } finally {
+                importingSkill = false
+            }
+        }
+    }
+
+    private suspend fun reloadCatalog() {
+        val agents = ChatViewModel.parseAgents(connection.call("agents.list"))
+        val skills = parseSkills(connection.call("skills.list"))
+        mutableState.update { it.copy(agents = agents, skills = skills) }
+    }
+
+    private fun parseSkills(reply: JsonObject): List<SkillInfo> =
+        (reply["skills"] as? JsonArray).orEmpty().mapNotNull { element ->
+            val value = element as? JsonObject ?: return@mapNotNull null
+            SkillInfo(
+                name = value.text("name") ?: return@mapNotNull null,
+                description = value.text("description").orEmpty(),
+                builtin = value.bool("builtin") ?: false,
+                enabled = value.bool("enabled") ?: true,
+            )
+        }
 
     fun loadStorage() {
         viewModelScope.launch {
@@ -294,8 +364,12 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
     }
 
     private suspend fun attempt(block: suspend () -> Unit) {
-        runCatching { block() }.onFailure { failure ->
-            mutableMessages.trySend(if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            mutableMessages.trySend(catalogFailure(failure))
         }
     }
 }
@@ -307,7 +381,7 @@ enum class SettingsPage {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+internal fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     Scaffold(
@@ -738,45 +812,6 @@ private fun ChoiceRow(label: String, selected: Boolean, choose: () -> Unit) {
         leadingContent = { RadioButton(selected = selected, onClick = choose) },
         modifier = Modifier.clickable(onClick = choose),
     )
-}
-
-@Composable
-fun AgentsPage(viewModel: SettingsViewModel, back: () -> Unit) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val builtin = stringResource(R.string.settings_builtin)
-    Page(stringResource(R.string.settings_agents), back, viewModel) {
-        LazyColumn {
-            items(state.agents, key = { it.name }) { agent ->
-                ListItem(
-                    headlineContent = { Text(agent.name) },
-                    supportingContent = { Text(listOfNotNull(agent.description.ifEmpty { null }, agent.model).joinToString(" · ")) },
-                    trailingContent = { if (agent.builtin) Text(builtin, style = MaterialTheme.typography.labelMedium) },
-                )
-                HorizontalDivider()
-            }
-        }
-    }
-}
-
-@Composable
-fun SkillsPage(viewModel: SettingsViewModel, back: () -> Unit) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
-    val builtin = stringResource(R.string.settings_builtin)
-    val user = stringResource(R.string.settings_user_skill)
-    Page(stringResource(R.string.settings_skills), back, viewModel) {
-        if (state.skills.isEmpty()) {
-            Text(stringResource(R.string.settings_skills_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        LazyColumn {
-            items(state.skills, key = { it.name }) { skill ->
-                ListItem(
-                    headlineContent = { Text(skill.name) },
-                    supportingContent = { Text(listOf(if (skill.builtin) builtin else user, skill.description).filter(String::isNotEmpty).joinToString(" · ")) },
-                    trailingContent = { Switch(skill.enabled, { viewModel.setSkill(skill.name, it) }) },
-                )
-            }
-        }
-    }
 }
 
 /** A page of number settings, each showing its default (ui.md §4). */

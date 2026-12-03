@@ -87,6 +87,14 @@
     <string name="settings_summary_model">Summary model</string>
     <string name="settings_summary_model_unset">Not set: the conversation’s model</string>
     <string name="settings_agents">Agents</string>
+    <string name="settings_new_agent">New agent</string>
+    <string name="settings_agent_definition">Agent definition</string>
+    <string name="settings_import_skill">Import skill</string>
+    <string name="settings_delete_definition">Delete %1$s?</string>
+    <string name="settings_delete">Delete</string>
+    <string name="settings_retry">Retry</string>
+    <string name="settings_discard_definition">Discard unsaved changes?</string>
+    <string name="settings_discard">Discard</string>
     <string name="settings_skills">Skills</string>
     <string name="settings_skills_count">%1$d enabled</string>
     <string name="settings_skills_empty">No skill installed.</string>

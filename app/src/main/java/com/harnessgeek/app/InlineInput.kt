@@ -37,6 +37,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,9 +53,13 @@ internal fun InputField(
     lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     keyboardType: KeyboardType = KeyboardType.Text,
     readOnly: Boolean = false,
+    monospace: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
+    val style = MaterialTheme.typography.bodyLarge.copy(
+        color = colors.onSurface,
+        fontFamily = if (monospace) FontFamily.Monospace else MaterialTheme.typography.bodyLarge.fontFamily,
+    )
     Box {
         if (state.text.isEmpty()) {
             Text(hint, style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -3,6 +3,7 @@
 //! Runtime tools and the App link to it.
 
 pub mod catalog;
+mod catalog_edit;
 pub mod compact;
 pub mod context;
 pub mod diff;

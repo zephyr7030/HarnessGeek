@@ -9,6 +9,7 @@ use std::{
 };
 
 pub const ALL: &str = "all";
+pub(crate) const SKILL_FILE: &str = "SKILL.md";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentDef {
@@ -107,16 +108,25 @@ fn read_agent(path: &Path, builtin: bool) -> Result<AgentDef, String> {
         .ok_or("the file name is not UTF-8")?
         .to_owned();
     let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let (header, prompt) = split_front_matter(&text)?;
+    parse_agent(&text, Some(&name), builtin)
+}
+
+pub(crate) fn parse_agent(
+    text: &str,
+    file_name: Option<&str>,
+    builtin: bool,
+) -> Result<AgentDef, String> {
+    let (header, prompt) = split_front_matter(text)?;
     let header: AgentHeader =
         yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
-    if header
-        .name
-        .as_ref()
-        .is_some_and(|declared| *declared != name)
-    {
-        return Err(format!("name must match the file name {name:?}"));
-    }
+    let name = match (file_name, header.name) {
+        (Some(name), Some(declared)) if declared != name => {
+            return Err(format!("name must match the file name {name:?}"));
+        }
+        (Some(name), _) => name.to_owned(),
+        (None, Some(name)) if !name.is_empty() => name,
+        (None, _) => return Err("a new agent needs a name in its front matter".into()),
+    };
     let all = || vec![ALL.to_owned()];
     Ok(AgentDef {
         name,
@@ -143,11 +153,11 @@ pub fn skills(roots: &[(PathBuf, SkillSource)]) -> (Vec<Skill>, Vec<Problem>) {
         let mut dirs: Vec<PathBuf> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|path| path.join("SKILL.md").is_file())
+            .filter(|path| path.join(SKILL_FILE).is_file())
             .collect();
         dirs.sort();
         for dir in dirs {
-            let path = dir.join("SKILL.md");
+            let path = dir.join(SKILL_FILE);
             match read_skill(&dir, *source) {
                 Ok(skill) => {
                     found.entry(skill.name.clone()).or_insert(skill);
@@ -160,8 +170,12 @@ pub fn skills(roots: &[(PathBuf, SkillSource)]) -> (Vec<Skill>, Vec<Problem>) {
 }
 
 fn read_skill(dir: &Path, source: SkillSource) -> Result<Skill, String> {
-    let text = fs::read_to_string(dir.join("SKILL.md")).map_err(|error| error.to_string())?;
-    let (header, _) = split_front_matter(&text)?;
+    let text = fs::read_to_string(dir.join(SKILL_FILE)).map_err(|error| error.to_string())?;
+    parse_skill(&text, dir, source)
+}
+
+pub(crate) fn parse_skill(text: &str, dir: &Path, source: SkillSource) -> Result<Skill, String> {
+    let (header, _) = split_front_matter(text)?;
     let header: SkillHeader =
         yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
     if header.name.is_empty() || header.name.contains(['/', '\\']) {
