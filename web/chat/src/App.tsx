@@ -35,6 +35,7 @@ export function App() {
   const [state, setState] = useState<ChatBridgeState>(() => createInitialBridgeState());
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -45,6 +46,22 @@ export function App() {
     firstSeq: number;
     scrollHeight: number;
   } | null>(null);
+
+  useEffect(() => {
+    const onError = (event: ErrorEvent) => {
+      setRuntimeError(event.message || "Unhandled script error");
+    };
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason instanceof Error ? event.reason.message : String(event.reason);
+      setRuntimeError(reason || "Unhandled promise rejection");
+    };
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeFromApp((message) => {
@@ -194,6 +211,20 @@ export function App() {
 
   return (
     <div className="chat-viewport">
+      {runtimeError ? (
+        <div className="error-banner" role="alert">
+          <span className="error-banner-text">
+            {strings.renderError}: {runtimeError}
+          </span>
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => window.location.reload()}
+          >
+            {strings.reload}
+          </button>
+        </div>
+      ) : null}
       <div ref={scrollRef} className="chat-scroll" data-session-id={state.sessionId ?? ""}>
         <div ref={contentRef} className="chat-column">
           {state.hasOlder && firstSeq !== undefined ? (
@@ -224,8 +255,13 @@ export function App() {
             <ChatItemRow
               key={item.key}
               item={item}
+              generation={state.generation}
               sessionId={state.sessionId}
               imageRevision={state.imageRevision}
+              running={view.running}
+              endsTurn={view.turnEndKeys.has(item.key)}
+              turnEndKeys={view.turnEndKeys}
+              taskOutputs={state.taskOutputs}
               strings={strings}
               onUpdate={snapToBottom}
             />

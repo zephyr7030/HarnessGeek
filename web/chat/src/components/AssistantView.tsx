@@ -1,7 +1,7 @@
 // Waiting dots keyframes & layout adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
-import { memo, useState } from "react";
 import clsx from "clsx";
-import type { JsonValue } from "../bridge.ts";
+import { memo, useEffect, useState } from "react";
+import { postToApp, type JsonValue } from "../bridge.ts";
 import { Markdown } from "../markdown/Markdown.tsx";
 import type { ChatStrings } from "../strings.ts";
 import {
@@ -15,13 +15,51 @@ import {
   type ThinkingItem,
   type ToolItem,
 } from "../view.ts";
-import { UserBubble } from "./UserBubble.tsx";
+import { SessionThumbnail, UserBubble } from "./UserBubble.tsx";
 
 function prettyJson(value: JsonValue): string {
   if (typeof value === "string") return value;
   if (value === null) return "";
   return JSON.stringify(value, null, 2);
 }
+
+function asObj(value: JsonValue | undefined): Record<string, JsonValue> | null {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, JsonValue>;
+  }
+  return null;
+}
+
+const CopyCodeBox = memo(function CopyCodeBox({
+  label,
+  text,
+  strings,
+}: {
+  label: string;
+  text: string;
+  strings: ChatStrings;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="code-box">
+      <div className="code-box-bar">
+        <span className="code-box-head">{label}</span>
+        <button
+          type="button"
+          className="md-code-copy-btn"
+          onClick={() => {
+            postToApp({ type: "copy", text });
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          {copied ? strings.copied : strings.copy}
+        </button>
+      </div>
+      <pre className="code-box-pre">{text}</pre>
+    </div>
+  );
+});
 
 const ThinkingView = memo(function ThinkingView({
   item,
@@ -66,15 +104,85 @@ const ThinkingView = memo(function ThinkingView({
   );
 });
 
+const CommandTaskPanel = memo(function CommandTaskPanel({
+  taskId,
+  generation,
+  taskSnapshot,
+  strings,
+}: {
+  taskId: string;
+  generation: number;
+  taskSnapshot: JsonValue | undefined;
+  strings: ChatStrings;
+}) {
+  useEffect(() => {
+    postToApp({ type: "task", generation, task_id: taskId, op: "watch" });
+    return () => {
+      postToApp({ type: "task", generation, task_id: taskId, op: "unwatch" });
+    };
+  }, [generation, taskId]);
+
+  const snapshotObj = asObj(taskSnapshot);
+  const errorMsg = snapshotObj && typeof snapshotObj.error === "string" ? snapshotObj.error : null;
+  const outputObj =
+    (snapshotObj ? asObj(snapshotObj.command_output) ?? asObj(snapshotObj.result) : null) ?? null;
+  const stdout = outputObj && typeof outputObj.stdout === "string" ? outputObj.stdout : "";
+  const stderr = outputObj && typeof outputObj.stderr === "string" ? outputObj.stderr : "";
+  const combined = [stdout, stderr].filter((part) => part.length > 0).join("\n");
+  const stdoutPath =
+    outputObj && typeof outputObj.stdout_path === "string" ? outputObj.stdout_path : null;
+  const stderrPath =
+    outputObj && typeof outputObj.stderr_path === "string" ? outputObj.stderr_path : null;
+  const state = snapshotObj && typeof snapshotObj.state === "string" ? snapshotObj.state : "";
+  const isRunning = state === "created" || state === "queued" || state === "running";
+  const cancelRequested = snapshotObj?.cancel_requested === true;
+
+  return (
+    <div className="task-panel">
+      {combined.trim().length > 0 ? (
+        <CopyCodeBox label={strings.commandOutput} text={combined} strings={strings} />
+      ) : null}
+      {stdoutPath ? <CopyCodeBox label="stdout" text={stdoutPath} strings={strings} /> : null}
+      {stderrPath ? <CopyCodeBox label="stderr" text={stderrPath} strings={strings} /> : null}
+      {errorMsg ? (
+        <div className="task-error">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => postToApp({ type: "task", generation, task_id: taskId, op: "watch" })}
+          >
+            {strings.retry}
+          </button>
+        </div>
+      ) : null}
+      {isRunning ? (
+        <button
+          type="button"
+          className="text-btn"
+          disabled={cancelRequested}
+          onClick={() => postToApp({ type: "task", generation, task_id: taskId, op: "cancel" })}
+        >
+          {strings.cancelCommand}
+        </button>
+      ) : null}
+    </div>
+  );
+});
+
 const ToolView = memo(function ToolView({
   item,
+  generation,
   sessionId,
   imageRevision,
+  taskOutputs,
   strings,
 }: {
   item: ToolItem;
+  generation: number;
   sessionId: string | null;
   imageRevision: number;
+  taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
 }) {
   const [open, setOpen] = useState(false);
@@ -84,20 +192,37 @@ const ToolView = memo(function ToolView({
   const statusClass =
     outcome === null ? "pending" : outcome === "ok" ? "ok" : outcome === "cancelled" ? "cancelled" : "error";
   const summary = toolSummary(item.arguments);
+  const resultObj = item.result ? asObj(item.result.output) : null;
+  const taskId =
+    item.tool === "command" && resultObj && typeof resultObj.task_id === "string"
+      ? resultObj.task_id
+      : null;
 
   return (
     <div className="tool-block">
-      <button type="button" className="tool-row" onClick={() => setOpen((v) => !v)}>
-        {outcome === null ? (
-          <span className="spinner" aria-hidden="true" />
-        ) : (
-          <span className={`tool-icon ${statusClass}`}>{statusSymbol}</span>
-        )}
-        <span className="tool-title">
-          {summary ? `${item.tool} \u00b7 ${summary}` : item.tool}
-        </span>
+      <div className="tool-header-row">
+        <button type="button" className="tool-row" onClick={() => setOpen((v) => !v)}>
+          {outcome === null ? (
+            <span className="spinner" aria-hidden="true" />
+          ) : (
+            <span className={`tool-icon ${statusClass}`}>{statusSymbol}</span>
+          )}
+          <span className="tool-title">
+            {summary ? `${item.tool} \u00b7 ${summary}` : item.tool}
+          </span>
+        </button>
         {item.diffs.length > 0 ? (
-          <span className="diff-badge">
+          <button
+            type="button"
+            className="diff-badge-btn"
+            onClick={() =>
+              postToApp({
+                type: "open_diff",
+                generation,
+                seq: item.diffs[0]?.seq ?? item.seq,
+              })
+            }
+          >
             {item.hasTextDiff ? (
               <>
                 <span className="added">+{item.added}</span>
@@ -106,33 +231,57 @@ const ToolView = memo(function ToolView({
             ) : (
               <span className="changes-link">{strings.fileChanges}</span>
             )}
-          </span>
+          </button>
         ) : null}
-      </button>
+      </div>
       {open ? (
         <div className="tool-details">
-          <div className="code-box">
-            <div className="code-box-head">{strings.arguments}</div>
-            <pre className="code-box-pre">{prettyJson(item.arguments)}</pre>
-          </div>
+          <CopyCodeBox
+            label={strings.arguments}
+            text={prettyJson(item.arguments)}
+            strings={strings}
+          />
           {item.result ? (
             <>
-              <div className="code-box">
-                <div className="code-box-head">{strings.result}</div>
-                <pre className="code-box-pre">{prettyJson(item.result.output)}</pre>
-              </div>
+              <CopyCodeBox
+                label={strings.result}
+                text={prettyJson(item.result.output)}
+                strings={strings}
+              />
+              {taskId ? (
+                <CommandTaskPanel
+                  taskId={taskId}
+                  generation={generation}
+                  taskSnapshot={taskOutputs[taskId]}
+                  strings={strings}
+                />
+              ) : null}
               {sessionId && item.resultSeq != null && item.result.images && item.result.images.length > 0 ? (
                 <div className="tool-images">
                   {item.result.images.map((_, index) => (
-                    <img
+                    <SessionThumbnail
                       key={`${item.key}-img-${index}`}
-                      className="thumb-img"
                       src={`/session-image/${encodeURIComponent(sessionId)}/${item.resultSeq}/${index}?rev=${imageRevision}`}
                       alt={strings.screenshot}
-                      loading="lazy"
+                      fallbackLabel={strings.imageExpired}
                     />
                   ))}
                 </div>
+              ) : null}
+              {item.result.output_truncated && item.resultSeq != null ? (
+                <button
+                  type="button"
+                  className="text-btn"
+                  onClick={() =>
+                    postToApp({
+                      type: "expand_tool",
+                      generation,
+                      seq: item.resultSeq!,
+                    })
+                  }
+                >
+                  {strings.showAll}
+                </button>
               ) : null}
             </>
           ) : null}
@@ -144,9 +293,11 @@ const ToolView = memo(function ToolView({
 
 const AskView = memo(function AskView({
   item,
+  generation,
   strings,
 }: {
   item: AskItem;
+  generation: number;
   strings: ChatStrings;
 }) {
   const open = item.answer === null && !item.cancelled;
@@ -157,11 +308,25 @@ const AskView = memo(function AskView({
         {item.options.map((option, index) => {
           const chosen = item.answer === option;
           return (
-            <div key={`${item.key}-opt-${index}`} className={`ask-option ${chosen ? "chosen" : ""}`}>
+            <button
+              key={`${item.key}-opt-${index}`}
+              type="button"
+              className={`ask-option ${chosen ? "chosen" : ""}`}
+              disabled={!open}
+              onClick={() => {
+                if (!open) return;
+                postToApp({
+                  type: "answer",
+                  generation,
+                  call_id: item.callId,
+                  option,
+                });
+              }}
+            >
               <span className="ask-num">{index + 1}.</span>
               <span className="ask-opt-text">{option}</span>
               {chosen ? <span className="added">\u2713</span> : open ? <span className="muted">\u203a</span> : null}
-            </div>
+            </button>
           );
         })}
         {item.cancelled ? (
@@ -172,10 +337,20 @@ const AskView = memo(function AskView({
             <span className="added">\u2713</span>
           </div>
         ) : open ? (
-          <div className="ask-option">
+          <button
+            type="button"
+            className="ask-option"
+            onClick={() =>
+              postToApp({
+                type: "answer_other",
+                generation,
+                call_id: item.callId,
+              })
+            }
+          >
             <span className="ask-opt-text">{strings.askOther}</span>
             <span className="muted">\u203a</span>
-          </div>
+          </button>
         ) : null}
       </div>
     </div>
@@ -184,33 +359,37 @@ const AskView = memo(function AskView({
 
 const SummaryView = memo(function SummaryView({
   item,
+  generation,
   strings,
 }: {
   item: SummaryItem;
+  generation: number;
   strings: ChatStrings;
 }) {
-  const [open, setOpen] = useState(false);
   return (
     <div className="summary-block">
-      <button type="button" className="summary-divider" onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className="summary-divider"
+        onClick={() => postToApp({ type: "open_summary", generation, seq: item.seq })}
+      >
         <span className="divider-line" />
         <span className="summary-label">{strings.compacted}</span>
         <span className="divider-line" />
       </button>
-      {open ? (
-        <div className="summary-body">
-          <Markdown content={item.text} loading={false} cacheKey={item.key} strings={strings} />
-        </div>
-      ) : null}
     </div>
   );
 });
 
 const EndedView = memo(function EndedView({
   item,
+  generation,
+  running,
   strings,
 }: {
   item: EndedItem;
+  generation: number;
+  running: boolean;
   strings: ChatStrings;
 }) {
   const [details, setDetails] = useState(false);
@@ -229,6 +408,15 @@ const EndedView = memo(function EndedView({
             {strings.errorDetails}
           </button>
         ) : null}
+        {item.retry && !running ? (
+          <button
+            type="button"
+            className="text-btn"
+            onClick={() => postToApp({ type: "retry", generation })}
+          >
+            {strings.retry}
+          </button>
+        ) : null}
       </div>
       {details && item.error ? <div className="ended-details">{item.error}</div> : null}
     </div>
@@ -237,13 +425,20 @@ const EndedView = memo(function EndedView({
 
 const ReplyView = memo(function ReplyView({
   item,
+  generation,
+  running,
+  endsTurn,
   strings,
   onUpdate,
 }: {
   item: ReplyItem;
+  generation: number;
+  running: boolean;
+  endsTurn: boolean;
   strings: ChatStrings;
   onUpdate?: () => void;
 }) {
+  const [copied, setCopied] = useState(false);
   return (
     <div className="reply-block">
       <Markdown
@@ -254,20 +449,60 @@ const ReplyView = memo(function ReplyView({
         onUpdate={onUpdate}
       />
       {!item.complete && !item.live ? <div className="reply-incomplete">{strings.incomplete}</div> : null}
+      {endsTurn && !item.live ? (
+        <div className="reply-actions">
+          <button
+            type="button"
+            className="reply-action-btn"
+            aria-label={strings.copy}
+            onClick={() => {
+              postToApp({ type: "copy", text: item.text });
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? strings.copied : strings.copy}
+          </button>
+          {!running ? (
+            <button
+              type="button"
+              className="reply-action-btn"
+              onClick={() => postToApp({ type: "regenerate", generation, seq: item.seq })}
+            >
+              {strings.regenerate}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="reply-action-btn"
+            onClick={() => postToApp({ type: "export", generation, seq: item.seq })}
+          >
+            {strings.exportMarkdown}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 });
 
 const FoldedView = memo(function FoldedView({
   item,
+  generation,
   sessionId,
   imageRevision,
+  running,
+  turnEndKeys,
+  taskOutputs,
   strings,
   onUpdate,
 }: {
   item: FoldedItem;
+  generation: number;
   sessionId: string | null;
   imageRevision: number;
+  running: boolean;
+  turnEndKeys: Set<string>;
+  taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
   onUpdate?: () => void;
 }) {
@@ -284,8 +519,13 @@ const FoldedView = memo(function FoldedView({
             <ChatItemRow
               key={child.key}
               item={child}
+              generation={generation}
               sessionId={sessionId}
               imageRevision={imageRevision}
+              running={running}
+              endsTurn={turnEndKeys.has(child.key)}
+              turnEndKeys={turnEndKeys}
+              taskOutputs={taskOutputs}
               strings={strings}
               onUpdate={onUpdate}
             />
@@ -298,14 +538,24 @@ const FoldedView = memo(function FoldedView({
 
 export const ChatItemRow = memo(function ChatItemRow({
   item,
+  generation,
   sessionId,
   imageRevision,
+  running,
+  endsTurn,
+  turnEndKeys,
+  taskOutputs,
   strings,
   onUpdate,
 }: {
   item: ChatViewItem;
+  generation: number;
   sessionId: string | null;
   imageRevision: number;
+  running: boolean;
+  endsTurn: boolean;
+  turnEndKeys: Set<string>;
+  taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
   onUpdate?: () => void;
 }) {
@@ -314,36 +564,60 @@ export const ChatItemRow = memo(function ChatItemRow({
       return (
         <UserBubble
           item={item}
+          generation={generation}
           sessionId={sessionId}
           imageRevision={imageRevision}
+          running={running}
           strings={strings}
         />
       );
     case "thinking":
       return <ThinkingView item={item} strings={strings} onUpdate={onUpdate} />;
     case "reply":
-      return <ReplyView item={item} strings={strings} onUpdate={onUpdate} />;
+      return (
+        <ReplyView
+          item={item}
+          generation={generation}
+          running={running}
+          endsTurn={endsTurn}
+          strings={strings}
+          onUpdate={onUpdate}
+        />
+      );
     case "tool":
       return (
         <ToolView
           item={item}
+          generation={generation}
           sessionId={sessionId}
           imageRevision={imageRevision}
+          taskOutputs={taskOutputs}
           strings={strings}
         />
       );
     case "ask":
-      return <AskView item={item} strings={strings} />;
+      return <AskView item={item} generation={generation} strings={strings} />;
     case "summary":
-      return <SummaryView item={item} strings={strings} />;
+      return <SummaryView item={item} generation={generation} strings={strings} />;
     case "ended":
-      return <EndedView item={item} strings={strings} />;
+      return (
+        <EndedView
+          item={item}
+          generation={generation}
+          running={running}
+          strings={strings}
+        />
+      );
     case "folded":
       return (
         <FoldedView
           item={item}
+          generation={generation}
           sessionId={sessionId}
           imageRevision={imageRevision}
+          running={running}
+          turnEndKeys={turnEndKeys}
+          taskOutputs={taskOutputs}
           strings={strings}
           onUpdate={onUpdate}
         />

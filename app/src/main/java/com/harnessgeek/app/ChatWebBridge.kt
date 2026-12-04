@@ -80,6 +80,17 @@ internal fun detectImageMimeType(bytes: ByteArray): String {
     return "application/octet-stream"
 }
 
+internal fun resolveDiffSeqs(records: List<Record>, targetSeq: Long): List<Long> {
+    val hit = records.firstOrNull { it.seq == targetSeq } ?: return listOf(targetSeq)
+    val callId = when (val body = hit.body) {
+        is RecordBody.Diff -> body.callId
+        is RecordBody.ToolCall -> body.callId
+        else -> return listOf(targetSeq)
+    }
+    val matches = records.filter { (it.body as? RecordBody.Diff)?.callId == callId }.map { it.seq }
+    return matches.ifEmpty { listOf(targetSeq) }
+}
+
 internal sealed interface WebPageAction {
     data object Ready : WebPageAction
     data class LoadOlder(val generation: Int, val beforeSeq: Long) : WebPageAction

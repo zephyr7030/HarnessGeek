@@ -642,7 +642,10 @@ class ChatViewModel(
     }
 
     /** Replaces the user message at [seq] and everything after it with [text]; [done] tells whether the daemon took it. */
-    fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.edit", done) {
+    fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.edit", { ok ->
+        if (ok) mutableWebEvents.tryEmit(WebBridgeMessages.scrollToBottom(state.value.view))
+        done(ok)
+    }) {
         put("seq", seq)
         put("text", text)
     }
@@ -682,7 +685,10 @@ class ChatViewModel(
     }
 
     /** Answers the question [callId]; the daemon refuses it once another question is the open one. */
-    fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", done) {
+    fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", { ok ->
+        if (ok) mutableWebEvents.tryEmit(WebBridgeMessages.scrollToBottom(state.value.view))
+        done(ok)
+    }) {
         put("text", text)
         callId?.let { put("call_id", it) }
     }

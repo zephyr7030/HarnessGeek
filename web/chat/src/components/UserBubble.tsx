@@ -1,18 +1,60 @@
-import { memo } from "react";
-import { attachmentLabel, isImageAttachment, type UserItem } from "../view.ts";
+import { memo, useRef, useState } from "react";
+import { postToApp } from "../bridge.ts";
 import type { ChatStrings } from "../strings.ts";
+import { attachmentLabel, isImageAttachment, type UserItem } from "../view.ts";
+
+const LONG_PRESS_MS = 400;
+const MOVE_SLOP_PX = 10;
+
+export const SessionThumbnail = memo(function SessionThumbnail({
+  src,
+  alt,
+  fallbackLabel,
+}: {
+  src: string;
+  alt: string;
+  fallbackLabel: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) {
+    return <div className="thumb-fallback">{fallbackLabel}</div>;
+  }
+  return (
+    <img
+      className="thumb-img"
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+});
 
 export const UserBubble = memo(function UserBubble({
   item,
+  generation,
   sessionId,
   imageRevision,
+  running,
   strings,
 }: {
   item: UserItem;
+  generation: number;
   sessionId: string | null;
   imageRevision: number;
+  running: boolean;
   strings: ChatStrings;
 }) {
+  const canEdit = !running && !item.automated && !item.pending;
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+
+  const clearPress = () => {
+    if (pressRef.current) {
+      window.clearTimeout(pressRef.current.timer);
+      pressRef.current = null;
+    }
+  };
+
   return (
     <div className="user-row">
       {item.automated ? <div className="user-meta">{strings.automation}</div> : null}
@@ -24,7 +66,11 @@ export const UserBubble = memo(function UserBubble({
               const src = `/session-image/${encodeURIComponent(sessionId)}/${item.seq}/${index}?rev=${imageRevision}`;
               return (
                 <div key={`${item.key}-att-${index}`} className="user-image-wrap">
-                  <img className="thumb-img" src={src} alt={label} loading="lazy" />
+                  <SessionThumbnail
+                    src={src}
+                    alt={label}
+                    fallbackLabel={strings.imageUnavailable}
+                  />
                   <div className="user-meta">{label}</div>
                 </div>
               );
@@ -37,7 +83,41 @@ export const UserBubble = memo(function UserBubble({
           })}
         </div>
       ) : null}
-      <div className="user-bubble">{item.text}</div>
+      <div
+        className={`user-bubble ${canEdit ? "editable" : ""}`}
+        onContextMenu={(event) => {
+          if (canEdit) event.preventDefault();
+        }}
+        onPointerDown={(event) => {
+          if (!canEdit) return;
+          clearPress();
+          const startX = event.clientX;
+          const startY = event.clientY;
+          const timer = window.setTimeout(() => {
+            pressRef.current = null;
+            postToApp({
+              type: "edit",
+              generation,
+              seq: item.seq,
+              text: item.text,
+            });
+          }, LONG_PRESS_MS);
+          pressRef.current = { timer, x: startX, y: startY };
+        }}
+        onPointerMove={(event) => {
+          const current = pressRef.current;
+          if (!current) return;
+          const dx = event.clientX - current.x;
+          const dy = event.clientY - current.y;
+          if (dx * dx + dy * dy > MOVE_SLOP_PX * MOVE_SLOP_PX) {
+            clearPress();
+          }
+        }}
+        onPointerUp={clearPress}
+        onPointerCancel={clearPress}
+      >
+        {item.text}
+      </div>
       {item.awaiting ? <div className="user-meta">{strings.awaiting}</div> : null}
     </div>
   );

@@ -116,4 +116,27 @@ class ChatWebBridgeTest {
             pendingMsg["event"]?.jsonObject?.get("items")?.jsonArray?.get(0)?.jsonObject?.get("attachments"),
         )
     }
+
+    @Test
+    fun parsesAllW5PageActionTypesAndResolvesDiffSeqs() {
+        assertEquals(WebPageAction.Edit(2, 10L, "edited"), parseWebPageAction("""{"type":"edit","generation":2,"seq":10,"text":"edited"}"""))
+        assertEquals(WebPageAction.Regenerate(2, 11L), parseWebPageAction("""{"type":"regenerate","generation":2,"seq":11}"""))
+        assertEquals(WebPageAction.Export(2, 11L), parseWebPageAction("""{"type":"export","generation":2,"seq":11}"""))
+        assertEquals(WebPageAction.Answer(2, "c1", "Yes"), parseWebPageAction("""{"type":"answer","generation":2,"call_id":"c1","option":"Yes"}"""))
+        assertEquals(WebPageAction.AnswerOther(2, "c1"), parseWebPageAction("""{"type":"answer_other","generation":2,"call_id":"c1"}"""))
+        assertEquals(WebPageAction.Retry(2), parseWebPageAction("""{"type":"retry","generation":2}"""))
+        assertEquals(WebPageAction.Copy("abc"), parseWebPageAction("""{"type":"copy","text":"abc"}"""))
+        assertEquals(WebPageAction.OpenLink("https://example.com"), parseWebPageAction("""{"type":"open_link","url":"https://example.com"}"""))
+        assertEquals(WebPageAction.OpenDiff(2, 12L), parseWebPageAction("""{"type":"open_diff","generation":2,"seq":12}"""))
+        assertEquals(WebPageAction.OpenSummary(2, 15L), parseWebPageAction("""{"type":"open_summary","generation":2,"seq":15}"""))
+        assertEquals(WebPageAction.ExpandTool(2, 13L), parseWebPageAction("""{"type":"expand_tool","generation":2,"seq":13}"""))
+
+        val records = listOf(
+            Record(3L, 0L, null, RecordBody.ToolCall("c1", "filesystem", JsonPrimitive("x"))),
+            Record(4L, 0L, null, RecordBody.Diff("c1", "/a.txt", FileChange("text", 1, 0))),
+            Record(5L, 0L, null, RecordBody.Diff("c1", "/b.txt", FileChange("text", 2, 1))),
+        )
+        assertEquals(listOf(4L, 5L), resolveDiffSeqs(records, 4L))
+        assertEquals(listOf(4L, 5L), resolveDiffSeqs(records, 3L))
+    }
 }

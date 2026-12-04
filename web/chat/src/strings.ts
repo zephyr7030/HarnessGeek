@@ -5,6 +5,8 @@ export interface ChatStrings {
   result: string;
   commandOutput: string;
   screenshot: string;
+  imageExpired: string;
+  imageUnavailable: string;
   fileChanges: string;
   showAll: string;
   cancelCommand: string;
@@ -29,6 +31,8 @@ export interface ChatStrings {
   exportMarkdown: string;
   loadOlder: string;
   latestMessage: string;
+  renderError: string;
+  reload: string;
   sending: string;
   queued: string;
   runningTool: (tool: string) => string;
@@ -76,6 +80,8 @@ const EN_STRINGS: ChatStrings = {
   result: "Result",
   commandOutput: "Command output",
   screenshot: "Screenshot",
+  imageExpired: "Image expired or cleared",
+  imageUnavailable: "Image unavailable",
   fileChanges: "Changes",
   showAll: "Show all",
   cancelCommand: "Cancel command",
@@ -100,6 +106,8 @@ const EN_STRINGS: ChatStrings = {
   exportMarkdown: "Export as Markdown",
   loadOlder: "Load older",
   latestMessage: "Latest message",
+  renderError: "Chat view failed to render",
+  reload: "Reload",
   sending: "Sending\u2026",
   queued: "Queued",
   runningTool: (tool) => `Running \u00b7 ${tool}`,
@@ -115,6 +123,8 @@ const ZH_STRINGS: ChatStrings = {
   result: "结果",
   commandOutput: "命令输出",
   screenshot: "截图",
+  imageExpired: "图片已过期或已清理",
+  imageUnavailable: "无法加载图片",
   fileChanges: "文件改动",
   showAll: "显示全部",
   cancelCommand: "取消命令",
@@ -139,6 +149,8 @@ const ZH_STRINGS: ChatStrings = {
   exportMarkdown: "导出为 Markdown",
   loadOlder: "加载更早记录",
   latestMessage: "最新消息",
+  renderError: "对话视图渲染失败",
+  reload: "重载",
   sending: "发送中…",
   queued: "排队中",
   runningTool: (tool) => `正在运行 · ${tool}`,
