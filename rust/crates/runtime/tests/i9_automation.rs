@@ -725,3 +725,64 @@ async fn i9_a_continued_failure_is_readable_as_the_previous_result() {
     assert!(run.is_ok());
     assert_eq!(states, branch("then"));
 }
+
+#[tokio::test]
+async fn b6_automation_save_accepts_null_command_cwd_and_stdin() {
+    let (core, _) = make_core();
+    let created = call(
+        &core,
+        901,
+        "save",
+        json!({
+            "name": "cmd-nulls",
+            "enabled": false,
+            "trigger": {"type": "interval", "every_ms": 60_000},
+            "action": {
+                "type": "call",
+                "tool": "command",
+                "action": "run",
+                "args": {
+                    "command": "echo hi",
+                    "run_as": "root",
+                    "cwd": null,
+                    "stdin": null,
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(created["outcome"], "success", "{created}");
+    let args = &created["result"]["action"]["args"];
+    assert!(args.get("cwd").is_none(), "{created}");
+    assert!(args.get("stdin").is_none(), "{created}");
+
+    let id = created["result"]["automation_id"].clone();
+    let updated = call(
+        &core,
+        902,
+        "save",
+        json!({
+            "automation_id": id,
+            "expected_revision": 1,
+            "name": "cmd-nulls-updated",
+            "enabled": false,
+            "trigger": {"type": "interval", "every_ms": 60_000},
+            "action": {
+                "type": "sequence",
+                "children": [{
+                    "type": "call",
+                    "tool": "command",
+                    "action": "run",
+                    "args": {
+                        "command": "echo hi2",
+                        "run_as": "root",
+                        "cwd": null,
+                        "stdin": null,
+                    }
+                }]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(updated["outcome"], "success", "{updated}");
+}

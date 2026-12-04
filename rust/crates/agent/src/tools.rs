@@ -1005,18 +1005,44 @@ pub fn load_skill(
     skills: &[crate::catalog::Skill],
     name: &str,
     file: Option<&str>,
-) -> Result<String, String> {
-    let skill = skills
-        .iter()
-        .find(|skill| skill.name == name)
-        .ok_or_else(|| format!("no available skill is named {name:?}"))?;
+) -> Result<String, Value> {
+    let skill_error = |code: contract::ErrorCode, field: Option<&str>, reason: String| {
+        let mut details = Map::from_iter([("reason".to_owned(), json!(reason))]);
+        if let Some(field) = field {
+            details.insert("field".to_owned(), json!(field));
+        }
+        json!({
+            "code": code,
+            "operation": "skill.load",
+            "retryable": false,
+            "details": details,
+        })
+    };
+    let skill = skills.iter().find(|skill| skill.name == name).ok_or_else(|| {
+        skill_error(
+            contract::ErrorCode::NotFound,
+            None,
+            format!("no available skill is named {name:?}"),
+        )
+    })?;
     let relative = file.unwrap_or(crate::catalog::SKILL_FILE);
     if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
-        return Err("file must be a path inside the skill".into());
+        return Err(skill_error(
+            contract::ErrorCode::InvalidArgument,
+            Some("file"),
+            "file must be a path inside the skill".to_owned(),
+        ));
     }
-    let text = std::fs::read_to_string(skill.dir.join(relative))
-        .map_err(|error| format!("cannot read {relative}: {error}"))?;
-    Ok(cut(text, TEXT_LIMIT_BYTES))
+    std::fs::read_to_string(skill.dir.join(relative))
+        .map(|text| cut(text, TEXT_LIMIT_BYTES))
+        .map_err(|error| {
+            let code = if error.kind() == std::io::ErrorKind::NotFound {
+                contract::ErrorCode::NotFound
+            } else {
+                contract::ErrorCode::IoError
+            };
+            skill_error(code, None, format!("cannot read {relative}: {error}"))
+        })
 }
 
 /// `fetch.get`: a page as Markdown (HTML) or as text.
@@ -1272,7 +1298,7 @@ mod tests {
     #[test]
     fn automation_command_steps_run_as_root() {
         let mut input = json!({"automation": {"action": {"type": "sequence", "children": [
-            {"type": "call", "tool": "command", "action": "run", "args": {"command": "id"}},
+            {"type": "call", "tool": "command", "action": "run", "args": {"command": "id", "cwd": null, "stdin": null}},
             {"type": "call", "tool": "network", "action": "diagnose", "args": {}},
         ]}}});
         root_commands(&mut input);
@@ -1385,6 +1411,20 @@ mod tests {
             "session",
             json!({"action": "read", "input": {"limit": "ten"}}),
             "id",
+        );
+    }
+
+    #[test]
+    fn b6_skill_load_missing_returns_structured_not_found() {
+        let err = load_skill(&[], "nonexistent-skill", None).unwrap_err();
+        assert_eq!(err["code"], "NOT_FOUND", "{err}");
+        assert_eq!(err["operation"], "skill.load", "{err}");
+        assert!(
+            err["details"]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("nonexistent-skill"),
+            "{err}"
         );
     }
 }

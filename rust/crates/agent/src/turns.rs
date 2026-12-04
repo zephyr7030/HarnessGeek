@@ -866,11 +866,22 @@ impl Tools for TurnTools<'_> {
     fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let answer = match call.name.as_str() {
-                "skill" => tools::parse_call::<contract::SkillCall>(call).and_then(|parsed| {
-                    let contract::SkillCall::Load(input) = parsed;
-                    tools::load_skill(&self.skills, &input.name, input.file.as_deref())
-                        .map(Value::from)
-                }),
+                "skill" => match tools::parse_call::<contract::SkillCall>(call) {
+                    Ok(contract::SkillCall::Load(input)) => {
+                        match tools::load_skill(&self.skills, &input.name, input.file.as_deref()) {
+                            Ok(text) => Ok(Value::from(text)),
+                            Err(error) => {
+                                return ToolOutput {
+                                    outcome: contract::ToolOutcome::Error,
+                                    output: error,
+                                    images: Vec::new(),
+                                    diffs: Vec::new(),
+                                };
+                            }
+                        }
+                    }
+                    Err(error) => Err(error),
+                },
                 // A read: a stop drops it.
                 "fetch" => match tools::parse_call::<contract::FetchCall>(call) {
                     Ok(contract::FetchCall::Get(input)) => tokio::select! {
