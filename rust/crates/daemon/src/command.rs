@@ -665,6 +665,9 @@ impl RootCommandGuard {
                 "root execution guard is unavailable",
             )));
         }
+        if let Some(cwd) = request.cwd.as_deref() {
+            crate::validate_working_directory(Path::new(cwd)).map_err(pre_start)?;
+        }
         let (stdout_read, stdout_write) = pipe()?;
         let (stderr_read, stderr_write) = pipe()?;
         let (stdin_child, stdin_source) = match request.stdin.as_ref() {

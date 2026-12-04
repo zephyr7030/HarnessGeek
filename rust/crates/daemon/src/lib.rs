@@ -573,3 +573,71 @@ impl ExecutionGuardState {
         matches!(self, Self::CleanupUnverified)
     }
 }
+
+/// Checks `cwd` before spawning `harnessgeek-exec-guard`, so a missing or non-directory working
+/// directory does not surface as a guard launch failure.
+pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), DomainError> {
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(DomainError {
+            code: ErrorCode::InvalidArgument,
+            reason: "working directory is not a directory",
+            os_error: None,
+            peer_reason: Some(format!("working directory is not a directory: {}", cwd.display())),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(DomainError {
+            code: ErrorCode::NotFound,
+            reason: "working directory does not exist",
+            os_error: error.raw_os_error(),
+            peer_reason: Some(format!("working directory does not exist: {}", cwd.display())),
+        }),
+        Err(error) => Err(DomainError {
+            peer_reason: Some(format!(
+                "cannot access working directory {}: {error}",
+                cwd.display()
+            )),
+            ..DomainError::os(
+                ErrorCode::ExecutionFailed,
+                "cannot access working directory",
+                &error,
+            )
+        }),
+    }
+}
+
+#[cfg(test)]
+mod b7_tests {
+    use super::validate_working_directory;
+    use contract::ErrorCode;
+    use std::path::PathBuf;
+
+    #[test]
+    fn b7_missing_or_file_working_directory_reports_clear_error_with_path() {
+        let missing = std::env::temp_dir().join("harnessgeek-b7-nonexistent-dir-999999");
+        let _ = std::fs::remove_dir_all(&missing);
+        let err = validate_working_directory(&missing).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(err.reason, "working directory does not exist");
+        let detail = err.peer_reason.unwrap();
+        assert!(detail.contains("working directory does not exist:"), "{detail}");
+        assert!(detail.contains(&missing.display().to_string()), "{detail}");
+
+        let base = std::env::temp_dir().join(format!(
+            "harnessgeek-b7-file-{}",
+            std::process::id()
+        ));
+        std::fs::write(&base, b"x").unwrap();
+        let file_err = validate_working_directory(&PathBuf::from(&base)).unwrap_err();
+        let _ = std::fs::remove_file(&base);
+        assert_eq!(file_err.code, ErrorCode::InvalidArgument);
+        assert!(
+            file_err
+                .peer_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains(&base.display().to_string())
+        );
+
+        assert!(validate_working_directory(&std::env::temp_dir()).is_ok());
+    }
+}
