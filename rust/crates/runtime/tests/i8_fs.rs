@@ -2,8 +2,8 @@ use contract::{
     ArchiveFormat, Availability, CapabilityState, DataEncoding, FileTarget, FileTargetType,
     FileType, FilesystemArchiveInput, FilesystemArchiveTaskResult, FilesystemCall,
     FilesystemDownloadInput, FilesystemInspectInput, FilesystemManageInput, FilesystemReadInput,
-    FilesystemWriteInput, GrantFacts, ManageOperation, ReadSource, Replacement, RuntimeHost,
-    RuntimeReadiness, UuidV4,
+    FilesystemWriteInput, GrantFacts, ManageOperation, Replacement, RuntimeHost, RuntimeReadiness,
+    UuidV4,
 };
 use domain::{AdmissionFence, CapabilityContext, Provider, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -19,9 +19,14 @@ use std::{
     fs,
     io::{Read, Write},
     net::TcpListener,
-    path::{Path, PathBuf},
+    path::PathBuf,
     thread,
 };
+
+#[cfg(not(unix))]
+use std::path::Path;
+#[cfg(unix)]
+use std::{fs::OpenOptions, os::unix::fs::PermissionsExt, sync::Arc};
 
 struct Fixture {
     root: PathBuf,
@@ -95,7 +100,6 @@ async fn i8_fs_g01_canonical_ingress_dispatches_content_read_to_the_framework_ha
     let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
     let filesystem = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
-        artifacts.clone(),
         capabilities.clone(),
         ProviderToken::MagiskNative,
     )
@@ -141,13 +145,12 @@ async fn i8_fs_g01_canonical_ingress_dispatches_content_read_to_the_framework_ha
 }
 
 #[tokio::test]
-async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_data_ref_semantics() {
+async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_pages_large_reads() {
     let fixture = Fixture::new("canonical-path");
     let artifacts = FakeArtifacts::default();
     let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
     let filesystem = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
-        artifacts.clone(),
         capabilities.clone(),
         ProviderToken::MagiskNative,
     );
@@ -239,27 +242,35 @@ async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_data_ref_semant
     )
     .unwrap();
     assert_eq!(read_response["outcome"], "success");
-    assert!(read_response["result"].get("data").is_none());
-    let data_ref = read_response["result"]["data_ref"].as_str().unwrap();
+    let first = &read_response["result"];
+    assert!(
+        first["data"]
+            .as_str()
+            .unwrap()
+            .bytes()
+            .all(|byte| byte == b'x')
+    );
+    let next_offset = first["next_offset"].as_u64().unwrap();
+    assert_eq!(first["returned_bytes"], next_offset);
 
-    let read_ref = serde_json::json!({
+    let next_page = serde_json::json!({
         "protocol_version": 1,
         "request_id": "10000000-0000-4000-8000-000000000013",
         "payload": {
             "tool": "filesystem",
             "action": "read",
             "input": {
-                "data_ref": data_ref,
-                "offset": 0,
+                "target": {"type": "path", "value": large_path.to_string_lossy()},
+                "offset": next_offset,
                 "max_bytes": 5,
                 "encoding": "utf8"
             }
         }
     });
-    let ref_response: serde_json::Value = serde_json::from_slice(
+    let page_response: serde_json::Value = serde_json::from_slice(
         &runtime::submit_public(
             &core,
-            &serde_json::to_vec(&read_ref).unwrap(),
+            &serde_json::to_vec(&next_page).unwrap(),
             "2026-09-12T00:00:02.000Z".to_owned(),
             1_789_171_202_000,
             true,
@@ -268,9 +279,9 @@ async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_data_ref_semant
         .await,
     )
     .unwrap();
-    assert_eq!(ref_response["outcome"], "success");
-    assert_eq!(ref_response["result"]["data"], "xxxxx");
-    assert_eq!(ref_response["result"]["truncated"], true);
+    assert_eq!(page_response["outcome"], "success");
+    assert_eq!(page_response["result"]["data"], "xxxxx");
+    assert_eq!(page_response["result"]["truncated"], true);
 
     // A read with the default bound is answered inline, however much larger than the
     // settlement floor its result is.
@@ -353,7 +364,6 @@ async fn i8_fs_g04_magisk_host_executes_one_filesystem_semantics_without_fallbac
     let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
     let filesystem = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
-        artifacts.clone(),
         capabilities.clone(),
         ProviderToken::MagiskNative,
     );
@@ -423,7 +433,6 @@ async fn i8_fs_g02_framework_adapter_reuses_the_rust_read_kernel_under_the_admis
     let snapshot = capability(RuntimeHost::MagiskBackend);
     let surface = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
-        FakeArtifacts::default(),
         FakeCapabilities::new(snapshot.clone()),
         ProviderToken::MagiskNative,
     )
@@ -443,11 +452,9 @@ async fn i8_fs_g02_framework_adapter_reuses_the_rust_read_kernel_under_the_admis
             },
         },
         payload: ExecutionPayload::FilesystemCall(FilesystemCall::Read(FilesystemReadInput {
-            source: ReadSource::Target {
-                target: FileTarget {
-                    target_type: FileTargetType::ContentUri,
-                    value: "content://authority/document/1".to_owned(),
-                },
+            target: FileTarget {
+                target_type: FileTargetType::ContentUri,
+                value: "content://authority/document/1".to_owned(),
             },
             offset: 2,
             max_bytes: 3,
@@ -460,7 +467,7 @@ async fn i8_fs_g02_framework_adapter_reuses_the_rust_read_kernel_under_the_admis
         panic!("framework read did not complete synchronously")
     };
     let result: contract::FilesystemReadResult = serde_json::from_value(result).unwrap();
-    assert_eq!(result.data.as_deref(), Some("cde"));
+    assert_eq!(result.data, "cde");
     assert_eq!(result.returned_bytes, 3);
     assert_eq!(result.total_size, Some(6));
     assert!(result.truncated);
@@ -471,14 +478,12 @@ fn i8_fs_g01_unknown_provider_size_still_reports_a_bounded_read_as_truncated() {
     let fixture = Fixture::new("unknown-provider-size");
     let source = fixture.root.join("provider-bytes");
     fs::write(&source, b"abcdef").unwrap();
-    let result = FilesystemKernel::new(FakeArtifacts::default())
+    let result = FilesystemKernel
         .read_opened(
             FilesystemReadInput {
-                source: ReadSource::Target {
-                    target: FileTarget {
-                        target_type: FileTargetType::ContentUri,
-                        value: "content://authority/document/unknown-size".to_owned(),
-                    },
+                target: FileTarget {
+                    target_type: FileTargetType::ContentUri,
+                    value: "content://authority/document/unknown-size".to_owned(),
                 },
                 offset: 0,
                 max_bytes: 3,
@@ -489,7 +494,7 @@ fn i8_fs_g01_unknown_provider_size_still_reports_a_bounded_read_as_truncated() {
         )
         .unwrap();
 
-    assert_eq!(result.data.as_deref(), Some("abc"));
+    assert_eq!(result.data, "abc");
     assert_eq!(result.returned_bytes, 3);
     assert_eq!(result.total_size, None);
     assert!(result.truncated);
@@ -531,7 +536,7 @@ fn http_response(
 #[tokio::test]
 async fn i8_fs_g01_download_publishes_only_verified_success_and_preserves_prior_destination() {
     let fixture = Fixture::new("download");
-    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let kernel = FilesystemKernel;
     let (url, worker) = http_response("200 OK", &[], b"downloaded");
     let result = kernel
         .download(
@@ -725,9 +730,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
             max_entries: 200,
         }),
         FilesystemCall::Read(FilesystemReadInput {
-            source: ReadSource::Target {
-                target: path.clone(),
-            },
+            target: path.clone(),
             offset: 0,
             max_bytes: 64,
             encoding: DataEncoding::Utf8,
@@ -755,9 +758,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
 
     for call in &path_calls {
         let executor =
-            resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), call)
-                .unwrap()
-                .unwrap();
+            resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), call).unwrap();
         assert_eq!(executor.provider(), Provider::MagiskNative);
     }
 
@@ -770,7 +771,6 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
             max_entries: 200,
         }),
     )
-    .unwrap()
     .unwrap();
     assert_eq!(content_executor.provider(), Provider::MagiskNative);
 
@@ -785,20 +785,6 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
     .unwrap_err();
     assert_eq!(unsupported.code, contract::ErrorCode::Unsupported);
 
-    let data_ref = FilesystemCall::Read(FilesystemReadInput {
-        source: ReadSource::DataRef {
-            data_ref: "dbref:data:10000000-0000-4000-8000-000000000001".to_owned(),
-        },
-        offset: 0,
-        max_bytes: 64,
-        encoding: DataEncoding::Utf8,
-    });
-    assert!(
-        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &data_ref)
-            .unwrap()
-            .is_none()
-    );
-
     let shared = FilesystemCall::Inspect(FilesystemInspectInput {
         target: FileTarget {
             target_type: FileTargetType::Path,
@@ -809,9 +795,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
         max_entries: 200,
     });
     let shared_executor =
-        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &shared)
-            .unwrap()
-            .unwrap();
+        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &shared).unwrap();
     assert_eq!(shared_executor.provider(), Provider::MagiskNative);
 
     let crossing = FilesystemCall::Manage(FilesystemManageInput::Copy {
@@ -829,7 +813,6 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
     assert_eq!(
         resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &crossing)
             .unwrap()
-            .unwrap()
             .provider(),
         Provider::MagiskNative
     );
@@ -838,8 +821,7 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
 #[test]
 fn i8_fs_g01_path_inspect_read_write_and_manage_preserve_contract_truth() {
     let fixture = Fixture::new("kernel");
-    let artifacts = FakeArtifacts::default();
-    let kernel = FilesystemKernel::new(artifacts.clone());
+    let kernel = FilesystemKernel;
 
     fs::create_dir(fixture.root.join("tree")).unwrap();
     fs::write(fixture.root.join("tree/b.txt"), b"bravo").unwrap();
@@ -869,16 +851,14 @@ fn i8_fs_g01_path_inspect_read_write_and_manage_preserve_contract_truth() {
 
     let read = kernel
         .read(FilesystemReadInput {
-            source: ReadSource::Target {
-                target: fixture.target("tree/a.txt"),
-            },
+            target: fixture.target("tree/a.txt"),
             offset: 1,
             max_bytes: 3,
             encoding: DataEncoding::Utf8,
         })
         .unwrap();
-    assert_eq!(read.data.as_deref(), Some("lph"));
-    assert_eq!(read.data_ref, None);
+    assert_eq!(read.data, "lph");
+    assert_eq!(read.next_offset, Some(4));
     assert_eq!(read.returned_bytes, 3);
     assert_eq!(read.total_size, Some(5));
     assert!(read.truncated);
@@ -1012,72 +992,82 @@ fn i8_fs_g01_path_inspect_read_write_and_manage_preserve_contract_truth() {
 }
 
 #[test]
-fn i8_fs_g01_read_uses_bounded_data_artifacts_without_reopening_source() {
-    let fixture = Fixture::new("artifact");
-    let artifacts = FakeArtifacts::default();
-    let kernel = FilesystemKernel::new(artifacts.clone());
+fn large_base64_reads_return_byte_pages_within_the_encoded_frame() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let fixture = Fixture::new("binary-pages");
     let bytes = vec![0xff; 300_000];
     fs::write(fixture.root.join("binary"), &bytes).unwrap();
-
-    let first = kernel
-        .read(FilesystemReadInput {
-            source: ReadSource::Target {
+    let mut offset = 0;
+    let mut restored = Vec::new();
+    loop {
+        let page = FilesystemKernel
+            .read(FilesystemReadInput {
                 target: fixture.target("binary"),
-            },
-            offset: 0,
-            max_bytes: 300_000,
-            encoding: DataEncoding::Base64,
-        })
-        .unwrap();
-    let artifact_ref = first.data_ref.unwrap();
-    assert_eq!(first.data, None);
-    assert_eq!(first.returned_bytes, 300_000);
-    assert_eq!(first.total_size, Some(300_000));
-    assert!(!first.truncated);
-    assert!(first.sha256.is_some());
-
-    fs::remove_file(fixture.root.join("binary")).unwrap();
-    let replay = kernel
-        .read(FilesystemReadInput {
-            source: ReadSource::DataRef {
-                data_ref: artifact_ref,
-            },
-            offset: 299_999,
-            max_bytes: 1,
-            encoding: DataEncoding::Base64,
-        })
-        .unwrap();
-    assert_eq!(replay.data.as_deref(), Some("/w=="));
-    assert_eq!(replay.returned_bytes, 1);
+                offset,
+                max_bytes: bytes.len() as u64,
+                encoding: DataEncoding::Base64,
+            })
+            .unwrap();
+        assert_eq!(page.total_size, Some(bytes.len() as u64));
+        assert!(serde_json::to_vec(&page).unwrap().len() < runtime::UI_ENVELOPE_LIMIT_BYTES);
+        restored.extend(STANDARD.decode(page.data).unwrap());
+        let Some(next) = page.next_offset else {
+            assert!(!page.truncated);
+            break;
+        };
+        assert_eq!(next, offset + page.returned_bytes);
+        offset = next;
+    }
+    assert_eq!(restored, bytes);
 }
 
 #[test]
-fn a_command_output_ref_reads_like_data() {
-    use runtime::ArtifactPort as _;
-    let artifacts = FakeArtifacts::default();
-    let kernel = FilesystemKernel::new(artifacts.clone());
-    let read = |data_ref: String| {
-        kernel.read(FilesystemReadInput {
-            source: ReadSource::DataRef { data_ref },
-            offset: 0,
-            max_bytes: 64,
+fn utf8_pages_keep_character_boundaries_after_json_escaping() {
+    let fixture = Fixture::new("utf8-pages");
+    let text = "a\u{1}\u{1f600}".repeat(50_000);
+    fs::write(fixture.root.join("text"), &text).unwrap();
+    let target = fixture.target("text");
+    let read = |offset, max_bytes| {
+        FilesystemKernel.read(FilesystemReadInput {
+            target: target.clone(),
+            offset,
+            max_bytes,
             encoding: DataEncoding::Utf8,
         })
     };
-    let stdout = artifacts.publish_as("stdout", b"long output").unwrap();
-    assert!(stdout.artifact_ref.starts_with("dbref:stdout:"));
+    let small = read(0, 3).unwrap();
+    assert_eq!(small.data, "a\u{1}");
+    assert_eq!(small.next_offset, Some(2));
     assert_eq!(
-        read(stdout.artifact_ref).unwrap().data.as_deref(),
-        Some("long output")
+        read(2, 1).unwrap_err().code,
+        contract::ErrorCode::InvalidArgument
     );
-    let image = artifacts.publish_as("image", b"png").unwrap();
-    assert!(read(image.artifact_ref).is_err());
+    assert_eq!(
+        read(3, 8).unwrap_err().code,
+        contract::ErrorCode::InvalidArgument
+    );
+
+    let mut offset = 0;
+    let mut restored = String::new();
+    loop {
+        let page = read(offset, 1_048_576).unwrap();
+        assert!(serde_json::to_vec(&page).unwrap().len() < runtime::UI_ENVELOPE_LIMIT_BYTES);
+        restored.push_str(&page.data);
+        let Some(next) = page.next_offset else {
+            assert!(!page.truncated);
+            break;
+        };
+        assert!(next > offset);
+        assert!(text.is_char_boundary(next as usize));
+        offset = next;
+    }
+    assert_eq!(restored, text);
 }
 
 #[test]
 fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication() {
     let fixture = Fixture::new("archive");
-    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let kernel = FilesystemKernel;
     fs::create_dir(fixture.root.join("source")).unwrap();
     fs::write(fixture.root.join("source/value.txt"), b"value").unwrap();
 
@@ -1169,7 +1159,7 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
 #[test]
 fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
     let fixture = Fixture::new("self-descendant");
-    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let kernel = FilesystemKernel;
     fs::create_dir(fixture.root.join("tree")).unwrap();
     fs::write(fixture.root.join("tree/value.txt"), b"value").unwrap();
 
@@ -1206,7 +1196,7 @@ fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
 #[test]
 fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination() {
     let fixture = Fixture::new("archive-failure");
-    let kernel = FilesystemKernel::new(FakeArtifacts::default());
+    let kernel = FilesystemKernel;
     let create_temp = fixture.root.join("tmp-create");
     let failed_create = kernel.archive_create(
         vec![fixture.target("missing")],
@@ -1287,9 +1277,7 @@ fn i8_fs_g02_magisk_content_route_follows_the_root_provider() {
         max_entries: 200,
     });
     let rooted = capability(RuntimeHost::MagiskBackend);
-    let executor = resolve_filesystem_executor(&rooted, &call)
-        .unwrap()
-        .unwrap();
+    let executor = resolve_filesystem_executor(&rooted, &call).unwrap();
     assert_eq!(executor.provider(), Provider::MagiskNative);
     assert_eq!(
         executor.capability_generation(),
@@ -1564,7 +1552,6 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
     })]);
     let surface = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
-        FakeArtifacts::default(),
         FakeCapabilities::new(snapshot.clone()),
         ProviderToken::MagiskNative,
     )
@@ -1573,9 +1560,7 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
         &snapshot,
         93,
         FilesystemCall::Read(FilesystemReadInput {
-            source: ReadSource::Target {
-                target: content_target(),
-            },
+            target: content_target(),
             offset: 2,
             max_bytes: 3,
             encoding: DataEncoding::Utf8,
@@ -1587,7 +1572,7 @@ async fn i8_fs_g04_bridge_port_serves_an_admitted_content_read_through_the_rust_
         panic!("companion content read did not complete synchronously")
     };
     let result: contract::FilesystemReadResult = serde_json::from_value(result).unwrap();
-    assert_eq!(result.data.as_deref(), Some("cde"));
+    assert_eq!(result.data, "cde");
     assert_eq!(result.returned_bytes, 3);
     assert_eq!(result.total_size, Some(6));
     assert!(result.truncated);

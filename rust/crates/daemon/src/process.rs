@@ -30,7 +30,7 @@ use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
     StateStore,
 };
-use runtime::{AutomationClock, BoottimeClock};
+use runtime::{AutomationClock, BoottimeClock, OUTPUT_FILE_LIFETIME, OutputFiles};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -43,7 +43,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// The main loop's period: how soon a newly opened frontend is connected.
@@ -52,7 +52,7 @@ const IDLE_PERIOD: Duration = Duration::from_secs(60);
 const FRONTEND_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How often the host's facts (helper, module, quarantine) are observed again.
 const REFRESH_EVERY: Duration = Duration::from_secs(5);
-const SCREENSHOT_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+const TEMPORARY_FILE_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// How long a cleared stranded execution waits for an instance that still holds the live lock.
@@ -240,7 +240,7 @@ impl Daemon {
         }
         let mut idle = IdlePeriod::default();
         let mut last_lifecycle: Option<LifecycleSnapshot> = None;
-        let mut next_screenshot_sweep = Instant::now();
+        let mut next_file_sweep = Instant::now();
         loop {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
@@ -253,11 +253,12 @@ impl Daemon {
                     "execution cleanup is unverified; the supervisor restarts the daemon",
                 ));
             }
-            if Instant::now() >= next_screenshot_sweep {
+            if Instant::now() >= next_file_sweep {
                 if let Err(error) = agent.expire_screenshots() {
                     eprintln!("harnessgeekd: cannot expire screenshots: {error}");
                 }
-                next_screenshot_sweep = Instant::now() + SCREENSHOT_SWEEP_EVERY;
+                self.remove_expired_outputs();
+                next_file_sweep = Instant::now() + TEMPORARY_FILE_SWEEP_EVERY;
             }
             self.maintain_host();
             self.connect_frontend();
@@ -304,6 +305,17 @@ impl Daemon {
         )
     }
 
+    fn remove_expired_outputs(&self) -> Option<SystemTime> {
+        let age = OUTPUT_FILE_LIFETIME - TEMPORARY_FILE_SWEEP_EVERY;
+        match OutputFiles::new(&self.base).remove_expired(SystemTime::now(), age) {
+            Ok(next) => next,
+            Err(error) => {
+                eprintln!("harnessgeekd: cannot expire output files: {error}");
+                Some(SystemTime::now() + TEMPORARY_FILE_SWEEP_EVERY)
+            }
+        }
+    }
+
     fn try_idle_exit(&self, frontend: u64, runtime: u64) -> Option<Option<i64>> {
         let mut slot = self.slot();
         let host = slot.host.as_ref()?;
@@ -335,8 +347,11 @@ impl Daemon {
                 }
             });
         let expiry_ms = expiry
-            .and_then(|due| due.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|due| i64::try_from(due.as_nanos().div_ceil(1_000_000)).ok());
+            .into_iter()
+            .chain(self.remove_expired_outputs())
+            .filter_map(|due| due.duration_since(std::time::UNIX_EPOCH).ok())
+            .filter_map(|due| i64::try_from(due.as_nanos().div_ceil(1_000_000)).ok())
+            .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
         drop(idle);

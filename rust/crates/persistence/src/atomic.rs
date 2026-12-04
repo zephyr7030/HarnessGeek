@@ -669,7 +669,8 @@ pub fn decode_canonical_state(bytes: &[u8]) -> Result<CanonicalState, DomainErro
             "unsupported store schema",
         ));
     }
-    if !migrate_pre_r1_canonical_value(&mut value) {
+    let pre_r1 = migrate_pre_r1_canonical_value(&mut value);
+    if !migrate_pre_r4_results(&mut value) && !pre_r1 {
         return Err(DomainError::new(
             ErrorCode::IoError,
             "canonical JSON is corrupt",
@@ -679,6 +680,57 @@ pub fn decode_canonical_state(bytes: &[u8]) -> Result<CanonicalState, DomainErro
         .map_err(|_| DomainError::new(ErrorCode::IoError, "canonical JSON is corrupt"))?;
     validate_state(&state, bytes.len())?;
     Ok(state)
+}
+
+// Preserve terminal metadata while the retired artifact records expire in the old store.
+fn migrate_pre_r4_results(root: &mut serde_json::Value) -> bool {
+    let mut changed = false;
+    if let Some(tasks) = root
+        .get_mut("tasks")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for task in tasks {
+            let fields: &[&str] = match task.get("tool").and_then(serde_json::Value::as_str) {
+                Some("command") => &["stdout_ref", "stderr_ref"],
+                Some("network") => &["capture_ref"],
+                _ => &[],
+            };
+            if let Some(result) = task
+                .get_mut("result")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                for field in fields {
+                    changed |= result.remove(*field).is_some();
+                }
+            }
+        }
+    }
+    if let Some(requests) = root
+        .get_mut("request_records")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for request in requests {
+            let Some(payload) = request.pointer_mut("/synchronous_execution/payload") else {
+                continue;
+            };
+            if payload.get("type").and_then(serde_json::Value::as_str) == Some("NetworkCall")
+                && payload.pointer("/value/input").is_some_and(|input| {
+                    input.get("capture_ref").is_some()
+                        || input.get("packet_ref").is_some()
+                        || input.pointer("/packet/packet_ref").is_some()
+                })
+            {
+                // Preserve the request ID and recorded settlement for deduplication. A
+                // native executor cannot start an obsolete packet or capture instruction.
+                *payload = serde_json::json!({
+                    "type": "OpaqueOperation",
+                    "value": "retired network artifact input"
+                });
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 const REMOVED_PROVIDERS: [&str; 6] = [

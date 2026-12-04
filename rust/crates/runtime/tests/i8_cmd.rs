@@ -15,12 +15,12 @@ use domain::{
     ResolverFacts,
 };
 use runtime::{
-    AdmittedExecution, AndroidCommandSettlement, ArtifactPort, CapabilitySnapshot,
-    CommandProcessCause, CommandProcessOutcome, CommandProcessPort, CommandProcessRequest,
-    CommandProcessSettlement, ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure,
-    ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord, LocalExecutionClaim,
-    LocalExecutionClaims, NativeCommandExecutionSurface, ProviderToken, RESERVE_FLOOR_BYTES,
-    RecoveryProof, RuntimeCore, SynchronousAdmission, TaskAdmission, command_executor_request,
+    AdmittedExecution, AndroidCommandSettlement, CapabilitySnapshot, CommandProcessCause,
+    CommandProcessOutcome, CommandProcessPort, CommandProcessRequest, CommandProcessSettlement,
+    ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure, ExecutionOutcome,
+    ExecutionPayload, ExecutionPort, ExecutorRecord, LocalExecutionClaim, LocalExecutionClaims,
+    NativeCommandExecutionSurface, OutputFiles, ProviderToken, RESERVE_FLOOR_BYTES, RecoveryProof,
+    RuntimeCore, SynchronousAdmission, TaskAdmission, command_executor_request,
     command_settlement_bound_bytes,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
     validate_command_input, validate_command_process_request,
@@ -273,14 +273,19 @@ impl CommandProcessPort for ScriptedPort {
     }
 }
 
-type Surface = NativeCommandExecutionSurface<FakeArtifacts, FakeCapabilities, ScriptedPort>;
+type Surface = NativeCommandExecutionSurface<FakeCapabilities, ScriptedPort>;
 
 fn surface(
     capabilities: FakeCapabilities,
     identities: &'static [RunAs],
     port: ScriptedPort,
 ) -> Surface {
-    NativeCommandExecutionSurface::new(FakeArtifacts::default(), capabilities, identities, port)
+    NativeCommandExecutionSurface::new(
+        OutputFiles::new(&std::env::temp_dir()),
+        capabilities,
+        identities,
+        port,
+    )
 }
 
 async fn start(
@@ -359,8 +364,8 @@ async fn i8_cmd_g01_root_surface_projects_public_result_and_error_semantics() {
         assert_eq!(result["stderr"], "");
         assert_eq!(result["stdout_truncated"], false);
         assert_eq!(result["stderr_truncated"], false);
-        assert!(result.get("stdout_ref").is_none());
-        assert!(result.get("stderr_ref").is_none());
+        assert!(result.get("stdout_path").is_none());
+        assert!(result.get("stderr_path").is_none());
         assert_eq!(result["requested_run_as"], "root");
         assert_eq!(result["actual_run_as"], "root");
 
@@ -640,16 +645,21 @@ async fn i8_cmd_g04_request_cancel_trips_the_same_claim_the_runner_polls() {
     assert!(reclaimed.checkpoint().is_ok());
 }
 
-/// Gate 04: a retained stream beyond the inline bound becomes exactly one artifact, and
+/// Gate 04: a retained stream beyond the inline bound is written to a file, and
 /// the settlement the two surfaces exchange keeps every terminal cause distinct.
 #[tokio::test]
-async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bound() {
+async fn i8_cmd_g04_retained_output_keeps_complete_bytes_and_two_excerpts() {
     let magisk = magisk_facts(MAGISK_INSTANCE);
-    let long_stdout = vec![b'a'; 70_000];
+    let mut long_stdout = vec![b'a'; 70_000];
+    long_stdout[32_768..37_232].fill(b'x');
+    long_stdout[37_232..].fill(b'z');
     let long_stderr = vec![b'b'; 70_000];
 
-    for facts in [magisk] {
-        let artifacts = FakeArtifacts::default();
+    for as_task in [false, true] {
+        let facts = magisk;
+        let directory =
+            std::env::temp_dir().join(format!("harnessgeek-command-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
         let port = ScriptedPort::new();
         port.script(
             native_identity(facts),
@@ -666,33 +676,49 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
             }),
         );
         let runner = NativeCommandExecutionSurface::new(
-            artifacts.clone(),
+            OutputFiles::new(&directory),
             capabilities_of(facts),
             identities_of(facts),
             port,
         );
-        let call = run_call(native_identity(facts), false);
-        let execution = admitted(facts, &call, 40);
-        let execution_id = execution.execution_id.clone();
+        let CommandCall::Run(mut input) = run_call(native_identity(facts), as_task);
+        input.max_output_bytes = long_stdout.len() as u64;
+        let mut execution = admitted(facts, &CommandCall::Run(input), 40);
+        execution.task_id = as_task.then(|| uuid(0x8500_0001, 40));
+        let output_id = execution
+            .task_id
+            .clone()
+            .unwrap_or_else(|| execution.execution_id.clone());
         let completion = start(&runner, execution).await.unwrap();
-        let result = public_result(&completion);
-        assert!(result.get("stdout").is_none());
-        assert!(result.get("stderr").is_none());
+        let result = match &completion.outcome {
+            ExecutionOutcome::Completed { result, .. } if as_task => {
+                serde_json::to_value(result).unwrap()
+            }
+            ExecutionOutcome::SynchronousCompleted { result, .. } if !as_task => result.clone(),
+            _ => panic!("command returned the wrong settlement type"),
+        };
+        let stdout = result["stdout"].as_str().unwrap();
+        let (head, tail) = stdout.split_once("\n...\n").unwrap();
+        assert_eq!(head.len(), 32_768);
+        assert_eq!(tail.len(), 32_768);
+        assert!(head.bytes().all(|byte| byte == b'a'));
+        assert!(tail.bytes().all(|byte| byte == b'z'));
+        assert!(result["stderr"].as_str().unwrap().contains("\n...\n"));
         assert_eq!(result["stdout_truncated"], true);
         assert_eq!(result["stderr_truncated"], true);
-        let stdout_ref = result["stdout_ref"].as_str().expect("stdout artifact ref");
-        let stderr_ref = result["stderr_ref"].as_str().expect("stderr artifact ref");
-        assert!(stdout_ref.starts_with("dbref:stdout:"));
-        assert!(stderr_ref.starts_with("dbref:stderr:"));
-        assert_ne!(stdout_ref, stderr_ref);
+        let stdout_path = std::path::Path::new(result["stdout_path"].as_str().unwrap());
+        let stderr_path = std::path::Path::new(result["stderr_path"].as_str().unwrap());
         assert_eq!(
-            artifacts.execution_owner(stdout_ref),
-            Some(execution_id.clone())
+            stdout_path,
+            directory
+                .join("tmp")
+                .join("outputs")
+                .join(format!("{output_id}.stdout"))
         );
-        assert_eq!(artifacts.execution_owner(stderr_ref), Some(execution_id));
-        assert_eq!(artifacts.open(stdout_ref).unwrap(), long_stdout);
-        assert_eq!(artifacts.open(stderr_ref).unwrap(), long_stderr);
-        assert_eq!(artifacts.metadata(stdout_ref).unwrap().byte_count, 70_000);
+        assert_eq!(stderr_path, stdout_path.with_extension("stderr"));
+        assert_eq!(std::fs::read(stdout_path).unwrap(), long_stdout);
+        assert_eq!(std::fs::read(stderr_path).unwrap(), long_stderr);
+        std::fs::remove_dir_all(&directory).unwrap();
         assert!(completion.cleanup_verified);
     }
 

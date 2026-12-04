@@ -2313,6 +2313,26 @@ fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() 
 }
 
 #[test]
+fn pre_r4_command_artifact_keeps_task_history_readable() {
+    let bytes = realistic_store_fixture(FIXTURE_512_KIB);
+    let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let result = legacy["tasks"][0]["result"].as_object_mut().unwrap();
+    assert!(result.remove("stdout_path").unwrap().is_string());
+    result.insert("stdout".to_owned(), serde_json::json!("retained"));
+    result.insert(
+        "stdout_ref".to_owned(),
+        serde_json::json!("dbref:stdout:00000000-0000-4000-8000-000000000001"),
+    );
+    let restored = decode_canonical_state(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+    assert_eq!(restored.tasks[0].state, contract::TaskState::Completed);
+    let encoded = serde_json::to_value(restored).unwrap();
+    let result = &encoded["tasks"][0]["result"];
+    assert_eq!(result["stdout"], "retained");
+    assert!(result.get("stdout_path").is_none());
+    assert!(result.get("stdout_ref").is_none());
+}
+
+#[test]
 fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_runtime() {
     let (directory, store, lease) = initialized_store("pre-r1-migration");
     let valid_auto_id = id(801);

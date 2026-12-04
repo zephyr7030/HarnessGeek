@@ -11,7 +11,7 @@ use contract::{
     FilesystemArchiveTaskResult, FilesystemDownloadInput, FilesystemDownloadResult,
     FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult,
     FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult,
-    ManageOperation, MotherTool, ReadSource, Replacement, RequestId, TaskAccepted, True, UuidV4,
+    ManageOperation, MotherTool, Replacement, RequestId, TaskAccepted, True, UuidV4,
 };
 use domain::DomainError;
 use domain::{AdmittedExecutor, ExecutorRequest, FilesystemRoute, resolve_executor};
@@ -54,20 +54,7 @@ where
     H: HostControlPort + 'static,
 {
     let capability = core.capability_snapshot()?;
-    let Some(route) = filesystem_executor_request(&capability, &call)?
-    else {
-        let result = FilesystemKernel::new(core.artifact_port().clone())
-            .execute(call, None)
-            .await?;
-        return match result {
-            FilesystemExecutionResult::Synchronous(value) => Ok(value),
-            FilesystemExecutionResult::Task(_) => Err(DomainError::new(
-                ErrorCode::InternalError,
-                "executor-free filesystem request produced a Task",
-            )
-            .into()),
-        };
-    };
+    let route = filesystem_executor_request(&capability, &call)?;
     let action = filesystem_action(&call);
     let execution_id = new_uuid()?;
     let payload = ExecutionPayload::FilesystemCall(call.clone());
@@ -345,32 +332,27 @@ fn verify_read_only(_file: &File) -> Result<(), DomainError> {
 pub fn resolve_filesystem_executor(
     capability: &crate::CapabilitySnapshot,
     call: &contract::FilesystemCall,
-) -> Result<Option<AdmittedExecutor>, DomainError> {
-    let Some(request) = filesystem_executor_request(capability, call)? else {
-        return Ok(None);
-    };
+) -> Result<AdmittedExecutor, DomainError> {
+    let request = filesystem_executor_request(capability, call)?;
     resolve_executor(
         capability.context.host,
         capability.fence.clone(),
         capability.resolver_facts,
         request,
     )
-    .map(Some)
 }
 
-pub fn filesystem_executor_request(
+fn filesystem_executor_request(
     capability: &crate::CapabilitySnapshot,
     call: &contract::FilesystemCall,
-) -> Result<Option<ExecutorRequest>, DomainError> {
+) -> Result<ExecutorRequest, DomainError> {
     if capability.context.readiness != contract::RuntimeReadiness::Ready {
         return Err(DomainError::new(
             ErrorCode::CapabilityUnavailable,
             "Runtime is not ready for filesystem execution",
         ));
     }
-    let Some((route, target_type)) = filesystem_route(call)? else {
-        return Ok(None);
-    };
+    let (route, target_type) = filesystem_route(call)?;
     let request = ExecutorRequest::Filesystem { route, target_type };
     resolve_executor(
         capability.context.host,
@@ -378,19 +360,16 @@ pub fn filesystem_executor_request(
         capability.resolver_facts,
         request,
     )?;
-    Ok(Some(request))
+    Ok(request)
 }
 
 fn filesystem_route(
     call: &contract::FilesystemCall,
-) -> Result<Option<(FilesystemRoute, FileTargetType)>, DomainError> {
+) -> Result<(FilesystemRoute, FileTargetType), DomainError> {
     use contract::FilesystemCall;
     let (route, targets): (FilesystemRoute, Vec<&FileTarget>) = match call {
         FilesystemCall::Inspect(input) => (FilesystemRoute::InspectOrRead, vec![&input.target]),
-        FilesystemCall::Read(input) => match &input.source {
-            ReadSource::Target { target } => (FilesystemRoute::InspectOrRead, vec![target]),
-            ReadSource::DataRef { .. } => return Ok(None),
-        },
+        FilesystemCall::Read(input) => (FilesystemRoute::InspectOrRead, vec![&input.target]),
         FilesystemCall::Write(input) => {
             let target = match input {
                 FilesystemWriteInput::Create { target, .. }
@@ -456,7 +435,7 @@ fn filesystem_route(
             "content URI supports only inspect and read in protocol v1",
         ));
     }
-    Ok(Some((route, target_type)))
+    Ok((route, target_type))
 }
 
 fn is_android_shared_storage_path(value: &str) -> bool {
@@ -470,30 +449,21 @@ fn is_android_shared_storage_path(value: &str) -> bool {
             .is_some_and(|suffix| !suffix.is_empty())
 }
 
-pub struct FilesystemKernel<A> {
-    artifacts: A,
-}
+pub struct FilesystemKernel;
 
 #[derive(Clone)]
-pub struct NativeFilesystemExecutionSurface<A, C, F = UnavailableFilesystemFrameworkPort> {
+pub struct NativeFilesystemExecutionSurface<C, F = UnavailableFilesystemFrameworkPort> {
     canonical_base: PathBuf,
-    artifacts: A,
     capabilities: C,
     provider: ProviderToken,
     framework: F,
     claims: LocalExecutionClaims,
 }
 
-impl<A, C> NativeFilesystemExecutionSurface<A, C, UnavailableFilesystemFrameworkPort> {
-    pub fn new(
-        canonical_base: PathBuf,
-        artifacts: A,
-        capabilities: C,
-        provider: ProviderToken,
-    ) -> Self {
+impl<C> NativeFilesystemExecutionSurface<C, UnavailableFilesystemFrameworkPort> {
+    pub fn new(canonical_base: PathBuf, capabilities: C, provider: ProviderToken) -> Self {
         Self {
             canonical_base,
-            artifacts,
             capabilities,
             provider,
             framework: UnavailableFilesystemFrameworkPort,
@@ -502,11 +472,10 @@ impl<A, C> NativeFilesystemExecutionSurface<A, C, UnavailableFilesystemFramework
     }
 }
 
-impl<A, C, F> NativeFilesystemExecutionSurface<A, C, F> {
-    pub fn with_framework<N>(self, framework: N) -> NativeFilesystemExecutionSurface<A, C, N> {
+impl<C, F> NativeFilesystemExecutionSurface<C, F> {
+    pub fn with_framework<N>(self, framework: N) -> NativeFilesystemExecutionSurface<C, N> {
         NativeFilesystemExecutionSurface {
             canonical_base: self.canonical_base,
-            artifacts: self.artifacts,
             capabilities: self.capabilities,
             provider: self.provider,
             framework,
@@ -515,9 +484,8 @@ impl<A, C, F> NativeFilesystemExecutionSurface<A, C, F> {
     }
 }
 
-impl<A, C, F> ExecutionPort for NativeFilesystemExecutionSurface<A, C, F>
+impl<C, F> ExecutionPort for NativeFilesystemExecutionSurface<C, F>
 where
-    A: ArtifactPort + Clone + 'static,
     C: CapabilityPort + Clone + 'static,
     F: FilesystemFrameworkPort + Clone + 'static,
 {
@@ -538,14 +506,12 @@ where
         };
         let claims = self.claims.clone();
         let canonical_base = self.canonical_base.clone();
-        let artifacts = self.artifacts.clone();
         let capabilities = self.capabilities.clone();
         let native_provider = self.provider;
         let framework = self.framework.clone();
         Box::pin(async move {
             let result = execute_filesystem(
                 canonical_base,
-                artifacts,
                 capabilities,
                 native_provider,
                 framework,
@@ -571,9 +537,8 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn execute_filesystem<A, C, F>(
+async fn execute_filesystem<C, F>(
     canonical_base: PathBuf,
-    artifacts: A,
     capabilities: C,
     native_provider: ProviderToken,
     framework: F,
@@ -581,7 +546,6 @@ async fn execute_filesystem<A, C, F>(
     claim: &crate::LocalExecutionClaim,
 ) -> Result<ExecutionCompletion, ExecutionFailure>
 where
-    A: ArtifactPort,
     C: CapabilityPort,
     F: FilesystemFrameworkPort,
 {
@@ -621,7 +585,7 @@ where
         .task_id
         .as_ref()
         .map(|task_id| canonical_base.join("tmp").join(task_id.as_str()));
-    let kernel = FilesystemKernel::new(artifacts);
+    let kernel = FilesystemKernel;
     let operation = filesystem_call_operation(&call);
     let execution_result = if targets_content_uri(&call) {
         execute_framework_filesystem(&kernel, &framework, execution, call, claim)
@@ -788,15 +752,14 @@ fn copy_local_directory(
 }
 
 
-fn execute_framework_filesystem<A, F>(
-    kernel: &FilesystemKernel<A>,
+fn execute_framework_filesystem<F>(
+    kernel: &FilesystemKernel,
     framework: &F,
     execution: &AdmittedExecution,
     call: contract::FilesystemCall,
     claim: &crate::LocalExecutionClaim,
 ) -> Result<FilesystemExecutionResult, DomainError>
 where
-    A: ArtifactPort,
     F: FilesystemFrameworkPort,
 {
     cancellation_checkpoint(Some(claim))?;
@@ -807,14 +770,8 @@ where
             serde_json::to_value(framework.inspect(execution, input, claim)?)
         }
         contract::FilesystemCall::Read(input) => {
-            let ReadSource::Target { target } = &input.source else {
-                return Err(DomainError::new(
-                    ErrorCode::StaleAuthority,
-                    "framework read cannot consume a data artifact",
-                ));
-            };
-            require_content_uri(target)?;
-            let source = framework.open_read(execution, target, claim)?;
+            require_content_uri(&input.target)?;
+            let source = framework.open_read(execution, &input.target, claim)?;
             cancellation_checkpoint(Some(claim))?;
             serde_json::to_value(kernel.read_opened(input, source.file, source.total_size)?)
         }
@@ -891,11 +848,7 @@ fn cleanup_task_temp(task_temp: Option<&Path>) -> Result<(), DomainError> {
     }
 }
 
-impl<A: ArtifactPort> FilesystemKernel<A> {
-    pub const fn new(artifacts: A) -> Self {
-        Self { artifacts }
-    }
-
+impl FilesystemKernel {
     pub async fn execute(
         &self,
         call: contract::FilesystemCall,
@@ -1022,36 +975,16 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
 
     pub fn read(&self, input: FilesystemReadInput) -> Result<FilesystemReadResult, DomainError> {
         validate_read_input(&input)?;
-        let (reader, total_size): (Box<dyn ReadSeek>, Option<u64>) = match &input.source {
-            ReadSource::Target { target } => {
-                require_path(target)?;
-                let path = normalize_absolute_path(&target.value)?;
-                let file = OpenOptions::new().read(true).open(path).map_err(fs_error)?;
-                let metadata = file.metadata().map_err(fs_error)?;
-                if metadata.is_dir() {
-                    return Err(DomainError::new(
-                        ErrorCode::InvalidArgument,
-                        "filesystem.read source is a directory",
-                    ));
-                }
-                (Box::new(file), regular_size(&metadata))
-            }
-            ReadSource::DataRef { data_ref } => {
-                // A command's stdout_ref and stderr_ref are read the same way as data.
-                if !["dbref:data:", "dbref:stdout:", "dbref:stderr:"]
-                    .iter()
-                    .any(|prefix| data_ref.starts_with(prefix))
-                {
-                    return Err(DomainError::invalid(
-                        "filesystem.read data_ref is not a data or command output artifact",
-                    ));
-                }
-                let bytes = self.artifacts.open(data_ref)?;
-                let size = bytes.len() as u64;
-                (Box::new(std::io::Cursor::new(bytes)), Some(size))
-            }
-        };
-        self.read_from_reader(input, reader, total_size)
+        require_path(&input.target)?;
+        let path = normalize_absolute_path(&input.target.value)?;
+        let file = OpenOptions::new().read(true).open(path).map_err(fs_error)?;
+        let metadata = file.metadata().map_err(fs_error)?;
+        if metadata.is_dir() {
+            return Err(DomainError::invalid(
+                "filesystem.read source is a directory",
+            ));
+        }
+        self.read_from_reader(input, Box::new(file), regular_size(&metadata))
     }
 
     pub fn read_opened(
@@ -1061,12 +994,7 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
         total_size: Option<u64>,
     ) -> Result<FilesystemReadResult, DomainError> {
         validate_read_input(&input)?;
-        let ReadSource::Target { target } = &input.source else {
-            return Err(DomainError::invalid(
-                "opened filesystem read requires a target source",
-            ));
-        };
-        require_content_uri(target)?;
+        require_content_uri(&input.target)?;
         self.read_from_reader(input, Box::new(file), total_size)
     }
 
@@ -1089,47 +1017,57 @@ impl<A: ArtifactPort> FilesystemKernel<A> {
                 skipped += read as u64;
             }
         }
-        let capacity = usize::try_from(input.max_bytes)
-            .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "read bound overflow"))?;
-        let probe_capacity = capacity
-            .checked_add(1)
-            .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "read bound overflow"))?;
-        let mut selected = Vec::with_capacity(probe_capacity);
+        let budget = UI_ENVELOPE_LIMIT_BYTES - MAX_INLINE_ENVELOPE_OVERHEAD;
+        let inline_limit = match input.encoding {
+            DataEncoding::Utf8 => budget,
+            DataEncoding::Base64 => budget / 4 * 3,
+        };
+        let capacity = min(input.max_bytes as usize, inline_limit);
+        let mut selected = Vec::with_capacity(capacity + 1);
         reader
-            .take(input.max_bytes + 1)
+            .take((capacity + 1) as u64)
             .read_to_end(&mut selected)
             .map_err(fs_error)?;
-        let has_more_bytes = selected.len() > capacity;
+        let observed_bytes = selected.len();
         selected.truncate(capacity);
-        let returned_bytes = selected.len() as u64;
-        let truncated = has_more_bytes
-            || total_size.is_some_and(|size| {
-                input
-                    .offset
-                    .checked_add(returned_bytes)
-                    .is_none_or(|end| end < size)
-            });
-        let sha256 = (input.offset == 0 && !truncated).then(|| sha256(&selected));
-        let encoded = match input.encoding {
-            DataEncoding::Utf8 => std::str::from_utf8(&selected).map(str::to_owned).ok(),
-            DataEncoding::Base64 => Some(BASE64.encode(&selected)),
-        };
-        let inline = encoded.filter(|data| inline_result_fits(data, returned_bytes, total_size));
-        let (data, data_ref) = match inline {
-            Some(data) => (Some(data), None),
-            None if selected.is_empty() => (Some(String::new()), None),
-            None => {
-                let published = self.artifacts.publish(&selected)?;
-                (None, Some(published.artifact_ref))
+        let (data, size) = match input.encoding {
+            DataEncoding::Base64 => (BASE64.encode(&selected), selected.len()),
+            DataEncoding::Utf8 => {
+                let text = match std::str::from_utf8(&selected) {
+                    Ok(text) => text,
+                    Err(error) if error.error_len().is_none() && observed_bytes > capacity => {
+                        std::str::from_utf8(&selected[..error.valid_up_to()])
+                            .expect("valid UTF-8 prefix")
+                    }
+                    Err(_) => {
+                        return Err(DomainError::invalid(
+                            "filesystem.read requires UTF-8 at the requested offset; use base64 for arbitrary bytes",
+                        ));
+                    }
+                };
+                let page = crate::output_files::json_string_prefix(text, capacity, budget);
+                (page.to_owned(), page.len())
             }
         };
+        if size == 0 && observed_bytes != 0 {
+            return Err(DomainError::invalid(
+                "filesystem.read max_bytes is too small for the next UTF-8 character",
+            ));
+        }
+        let returned_bytes = size as u64;
+        let end = input
+            .offset
+            .checked_add(returned_bytes)
+            .ok_or_else(|| DomainError::invalid("filesystem.read offset overflow"))?;
+        let truncated = size < observed_bytes || total_size.is_some_and(|size| end < size);
+        let next_offset = (truncated && size != 0).then_some(end);
         Ok(FilesystemReadResult {
             data,
-            data_ref,
             returned_bytes,
             total_size,
-            truncated,
-            sha256,
+            truncated: next_offset.is_some(),
+            next_offset,
+            sha256: (input.offset == 0 && !truncated).then(|| sha256(&selected[..size])),
         })
     }
 
@@ -1676,10 +1614,9 @@ fn targets_content_uri(call: &contract::FilesystemCall) -> bool {
         contract::FilesystemCall::Inspect(input) => {
             input.target.target_type == FileTargetType::ContentUri
         }
-        contract::FilesystemCall::Read(input) => matches!(
-            &input.source,
-            ReadSource::Target { target } if target.target_type == FileTargetType::ContentUri
-        ),
+        contract::FilesystemCall::Read(input) => {
+            input.target.target_type == FileTargetType::ContentUri
+        }
         _ => false,
     }
 }
@@ -1785,20 +1722,6 @@ fn modified_at(metadata: &fs::Metadata) -> Option<String> {
     let timestamp: chrono::DateTime<chrono::Utc> =
         chrono::DateTime::from(metadata.modified().ok()?);
     Some(timestamp.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-}
-
-fn inline_result_fits(data: &str, returned_bytes: u64, total_size: Option<u64>) -> bool {
-    let result = FilesystemReadResult {
-        data: Some(data.to_owned()),
-        data_ref: None,
-        returned_bytes,
-        total_size,
-        truncated: false,
-        sha256: Some("0".repeat(64)),
-    };
-    serde_json::to_vec(&result).is_ok_and(|encoded| {
-        encoded.len() + MAX_INLINE_ENVELOPE_OVERHEAD <= UI_ENVELOPE_LIMIT_BYTES
-    })
 }
 
 fn decode_content(content: &str, encoding: DataEncoding) -> Result<Vec<u8>, DomainError> {
@@ -2927,7 +2850,7 @@ fn publish_directory(stage: &Path, destination: &Path, overwrite: bool) -> Resul
     sync_parent(destination)
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))

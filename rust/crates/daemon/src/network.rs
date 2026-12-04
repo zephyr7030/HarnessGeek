@@ -17,20 +17,20 @@ use contract::{
 };
 use domain::DomainError;
 use runtime::{
-    AdmittedExecution, ArtifactPort, CaptureSettlement, Established, ExecutionFailure,
-    LocalExecutionClaim, NETWORK_MAX_CAPTURE_BYTES, NetworkDefaultChangedEvent,
-    NetworkDefaultEventIngress, NetworkDefaultEventSource, NetworkDefaultSourceRegistration,
-    NetworkFamily, NetworkFamilyPlan, NetworkInspectSettlement, NetworkPrimitiveOutcome,
-    NetworkPrimitivePort, NetworkPrimitiveRequest, NetworkPrimitiveSettlement, NetworkSourcePlan,
-    PCAP_FILE_HEADER_BYTES, PCAP_LINKTYPE_ETHERNET, PCAP_RECORD_HEADER_BYTES, PCAP_SNAPLEN,
-    network_dns_probe, network_tcp_probe, network_tls_probe, pcap_file_header, pcap_record_header,
-    scope_families,
+    AdmittedExecution, CaptureSettlement, Established, ExecutionFailure, LocalExecutionClaim,
+    NETWORK_MAX_CAPTURE_BYTES, NetworkDefaultChangedEvent, NetworkDefaultEventIngress,
+    NetworkDefaultEventSource, NetworkDefaultSourceRegistration, NetworkFamily, NetworkFamilyPlan,
+    NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
+    NetworkPrimitiveRequest, NetworkPrimitiveSettlement, NetworkSourcePlan, OutputFiles,
+    OutputKind, PCAP_FILE_HEADER_BYTES, PCAP_LINKTYPE_ETHERNET, PCAP_RECORD_HEADER_BYTES,
+    PCAP_SNAPLEN, network_dns_probe, network_tcp_probe, network_tls_probe, pcap_file_header,
+    pcap_record_header, read_capture_file, scope_families,
 };
 
 use std::{
     collections::HashMap,
     fs,
-    io::{Read as _, Write as _},
+    io::Write as _,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::Path,
     sync::{
@@ -41,6 +41,7 @@ use std::{
 };
 #[cfg(unix)]
 use std::{
+    io::Read as _,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::net::UnixStream,
     thread::JoinHandle,
@@ -1671,29 +1672,28 @@ const NLM_F_DUMP: u16 = 0x300;
 /// provider and the capture registry. Default-network events use the separate S-NET-006
 /// source and event plane rather than an inspect side effect.
 #[derive(Clone)]
-pub struct NativeNetworkPort<S, B, A> {
+pub struct NativeNetworkPort<S, B> {
     source: S,
     backend: B,
-    artifacts: A,
+    outputs: OutputFiles,
     captures: Arc<CaptureRegistry>,
 }
 
-impl<S, B, A> NativeNetworkPort<S, B, A> {
-    pub fn new(source: S, backend: B, artifacts: A) -> Self {
+impl<S, B> NativeNetworkPort<S, B> {
+    pub fn new(source: S, backend: B, outputs: OutputFiles) -> Self {
         Self {
             source,
             backend,
-            artifacts,
+            outputs,
             captures: Arc::new(CaptureRegistry::default()),
         }
     }
 }
 
-impl<S, B, A> NetworkPrimitivePort for NativeNetworkPort<S, B, A>
+impl<S, B> NetworkPrimitivePort for NativeNetworkPort<S, B>
 where
     S: NetworkHostSource,
     B: CaptureBackend,
-    A: ArtifactPort,
 {
     fn run(
         &self,
@@ -1737,7 +1737,13 @@ where
                 NetworkPrimitiveOutcome::CaptureStopRequested
             }
             NetworkPrimitiveRequest::CaptureFileBytes { target } => {
-                NetworkPrimitiveOutcome::CaptureFileBytes(capture_file_bytes(&target)?)
+                let bytes = read_capture_file(&target).map_err(|mut error| {
+                    if error.code == ErrorCode::NotFound {
+                        error.code = ErrorCode::IoError;
+                    }
+                    pre_start(error)
+                })?;
+                NetworkPrimitiveOutcome::CaptureFileBytes(bytes)
             }
             NetworkPrimitiveRequest::PacketInject {
                 interface,
@@ -1759,7 +1765,7 @@ where
     }
 }
 
-impl<S: NetworkHostSource, B, A: ArtifactPort> NativeNetworkPort<S, B, A> {
+impl<S: NetworkHostSource, B> NativeNetworkPort<S, B> {
     /// R-NET-002. Every requested family whose plan assigns this host a provider is observed; a
     /// family the plan leaves unavailable, or a provider that could not establish its fact,
     /// contributes `None`, which the Runtime reports as `unavailable` or `unknown` with the data
@@ -1844,11 +1850,10 @@ impl<S: NetworkHostSource, B, A: ArtifactPort> NativeNetworkPort<S, B, A> {
     }
 }
 
-impl<S, B, A> NativeNetworkPort<S, B, A>
+impl<S, B> NativeNetworkPort<S, B>
 where
     S: NetworkHostSource,
     B: CaptureBackend,
-    A: ArtifactPort,
 {
     /// R-NET-009. `connectivity` and `route` consume this host's own observed facts; `dns`,
     /// `tcp` and `tls` are the one shared blocking probe implementation the Runtime owns,
@@ -1982,36 +1987,42 @@ where
         self.captures.retire(capture_id);
         let (cancelled, stream) = outcome?;
         let progress = slot.progress();
-        let (capture_ref, destination) = match (cancelled, stream) {
-            // A capture that settled without a cancellation publishes the stream it settled with,
-            // whether or not the device reported a packet: what a zero-record capture holds is
-            // still a complete classic-PCAP file — its header alone, carrying the device's own
-            // link type — so `capture_ref` and `destination` describe it like any other. A
-            // cancelled execution publishes nothing.
-            (false, Some(stream)) => {
-                let bytes = stream.bytes;
-                let metadata = claim
-                    .publish(|| self.artifacts.publish_as("capture", &bytes))
+        let destination = match (cancelled, stream) {
+            // Even a zero-packet capture has a PCAP header carrying the device link type.
+            (false, Some(stream)) => Some(
+                claim
+                    .publish(|| {
+                        if stream.bytes.len() as u64 > NETWORK_MAX_CAPTURE_BYTES {
+                            return Err(DomainError::new(
+                                ErrorCode::ResourceLimit,
+                                "encoded PCAP exceeds the capture file size bound",
+                            ));
+                        }
+                        match persist_to {
+                            Some(target) => persist_capture(target, capture_id, &stream.bytes),
+                            None => {
+                                let target =
+                                    self.outputs.target(capture_id, OutputKind::Capture)?;
+                                self.outputs.write(
+                                    capture_id,
+                                    OutputKind::Capture,
+                                    &stream.bytes,
+                                )?;
+                                Ok(target)
+                            }
+                        }
+                    })
                     .map_err(|error| ExecutionFailure {
                         error,
                         cleanup_verified: claim.cleanup_is_verified(),
-                    })?;
-                let destination = persist_to
-                    .map(|target| persist_capture(target, capture_id, &bytes))
-                    .transpose()
-                    .map_err(|error| ExecutionFailure {
-                        error,
-                        cleanup_verified: claim.cleanup_is_verified(),
-                    })?;
-                (Some(metadata.artifact_ref), destination)
-            }
-            _ => (None, None),
+                    })?,
+            ),
+            _ => None,
         };
         Ok(CaptureSettlement {
             cancelled,
             packets_captured: progress.packets,
             bytes_captured: progress.bytes,
-            capture_ref,
             destination,
             cleanup_verified: claim.cleanup_is_verified(),
         })
@@ -2174,31 +2185,6 @@ where
     }
 }
 
-/// R-NET-005 `capture.read` of a caller-named file. The Runtime owns the PCAP format, so the
-/// host supplies only the bounded bytes. A content-URI target names a provider this daemon has
-/// no resolver for, which is a structured unavailability rather than a wrong read.
-fn capture_file_bytes(target: &FileTarget) -> Result<Vec<u8>, ExecutionFailure> {
-    if target.target_type != FileTargetType::Path {
-        return Err(pre_start(DomainError::new(
-            ErrorCode::CapabilityUnavailable,
-            "the daemon has no content-resolver capability for a capture file",
-        )));
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(&target.value)
-        .map_err(|_| pre_start(io_error("capture file cannot be opened")))?
-        .take(NETWORK_MAX_CAPTURE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| pre_start(io_error("capture file cannot be read")))?;
-    if bytes.len() as u64 > NETWORK_MAX_CAPTURE_BYTES {
-        return Err(pre_start(DomainError::new(
-            ErrorCode::ResourceLimit,
-            "capture file exceeds the capture-artifact bound",
-        )));
-    }
-    Ok(bytes)
-}
-
 /// R-NET-003's `persist_to`. The stream is written beside its destination, fsynced and renamed
 /// into place, so a partially written capture never appears at the caller's path.
 fn persist_capture(
@@ -2211,7 +2197,7 @@ fn persist_capture(
             "network.capture persist_to requires a path target",
         ));
     }
-    let destination = Path::new(&target.value);
+    let destination = runtime::normalize_absolute_path(&target.value)?;
     let directory = destination
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -2220,16 +2206,18 @@ fn persist_capture(
         return Err(io_error("capture destination directory does not exist"));
     }
     let temporary = directory.join(format!(".{}.pcap.tmp", capture_id.as_str()));
-    let written = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|_| io_error("capture destination stage cannot be created"))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(io_error("capture destination write failed"));
     }
-    if fs::rename(&temporary, destination).is_err() {
+    if fs::rename(&temporary, &destination).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err(io_error("capture destination rename failed"));
     }

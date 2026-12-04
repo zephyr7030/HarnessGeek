@@ -5,10 +5,12 @@
 //! Whichever host owns the requested identity supplies the process primitive; the
 //! handler itself never selects an identity.
 
+use crate::output_files::{json_string_prefix, json_string_suffix};
 use crate::{
     AdmittedExecution, ArtifactPort, CapabilityPort, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, HostControlPort,
-    LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
+    LocalExecutionClaim, LocalExecutionClaims, OutputFiles, OutputKind, PersistencePort, PortFuture,
+    ProviderToken,
     RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission, TaskAdmissionResult,
     UI_ENVELOPE_LIMIT_BYTES,
 };
@@ -455,20 +457,25 @@ const fn run_as_of(provider: ProviderToken) -> Option<RunAs> {
 }
 
 #[derive(Clone)]
-pub struct NativeCommandExecutionSurface<A, C, P> {
-    artifacts: A,
+pub struct NativeCommandExecutionSurface<C, P> {
+    outputs: OutputFiles,
     capabilities: C,
     identities: &'static [RunAs],
     process: P,
     claims: LocalExecutionClaims,
 }
 
-impl<A, C, P> NativeCommandExecutionSurface<A, C, P> {
+impl<C, P> NativeCommandExecutionSurface<C, P> {
     /// `identities` are the identities this host surface owns: the APK surface owns
     /// `app` and `shell`, the Magisk surface owns `root` and forwards the other two.
-    pub fn new(artifacts: A, capabilities: C, identities: &'static [RunAs], process: P) -> Self {
+    pub fn new(
+        outputs: OutputFiles,
+        capabilities: C,
+        identities: &'static [RunAs],
+        process: P,
+    ) -> Self {
         Self {
-            artifacts,
+            outputs,
             capabilities,
             identities,
             process,
@@ -477,9 +484,8 @@ impl<A, C, P> NativeCommandExecutionSurface<A, C, P> {
     }
 }
 
-impl<A, C, P> ExecutionPort for NativeCommandExecutionSurface<A, C, P>
+impl<C, P> ExecutionPort for NativeCommandExecutionSurface<C, P>
 where
-    A: ArtifactPort + Clone + 'static,
     C: CapabilityPort + Clone + 'static,
     P: CommandProcessPort + Clone + 'static,
 {
@@ -499,13 +505,13 @@ where
             }
         };
         let claims = self.claims.clone();
-        let artifacts = self.artifacts.clone();
+        let outputs = self.outputs.clone();
         let capabilities = self.capabilities.clone();
         let identities = self.identities;
         let process = self.process.clone();
         Box::pin(async move {
             let result = execute_command(
-                artifacts,
+                outputs,
                 capabilities,
                 identities,
                 process,
@@ -530,8 +536,8 @@ where
     }
 }
 
-async fn execute_command<A, C, P>(
-    artifacts: A,
+async fn execute_command<C, P>(
+    outputs: OutputFiles,
     capabilities: C,
     identities: &'static [RunAs],
     process: P,
@@ -539,7 +545,6 @@ async fn execute_command<A, C, P>(
     claim: &LocalExecutionClaim,
 ) -> Result<ExecutionCompletion, ExecutionFailure>
 where
-    A: ArtifactPort,
     C: CapabilityPort,
     P: CommandProcessPort + Clone + 'static,
 {
@@ -645,8 +650,11 @@ where
         input,
         execution.executor.execution_class,
         duration_ms,
-        &artifacts,
-        &execution.execution_id,
+        &outputs,
+        execution
+            .task_id
+            .as_ref()
+            .unwrap_or(&execution.execution_id),
         claim,
     ) {
         Ok(result) => result,
@@ -734,13 +742,13 @@ fn command_cancellation(
     }
 }
 
-fn command_result<A: ArtifactPort>(
+fn command_result(
     outcome: &CommandProcessOutcome,
     input: &CommandRunInput,
     execution_class: contract::ExecutionClass,
     duration_ms: u64,
-    artifacts: &A,
-    execution_id: &UuidV4,
+    outputs: &OutputFiles,
+    output_id: &UuidV4,
     claim: &LocalExecutionClaim,
 ) -> Result<CommandResult, DomainError> {
     let (state, failure_code) = match outcome.cause {
@@ -772,31 +780,25 @@ fn command_result<A: ArtifactPort>(
         actual_run_as: input.run_as,
         execution_class,
         duration_ms,
-        stdout: None,
-        stdout_ref: None,
+        stdout: Some(String::new()),
+        stdout_path: Some(outputs.target(output_id, OutputKind::Stdout)?.value),
         stdout_truncated: outcome.stdout_truncated,
-        stderr: None,
-        stderr_ref: None,
+        stderr: Some(String::new()),
+        stderr_path: Some(outputs.target(output_id, OutputKind::Stderr)?.value),
         stderr_truncated: outcome.stderr_truncated,
     };
-    let stdout_inline = inline_text(&outcome.stdout);
-    let stderr_inline = inline_text(&outcome.stderr);
-    if let (Some(stdout), Some(stderr)) = (&stdout_inline, &stderr_inline) {
-        result.stdout = Some(stdout.clone());
-        result.stderr = Some(stderr.clone());
-        if encoded_fits(&result) {
-            return Ok(result);
-        }
-        result.stdout = None;
-        result.stderr = None;
+    // Reserve the result fields and both paths before assigning each stream its share.
+    let budget = (UI_ENVELOPE_LIMIT_BYTES - MAX_INLINE_ENVELOPE_OVERHEAD)
+        .saturating_sub(encoded_len(&result)? as usize) / 2;
+    let (stdout, spill_stdout) = stream_preview(&outcome.stdout, budget);
+    let (stderr, spill_stderr) = stream_preview(&outcome.stderr, budget);
+    result.stdout = Some(stdout);
+    result.stderr = Some(stderr);
+    if !spill_stdout {
+        result.stdout_path = None;
     }
-    result.stdout_ref = publish_stream(artifacts, execution_id, "stdout", claim, &outcome.stdout)?;
-    if result.stdout_ref.is_none() {
-        result.stdout = stdout_inline;
-    }
-    result.stderr_ref = publish_stream(artifacts, execution_id, "stderr", claim, &outcome.stderr)?;
-    if result.stderr_ref.is_none() {
-        result.stderr = stderr_inline;
+    if !spill_stderr {
+        result.stderr_path = None;
     }
     if !encoded_fits(&result) {
         return Err(DomainError::new(
@@ -804,28 +806,39 @@ fn command_result<A: ArtifactPort>(
             "command result exceeds the protocol frame limit",
         ));
     }
+    if spill_stdout || spill_stderr {
+        claim.publish(|| {
+            if spill_stdout {
+                outputs.write(output_id, OutputKind::Stdout, &outcome.stdout)?;
+            }
+            if spill_stderr
+                && let Err(error) = outputs.write(output_id, OutputKind::Stderr, &outcome.stderr)
+            {
+                if spill_stdout {
+                    outputs.discard(output_id, OutputKind::Stdout)?;
+                }
+                return Err(error);
+            }
+            Ok(())
+        })?;
+    }
     Ok(result)
 }
 
-/// The retained bytes become one artifact ref; an empty stream has no artifact and
-/// keeps its empty inline value instead.
-fn publish_stream<A: ArtifactPort>(
-    artifacts: &A,
-    execution_id: &UuidV4,
-    kind: &str,
-    claim: &LocalExecutionClaim,
-    bytes: &[u8],
-) -> Result<Option<String>, DomainError> {
-    if bytes.is_empty() {
-        return Ok(None);
+fn stream_preview(bytes: &[u8], budget: usize) -> (String, bool) {
+    let text = String::from_utf8_lossy(bytes);
+    // A file is also needed when the original bytes cannot be represented as UTF-8.
+    let fits = json_string_prefix(&text, COMMAND_INLINE_LIMIT_BYTES, budget).len() == text.len();
+    if fits {
+        return (text.into_owned(), std::str::from_utf8(bytes).is_err());
     }
-    let metadata = claim.publish(|| artifacts.publish_for_execution(execution_id, kind, bytes))?;
-    Ok(Some(metadata.artifact_ref))
-}
 
-fn inline_text(bytes: &[u8]) -> Option<String> {
-    let value = std::str::from_utf8(bytes).ok()?;
-    (value.len() <= COMMAND_INLINE_LIMIT_BYTES).then(|| value.to_owned())
+    const GAP: &str = "\n...\n";
+    let half = COMMAND_INLINE_LIMIT_BYTES / 2;
+    let half_budget = budget.saturating_sub(GAP.len() + 2) / 2;
+    let head = json_string_prefix(&text, half, half_budget);
+    let tail = json_string_suffix(&text[head.len()..], half, half_budget);
+    (format!("{head}{GAP}{tail}"), true)
 }
 
 fn encoded_fits(result: &CommandResult) -> bool {

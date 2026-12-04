@@ -167,8 +167,7 @@ pub struct CaptureResult {
     pub capture_id: CaptureId,
     pub packets_captured: u64,
     pub bytes_captured: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capture_ref: Option<String>,
+    /// The file at persist_to, or a temporary file maintained by the daemon.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub destination: Option<FileTarget>,
 }
@@ -290,7 +289,8 @@ pub struct PacketDecodeResult {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PacketBuildResult {
-    pub packet_ref: String,
+    /// Temporary file containing the built packet bytes.
+    pub packet_file: FileTarget,
     pub length: u64,
     pub sha256: String,
 }

@@ -521,14 +521,8 @@ where
                     max_entries: 200,
                 });
                 let capability = self.capabilities.current().map_err(clean_failure)?;
-                let executor = resolve_filesystem_executor(&capability, &call)
-                    .map_err(clean_failure)?
-                    .ok_or_else(|| {
-                        clean_failure(DomainError::new(
-                            ErrorCode::Unsupported,
-                            "visual path source has no filesystem executor",
-                        ))
-                    })?;
+                let executor =
+                    resolve_filesystem_executor(&capability, &call).map_err(clean_failure)?;
                 if ExecutorRecord::from(&executor) != admitted_executor {
                     return Err(stale("visual path source executor changed after admission"));
                 }

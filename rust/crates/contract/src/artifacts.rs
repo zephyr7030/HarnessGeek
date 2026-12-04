@@ -304,9 +304,8 @@ pub fn contract_metadata() -> Value {
         "conditional_rules": [
             "filesystem.inspect.max_depth is 1 unless recursive=true",
             "command.run.timeout_ms maximum is 150000 for app|shell and 3600000 for root",
-            "filesystem.read has exactly one of target|data_ref",
-            "filesystem.read result has exactly one of data|data_ref",
-            "command.run each stream has exactly one of inline|ref",
+            "filesystem.read result omits next_offset at EOF",
+            "command.run returns stream excerpts and a file path when output exceeds the inline limit",
             "task snapshot terminal result and error are mutually exclusive",
             "visual observe image and node presence groups follow their requested availability",
             "network inspect availability, data, and truncated keys match the requested families"

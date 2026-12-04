@@ -2,9 +2,9 @@
 
 use contract::{
     Automation, AutomationAction, AutomationTrigger, Availability, CapabilityState,
-    CaptureReadSource, DiagnosticOutcome, DnsEntry, DnsRecordType, ErrorCode, EthernetBuild,
-    FileTarget, FileTargetType, GrantFacts, InterfaceAddress, InterfaceEntry, MotherTool,
-    NetworkBuild, NetworkCall, NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult,
+    DiagnosticOutcome, DnsEntry, DnsRecordType, ErrorCode, EthernetBuild, FileTarget,
+    FileTargetType, GrantFacts, InterfaceAddress, InterfaceEntry, MotherTool, NetworkBuild,
+    NetworkCall, NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult,
     NetworkInspectInput, NetworkPacketInput, NetworkScope, PacketDecodeSource, PacketInjectResult,
     PacketSource, RequestId, RouteEntry, RuntimeHost, RuntimeReadiness, ScalarValue, SocketEntry,
     SocketProtocol, TaskSnapshot, TaskState, TaskTerminalResult, TransportBuild, UuidV4,
@@ -14,7 +14,7 @@ use domain::{
     ProviderGenerations, ResolverFacts, validate_automation,
 };
 use runtime::{
-    AdmittedExecution, ArtifactPort, CapabilityPort, CapabilitySnapshot, CaptureSettlement,
+    AdmittedExecution, CapabilityPort, CapabilitySnapshot, CaptureSettlement,
     CompositeExecutionSurface, Established, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord,
     LocalExecutionClaim, NETWORK_DEFAULT_CHANGED_EVENT, NETWORK_EVENT_CHANNEL_CAPACITY,
@@ -24,9 +24,9 @@ use runtime::{
     NetworkDefaultEventIngress, NetworkDefaultEventPlane, NetworkDefaultEventSource,
     NetworkDefaultSourceRegistration, NetworkEventDelivery, NetworkFamily, NetworkFamilyPlan,
     NetworkFamilySource, NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
-    NetworkPrimitiveRequest, NetworkPrimitiveSettlement, PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW,
-    PortFuture, ProviderToken, RecoveryProof, RuntimeCore, TaskAdmission,
-    UnavailableExecutionDelegate,
+    NetworkPrimitiveRequest, NetworkPrimitiveSettlement, OutputFiles, OutputKind,
+    PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW, PortFuture, ProviderToken, RecoveryProof,
+    RuntimeCore, TaskAdmission, UnavailableExecutionDelegate,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
     network_dns_probe, network_executor_request, network_settlement_bound_bytes,
     network_source_plan, network_tcp_probe, network_tls_client_config, network_tls_probe,
@@ -184,11 +184,9 @@ fn capture_start_call() -> NetworkCall {
 
 fn capture_read_file_call() -> NetworkCall {
     NetworkCall::Capture(NetworkCaptureInput::Read {
-        source: CaptureReadSource::File {
-            file: FileTarget {
-                target_type: FileTargetType::Path,
-                value: "/data/local/tmp/capture.pcap".to_owned(),
-            },
+        file: FileTarget {
+            target_type: FileTargetType::Path,
+            value: "/data/local/tmp/capture.pcap".to_owned(),
         },
         offset_packet: 0,
         max_packets: 200,
@@ -406,7 +404,7 @@ impl ExecutionPort for NoFilesystem {
     }
 }
 
-type NetworkSurface = NativeNetworkExecutionSurface<FakeArtifacts, FakeCapabilities, ScriptedPort>;
+type NetworkSurface = NativeNetworkExecutionSurface<FakeCapabilities, ScriptedPort>;
 type Core = RuntimeCore<
     FakePersistence,
     FakeArtifacts,
@@ -415,32 +413,53 @@ type Core = RuntimeCore<
     FakeHostControl,
 >;
 
+struct FileFixture(std::path::PathBuf);
+
+impl FileFixture {
+    fn new() -> Self {
+        let directory =
+            std::env::temp_dir().join(format!("harnessgeek-network-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        Self(directory)
+    }
+
+    fn outputs(&self) -> OutputFiles {
+        OutputFiles::new(&self.0)
+    }
+}
+
+impl Drop for FileFixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
 struct Host {
     core: Core,
-    artifacts: FakeArtifacts,
+    files: FileFixture,
     capabilities: FakeCapabilities,
     control: FakeHostControl,
     port: ScriptedPort,
 }
 
 fn network_host(facts: Facts) -> Host {
-    let artifacts = FakeArtifacts::default();
+    let files = FileFixture::new();
     let capabilities = FakeCapabilities::new(capability(facts));
     let control =
         FakeHostControl::new(RecoveryProof::Clean).with_capabilities(capabilities.clone());
     let port = ScriptedPort::new();
     let network =
-        NativeNetworkExecutionSurface::new(artifacts.clone(), capabilities.clone(), port.clone());
+        NativeNetworkExecutionSurface::new(files.outputs(), capabilities.clone(), port.clone());
     let core = RuntimeCore::new(
         FakePersistence::default(),
-        artifacts.clone(),
+        FakeArtifacts::default(),
         CompositeExecutionSurface::new(NoFilesystem).with_network(network),
         capabilities.clone(),
         control.clone(),
     );
     Host {
         core,
-        artifacts,
+        files,
         capabilities,
         control,
         port,
@@ -448,11 +467,9 @@ fn network_host(facts: Facts) -> Host {
 }
 
 impl Host {
-    /// A surface over this host's own artifact store, so one execution can be admitted
-    /// directly without inventing a second store.
-    fn artifacts_surface(&self) -> NetworkSurface {
+    fn execution_surface(&self) -> NetworkSurface {
         NativeNetworkExecutionSurface::new(
-            self.artifacts.clone(),
+            self.files.outputs(),
             self.capabilities.clone(),
             self.port.clone(),
         )
@@ -533,25 +550,23 @@ async fn start(
     surface.claim_and_start(execution).await
 }
 
-/// A surface plus the artifact store it publishes into, so a test can open the bytes the
-/// Runtime built without asking the surface for its own private store.
 struct Built {
     surface: NetworkSurface,
-    artifacts: FakeArtifacts,
+    _files: FileFixture,
     port: ScriptedPort,
 }
 
 fn built(facts: Facts) -> Built {
-    let artifacts = FakeArtifacts::default();
+    let files = FileFixture::new();
     let port = ScriptedPort::new();
     let surface = NativeNetworkExecutionSurface::new(
-        artifacts.clone(),
+        files.outputs(),
         FakeCapabilities::new(capability(facts)),
         port.clone(),
     );
     Built {
         surface,
-        artifacts,
+        _files: files,
         port,
     }
 }
@@ -666,8 +681,10 @@ fn capture_settlement(packets: u64, bytes: u64, cancelled: bool) -> CaptureSettl
         cancelled,
         packets_captured: packets,
         bytes_captured: bytes,
-        capture_ref: Some("dbref:capture:00000000-0000-4000-8000-000000000001".to_owned()),
-        destination: None,
+        destination: (!cancelled).then(|| FileTarget {
+            target_type: FileTargetType::Path,
+            value: "/data/local/tmp/capture.pcap".to_owned(),
+        }),
         cleanup_verified: true,
     }
 }
@@ -808,8 +825,9 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
             None,
         )),
     );
+    let files = FileFixture::new();
     let surface = NativeNetworkExecutionSurface::new(
-        FakeArtifacts::default(),
+        files.outputs(),
         FakeCapabilities::new(capability(magisk)),
         port.clone(),
     );
@@ -1204,8 +1222,8 @@ async fn i8_net_g04_capture_task_lifecycle_has_one_owner() {
     assert_eq!(result["packets_captured"], 32);
     assert_eq!(result["bytes_captured"], 8_192);
     assert_eq!(
-        result["capture_ref"],
-        "dbref:capture:00000000-0000-4000-8000-000000000001"
+        result["destination"],
+        serde_json::json!({"type":"path", "value":"/data/local/tmp/capture.pcap"})
     );
 
     // The retained terminal result answers every later stop without a new side effect.
@@ -1374,8 +1392,9 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     let completion = start(&surface, execution).await.unwrap();
     let result = synchronous(&completion);
     assert_eq!(result["length"], 14 + 20 + 20 + 11);
-    let packet_ref = result["packet_ref"].as_str().unwrap();
-    assert!(packet_ref.starts_with("dbref:packet:"));
+    let packet_file: FileTarget = serde_json::from_value(result["packet_file"].clone()).unwrap();
+    assert_eq!(packet_file.target_type, FileTargetType::Path);
+    assert!(packet_file.value.ends_with(".packet"));
     assert_eq!(
         built_surface.port.entered(),
         0,
@@ -1384,7 +1403,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
 
     // The wire is what the request stated, and the builder computed every header field it
     // was never given: the IPv4 header checksum and the TCP checksum over its pseudo-header.
-    let bytes = built_surface.artifacts.open(packet_ref).unwrap();
+    let bytes = std::fs::read(&packet_file.value).unwrap();
     assert_eq!(bytes.len() as u64, result["length"].as_u64().unwrap());
     assert_eq!(
         result["sha256"].as_str().unwrap(),
@@ -1438,7 +1457,14 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     // Decoding the same bytes reports exactly those fields and the payload.
     let completion = start(
         &surface,
-        admitted(magisk, &decode_raw_call(&bytes), None, 0x502),
+        admitted(
+            magisk,
+            &NetworkCall::Packet(NetworkPacketInput::Decode {
+                source: PacketDecodeSource::File { packet_file },
+            }),
+            None,
+            0x502,
+        ),
     )
     .await
     .unwrap();
@@ -1503,10 +1529,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     .await
     .unwrap();
     let built_udp = synchronous(&completion);
-    let bytes = ipv4_surface
-        .artifacts
-        .open(built_udp["packet_ref"].as_str().unwrap())
-        .unwrap();
+    let bytes = std::fs::read(built_udp["packet_file"]["value"].as_str().unwrap()).unwrap();
     assert_eq!(bytes[0], 0x60);
     assert_eq!(bytes[6], 17, "UDP is the next header");
     assert_eq!(bytes[7], 32);
@@ -1549,10 +1572,10 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     )
     .await
     .unwrap();
-    let bytes = ipv4_surface
-        .artifacts
-        .open(synchronous(&completion)["packet_ref"].as_str().unwrap())
+    let path = synchronous(&completion)["packet_file"]["value"]
+        .as_str()
         .unwrap();
+    let bytes = std::fs::read(path).unwrap();
     let completion = start(
         &surface,
         admitted(magisk, &decode_raw_call(&bytes), None, 0x507),
@@ -1571,17 +1594,23 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
 
     // A capture packet is addressed by its published capture and its own index.
     let host = network_host(magisk);
-    let published = host
-        .artifacts
-        .publish_as("capture", &pcap(&[(1, 2, &built_tcp_packet())]))
+    let outputs = host.files.outputs();
+    let capture = uuid(0x8100_0000, 0x508);
+    let capture_file = outputs.target(&capture, OutputKind::Capture).unwrap();
+    outputs
+        .write(
+            &capture,
+            OutputKind::Capture,
+            &pcap(&[(1, 2, &built_tcp_packet())]),
+        )
         .unwrap();
     let completion = start(
-        &host.artifacts_surface(),
+        &host.execution_surface(),
         admitted(
             magisk,
             &NetworkCall::Packet(NetworkPacketInput::Decode {
                 source: PacketDecodeSource::Capture {
-                    capture_ref: published.artifact_ref.clone(),
+                    capture_file,
                     index: 0,
                 },
             }),
@@ -1611,8 +1640,9 @@ async fn i8_net_g05_inject_repeats_once_per_request() {
             true,
         )),
     );
+    let files = FileFixture::new();
     let surface = NativeNetworkExecutionSurface::new(
-        FakeArtifacts::default(),
+        files.outputs(),
         FakeCapabilities::new(capability(magisk)),
         port.clone(),
     );
@@ -1771,31 +1801,21 @@ async fn i8_net_g06_one_capture_format_owner() {
     assert!(result["packets"][0].get("payload_total_bytes").is_none());
     assert_eq!(result["truncated"], false);
 
-    // A published capture is read inside the Runtime, with no host primitive at all.
-    let host = network_host(magisk);
-    let published = host.artifacts.publish_as("capture", &bytes).unwrap();
-    let response = submit_network(
-        &host,
-        0x603,
-        "capture",
-        serde_json::json!({
-            "operation": "read",
-            "capture_ref": published.artifact_ref,
-            "offset_packet": 0,
-            "max_packets": 200
+    // A missing capture file surfaces the provider error without changing the cursor.
+    host.port.script(
+        Kind::CaptureRead,
+        Err(ExecutionFailure {
+            error: DomainError::new(ErrorCode::NotFound, "capture file does not exist"),
+            cleanup_verified: true,
         }),
-    )
-    .await;
-    let result = succeeded(&response);
-    assert_eq!(result["packets"].as_array().unwrap().len(), 2);
-    assert_eq!(host.port.entered(), 0);
+    );
     let missing = submit_network(
         &host,
         0x604,
         "capture",
         serde_json::json!({
             "operation": "read",
-            "capture_ref": "dbref:capture:00000000-0000-4000-8000-0000000000ff"
+            "file": {"type":"path", "value":"/data/local/tmp/missing.pcap"}
         }),
     )
     .await;
@@ -2363,15 +2383,6 @@ async fn i8_net_g09_capture_and_inject_bounds_precede_execution() {
             }),
         ),
         (
-            "read capture_ref is not a capture",
-            "capture",
-            serde_json::json!({
-                "operation": "read",
-                "capture_ref": "/tmp/c.pcap",
-                "max_packets": 10
-            }),
-        ),
-        (
             "decode raw empty",
             "packet",
             serde_json::json!({"operation": "decode", "raw_base64": ""}),
@@ -2380,11 +2391,6 @@ async fn i8_net_g09_capture_and_inject_bounds_precede_execution() {
             "decode raw over",
             "packet",
             serde_json::json!({"operation": "decode", "raw_base64": over_packet}),
-        ),
-        (
-            "decode packet_ref is not a packet",
-            "packet",
-            serde_json::json!({"operation": "decode", "packet_ref": "dbref:capture:0"}),
         ),
         (
             "build src_mac invalid",
@@ -2488,15 +2494,6 @@ async fn i8_net_g09_capture_and_inject_bounds_precede_execution() {
                 "operation": "inject",
                 "interface": "wlan0",
                 "packet": {"raw_base64": over_packet}
-            }),
-        ),
-        (
-            "inject packet_ref is not a packet",
-            "packet",
-            serde_json::json!({
-                "operation": "inject",
-                "interface": "wlan0",
-                "packet": {"packet_ref": "dbref:capture:0"}
             }),
         ),
         (

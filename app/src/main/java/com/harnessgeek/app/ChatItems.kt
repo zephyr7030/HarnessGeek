@@ -430,6 +430,8 @@ private fun CommandTaskControls(taskId: String, viewModel: ChatViewModel) {
     val text = listOfNotNull(output?.text("stdout"), output?.text("stderr"))
         .filter(String::isNotEmpty).joinToString("\n")
     if (text.isNotBlank()) CodeBox(stringResource(R.string.chat_command_output), text)
+    output?.text("stdout_path")?.let { CodeBox("stdout", it) }
+    output?.text("stderr_path")?.let { CodeBox("stderr", it) }
     failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (failure != null) {
         TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.settings_retry)) }

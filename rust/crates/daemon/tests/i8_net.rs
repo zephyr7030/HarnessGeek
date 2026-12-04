@@ -21,10 +21,9 @@ use daemon::network::{
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
-    AdmittedExecution, ArtifactMetadata, ArtifactPort, CapabilitySnapshot, ExecutionFailure,
-    ExecutionPayload, LocalExecutionClaim, LocalExecutionClaims, NetworkFamily, NetworkFamilyPlan,
-    NetworkFamilySource, NetworkPrimitiveOutcome, NetworkPrimitivePort, NetworkPrimitiveRequest,
-    read_pcap,
+    AdmittedExecution, CapabilitySnapshot, ExecutionFailure, ExecutionPayload, LocalExecutionClaim,
+    LocalExecutionClaims, NetworkFamily, NetworkFamilyPlan, NetworkFamilySource,
+    NetworkPrimitiveOutcome, NetworkPrimitivePort, NetworkPrimitiveRequest, OutputFiles, read_pcap,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -350,91 +349,39 @@ impl NetworkHostSource for ScriptedSource {
     }
 }
 
-/// Every publication a test's artifact store recorded, as the kind it was published under and
-/// the exact bytes.
-type Publications = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+struct CaptureFiles(std::path::PathBuf);
 
-/// The capture artifact store, which records every publication so a test can prove exactly
-/// what this daemon produced.
-#[derive(Clone, Default)]
-struct RecordingArtifacts {
-    published: Publications,
-}
-
-impl RecordingArtifacts {
-    fn published(&self) -> Vec<(String, Vec<u8>)> {
-        self.published.lock().expect("artifact lock").clone()
-    }
-
-    fn count(&self) -> usize {
-        self.published.lock().expect("artifact lock").len()
+impl Default for CaptureFiles {
+    fn default() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "harnessgeek-daemon-captures-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
     }
 }
 
-impl ArtifactPort for RecordingArtifacts {
-    fn publish(&self, bytes: &[u8]) -> Result<ArtifactMetadata, DomainError> {
-        self.publish_as("data", bytes)
+impl CaptureFiles {
+    fn entries(&self) -> Vec<std::path::PathBuf> {
+        match std::fs::read_dir(self.0.join("tmp").join("outputs")) {
+            Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => panic!("{error}"),
+        }
     }
 
-    fn publish_as(&self, kind: &str, bytes: &[u8]) -> Result<ArtifactMetadata, DomainError> {
-        let mut published = self.published.lock().expect("artifact lock");
-        published.push((kind.to_owned(), bytes.to_vec()));
-        Ok(ArtifactMetadata {
-            artifact_ref: format!("dbref:{kind}:{:08x}", published.len()),
-            byte_count: bytes.len() as u64,
-            sha256: String::new(),
-            mime: None,
-        })
+    fn bytes(&self) -> Vec<u8> {
+        let [path]: [_; 1] = self.entries().try_into().expect("one capture file");
+        std::fs::read(path).unwrap()
     }
+}
 
-    fn publish_for_execution(
-        &self,
-        _execution_id: &UuidV4,
-        kind: &str,
-        bytes: &[u8],
-    ) -> Result<ArtifactMetadata, DomainError> {
-        self.publish_as(kind, bytes)
-    }
-
-    fn publish_image_for_execution(
-        &self,
-        _execution_id: &UuidV4,
-        mime: &str,
-        bytes: &[u8],
-    ) -> Result<ArtifactMetadata, DomainError> {
-        let mut metadata = self.publish_as("image", bytes)?;
-        metadata.mime = Some(mime.to_owned());
-        Ok(metadata)
-    }
-
-    fn open(&self, artifact_ref: &str) -> Result<Vec<u8>, DomainError> {
-        artifact_ref
-            .rsplit(':')
-            .next()
-            .and_then(|index| usize::from_str_radix(index, 16).ok())
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| {
-                self.published
-                    .lock()
-                    .expect("artifact lock")
-                    .get(index)
-                    .map(|(_, bytes)| bytes.clone())
-            })
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "artifact not found"))
-    }
-
-    fn metadata(&self, artifact_ref: &str) -> Result<ArtifactMetadata, DomainError> {
-        let bytes = self.open(artifact_ref)?;
-        Ok(ArtifactMetadata {
-            artifact_ref: artifact_ref.to_owned(),
-            byte_count: bytes.len() as u64,
-            sha256: String::new(),
-            mime: None,
-        })
-    }
-
-    fn delete(&self, _artifact_ref: &str) -> Result<(), DomainError> {
-        Ok(())
+impl Drop for CaptureFiles {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -763,10 +710,10 @@ fn executed(execution: u64) -> AdmittedExecution {
     }
 }
 
-type Port = NativeNetworkPort<ScriptedSource, ScriptBackend, RecordingArtifacts>;
+type Port = NativeNetworkPort<ScriptedSource, ScriptBackend>;
 
-fn port(source: ScriptedSource, backend: ScriptBackend, artifacts: RecordingArtifacts) -> Port {
-    NativeNetworkPort::new(source, backend, artifacts)
+fn port(source: ScriptedSource, backend: ScriptBackend, files: &CaptureFiles) -> Port {
+    NativeNetworkPort::new(source, backend, OutputFiles::new(&files.0))
 }
 
 fn backend(script: Arc<Script>, ledger: &Arc<Ledger>) -> ScriptBackend {
@@ -1127,12 +1074,12 @@ fn i8_net_g05_inspect_drives_every_family_from_the_daemon_sources_and_omits_unkn
         facts.dns = Some(vec!["192.0.2.53".to_owned()]);
     });
     let ledger = Arc::new(Ledger::default());
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let source = source.clone();
     let observed = port(
         source.clone(),
         backend(Script::new(Vec::new()), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1171,11 +1118,7 @@ fn i8_net_g05_inspect_drives_every_family_from_the_daemon_sources_and_omits_unkn
             .insert("tcp".to_owned(), Some(socket_table(&[LISTEN_ROW])));
         facts.tables.insert("tcp6".to_owned(), None);
     });
-    let observed = port(
-        partial,
-        backend(Script::new(Vec::new()), &ledger),
-        artifacts.clone(),
-    );
+    let observed = port(partial, backend(Script::new(Vec::new()), &ledger), &files);
     let settlement =
         inspected(run(&observed, inspect_scope(NetworkScope::Sockets), &claim).expect("inspect"));
     let sockets = settlement.sockets.expect("sockets established");
@@ -1185,7 +1128,7 @@ fn i8_net_g05_inspect_drives_every_family_from_the_daemon_sources_and_omits_unkn
     let blind = port(
         ScriptedSource::new(),
         backend(Script::new(Vec::new()), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let settlement =
         inspected(run(&blind, inspect_scope(NetworkScope::Sockets), &claim).expect("inspect"));
@@ -1272,11 +1215,11 @@ fn i8_net_g06_capture_registry_binds_one_identity_and_refuses_unknown_or_duplica
     // A stop request for an identity the port does not hold is `NOT_FOUND`.
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![Step::Wait, Step::End]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let stopped = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1329,8 +1272,7 @@ fn i8_net_g06_capture_registry_binds_one_identity_and_refuses_unknown_or_duplica
     assert_eq!(Ledger::count(&ledger.closed), 1);
     // The settle that released the identity published the stream it settled with, which for a
     // device that reported no packet is the file header alone.
-    let [(kind, bytes)] = artifacts.published().try_into().expect("one publication");
-    assert_eq!(kind, "capture");
+    let bytes = files.bytes();
     assert_eq!(bytes, expected_stream(&[]));
 }
 
@@ -1346,11 +1288,11 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
         packet(2, 0, 60, 0x22),
         packet(3, 0, 60, 0x33),
     ]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let limits = CaptureLimits {
         max_packets: 2,
@@ -1364,8 +1306,8 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
     assert_eq!(settlement.bytes_captured, 120);
     assert!(settlement.cleanup_verified);
     assert_eq!(Ledger::count(&ledger.closed), 1);
-    assert_eq!(artifacts.count(), 1);
-    let records = read_pcap(&artifacts.published()[0].1).expect("pcap");
+    assert_eq!(files.entries().len(), 1);
+    let records = read_pcap(&files.bytes()).expect("pcap");
     assert_eq!(records.len(), 2);
     assert_eq!(records[1].bytes, vec![0x22u8; 60]);
 
@@ -1379,11 +1321,11 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
         packet(2, 0, 40, 0x32),
         packet(3, 0, 40, 0x33),
     ]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let limits = CaptureLimits {
         max_packets: 1_000,
@@ -1394,7 +1336,7 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
         settled(run(&observed, capture_request(&uuid(11), limits, None), &claim).expect("capture"));
     assert_eq!(settlement.packets_captured, 1);
     assert_eq!(settlement.bytes_captured, 40);
-    let bytes = artifacts.published()[0].1.clone();
+    let bytes = files.bytes();
     assert_eq!(bytes.len() as u64, byte_bound);
     assert_eq!(
         bytes,
@@ -1406,11 +1348,11 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
     // The very same packets with room for two records keep both.
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![packet(1, 0, 40, 0x31), packet(2, 0, 40, 0x32)]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let limits = CaptureLimits {
         max_packets: 1_000,
@@ -1420,18 +1362,18 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
     let settlement =
         settled(run(&observed, capture_request(&uuid(13), limits, None), &claim).expect("capture"));
     assert_eq!(settlement.packets_captured, 2);
-    assert_eq!(artifacts.published()[0].1.len() as u64, byte_bound + 56);
+    assert_eq!(files.bytes().len() as u64, byte_bound + 56);
 
     // The duration bound stops a capture whose device never reports a packet, and what such a
     // capture settled with is published like any other stream: a complete classic-PCAP file whose
     // header is the whole of it, so the reference and the counts describe the same file.
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![Step::Timeout, Step::Timeout, Step::Timeout]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let limits = CaptureLimits {
         max_packets: 1_000,
@@ -1443,16 +1385,13 @@ fn i8_net_g07_capture_byte_packet_and_duration_bounds_stop_at_the_first_exceeded
     assert!(!settlement.cancelled);
     assert_eq!(settlement.packets_captured, 0);
     assert_eq!(settlement.bytes_captured, 0);
-    let [(kind, bytes)] = artifacts.published().try_into().expect("one publication");
-    assert_eq!(kind, "capture");
+    let bytes = files.bytes();
     assert_eq!(bytes, expected_stream(&[]));
     assert_eq!(read_pcap(&bytes).expect("pcap").len(), 0);
     assert_eq!(
-        settlement.capture_ref.as_deref(),
-        Some("dbref:capture:00000001")
+        std::fs::read(settlement.destination.unwrap().value).unwrap(),
+        bytes,
     );
-    // No `persist_to` was requested, so there is no file to commit a destination for.
-    assert_eq!(settlement.destination, None);
     assert_eq!(Ledger::count(&ledger.closed), 1);
 }
 
@@ -1464,11 +1403,11 @@ fn i8_net_g08_capture_writer_emits_the_runtime_classic_pcap_stream() {
         packet(1_700_000_001, 654_321, 9, 0x42),
         Step::End,
     ]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1482,14 +1421,9 @@ fn i8_net_g08_capture_writer_emits_the_runtime_classic_pcap_stream() {
     );
     assert_eq!(settlement.packets_captured, 2);
     assert_eq!(settlement.bytes_captured, 209);
-    assert_eq!(
-        settlement.capture_ref.as_deref(),
-        Some("dbref:capture:00000001")
-    );
 
-    let [(kind, bytes)] = artifacts.published().try_into().expect("one publication");
+    let bytes = files.bytes();
     // The bytes are the one classic-PCAP stream the Runtime owns, byte for byte.
-    assert_eq!(kind, "capture");
     assert_eq!(
         bytes,
         expected_stream(&[
@@ -1519,11 +1453,11 @@ fn i8_net_g08_capture_writer_emits_the_runtime_classic_pcap_stream() {
         },
         Step::End,
     ]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     run(
         &observed,
@@ -1531,7 +1465,7 @@ fn i8_net_g08_capture_writer_emits_the_runtime_classic_pcap_stream() {
         &claim,
     )
     .expect("capture");
-    let records = read_pcap(&artifacts.published()[0].1).expect("pcap");
+    let records = read_pcap(&files.bytes()).expect("pcap");
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].bytes.len(), runtime::PCAP_SNAPLEN as usize);
     assert_eq!(records[0].original_len, oversized as u32);
@@ -1550,11 +1484,11 @@ fn i8_net_g09_stop_request_settles_with_exact_cleanup_and_never_publishes_a_part
         packet(11, 21, 48, 0x62),
         Step::Wait,
     ]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let capture_id = uuid(30);
     let running = observed.clone();
@@ -1590,11 +1524,7 @@ fn i8_net_g09_stop_request_settles_with_exact_cleanup_and_never_publishes_a_part
     assert!(settlement.cleanup_verified);
     assert_eq!(Ledger::count(&ledger.closed), 1);
     assert_eq!(
-        settlement.capture_ref.as_deref(),
-        Some("dbref:capture:00000001")
-    );
-    assert_eq!(
-        artifacts.published()[0].1,
+        files.bytes(),
         expected_stream(&[(&[0x61u8; 48], 10, 20, 48), (&[0x62u8; 48], 11, 21, 48)])
     );
 
@@ -1602,11 +1532,11 @@ fn i8_net_g09_stop_request_settles_with_exact_cleanup_and_never_publishes_a_part
     // cancelled, and publishes no partial capture at all.
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![packet(12, 22, 32, 0x71), Step::Wait]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let cancellation = Arc::new(LocalExecutionClaims::default());
     let capture_id = uuid(31);
@@ -1631,13 +1561,12 @@ fn i8_net_g09_stop_request_settles_with_exact_cleanup_and_never_publishes_a_part
     let settlement = settled(handle.join().expect("capture thread").expect("capture"));
     assert!(settlement.cancelled);
     assert_eq!(settlement.packets_captured, 1);
-    assert_eq!(settlement.capture_ref, None);
     assert_eq!(settlement.destination, None);
     // The cleanup is still reported as verified, and the device was closed exactly once.
     assert!(settlement.cleanup_verified);
     assert_eq!(Ledger::count(&ledger.closed), 1);
     assert_eq!(Ledger::count(&ledger.broken), 1);
-    assert_eq!(artifacts.count(), 0);
+    assert_eq!(files.entries().len(), 0);
 }
 
 #[test]
@@ -1647,11 +1576,11 @@ fn i8_net_g10_capture_persist_to_writes_the_same_bytes_through_the_daemons_own_w
     let destination = directory.join("capture.pcap");
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![packet(3, 4, 40, 0x81), Step::End]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1667,16 +1596,12 @@ fn i8_net_g10_capture_persist_to_writes_the_same_bytes_through_the_daemons_own_w
         )
         .expect("capture"),
     );
-    let published = artifacts.published()[0].1.clone();
-    assert_eq!(
-        settlement.capture_ref.as_deref(),
-        Some("dbref:capture:00000001")
-    );
-    // R-NET-003: the destination holds the same complete capture the artifact holds.
+    // The caller's destination holds the complete capture.
+    assert!(files.entries().is_empty());
     assert_eq!(settlement.destination, Some(target.clone()));
     assert_eq!(
         std::fs::read(&destination).expect("persisted capture"),
-        published
+        expected_stream(&[(&[0x81; 40], 3, 4, 40)])
     );
     // No partially written capture is left beside it.
     assert!(
@@ -1690,11 +1615,11 @@ fn i8_net_g10_capture_persist_to_writes_the_same_bytes_through_the_daemons_own_w
     // destination, so the caller's own file exists and is a legal classic-PCAP file even then.
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![Step::Timeout, Step::Timeout]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let empty_limits = CaptureLimits {
         max_packets: 10,
@@ -1711,14 +1636,10 @@ fn i8_net_g10_capture_persist_to_writes_the_same_bytes_through_the_daemons_own_w
     );
     assert!(!settlement.cancelled);
     assert_eq!(settlement.packets_captured, 0);
-    assert_eq!(
-        settlement.capture_ref.as_deref(),
-        Some("dbref:capture:00000001")
-    );
     assert_eq!(settlement.destination, Some(target.clone()));
     let empty = std::fs::read(&destination).expect("persisted capture");
     assert_eq!(empty, expected_stream(&[]));
-    assert_eq!(artifacts.published()[0].1, empty);
+    assert!(files.entries().is_empty());
     let _ = std::fs::remove_file(&destination);
 
     // A destination this host cannot resolve is a structured failure, not a silent skip, and
@@ -1728,7 +1649,7 @@ fn i8_net_g10_capture_persist_to_writes_the_same_bytes_through_the_daemons_own_w
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let failure = run(
         &observed,
@@ -1757,7 +1678,7 @@ fn i8_net_g11_injection_calls_the_device_exactly_count_times_and_reports_local_a
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1792,7 +1713,7 @@ fn i8_net_g11_injection_calls_the_device_exactly_count_times_and_reports_local_a
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let failure = run(
         &observed,
@@ -1812,28 +1733,28 @@ fn i8_net_g11_injection_calls_the_device_exactly_count_times_and_reports_local_a
 }
 
 #[test]
-fn i8_net_g12_inspect_never_publishes_default_network_data_artifacts() {
-    let artifacts = RecordingArtifacts::default();
+fn i8_net_g12_inspect_never_creates_capture_files() {
+    let files = CaptureFiles::default();
     let ledger = Arc::new(Ledger::default());
     let observed = port(
         ScriptedSource::new().links().routes(),
         backend(Script::new(Vec::new()), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
     run(&observed, inspect_scope(NetworkScope::Routes), &claim).expect("inspect");
     run(&observed, inspect_scope(NetworkScope::All), &claim).expect("inspect");
-    assert_eq!(artifacts.count(), 0);
+    assert_eq!(files.entries().len(), 0);
 
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let blind = port(
         ScriptedSource::new(),
         backend(Script::new(Vec::new()), &ledger),
-        artifacts.clone(),
+        &files,
     );
     run(&blind, inspect_scope(NetworkScope::Routes), &claim).expect("inspect");
-    assert_eq!(artifacts.count(), 0);
+    assert_eq!(files.entries().len(), 0);
 }
 
 #[test]
@@ -1844,7 +1765,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
             facts.dns = Some(vec!["192.0.2.53".to_owned()]);
         }),
         backend(Script::new(Vec::new()), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -1882,7 +1803,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
             });
         }),
         backend(Script::new(Vec::new()), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let outcome = run(
         &no_route,
@@ -1926,7 +1847,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
             });
         }),
         backend(Script::new(Vec::new()), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let outcome = run(
         &loopback_only,
@@ -2038,7 +1959,7 @@ fn i8_net_g13_diagnose_consumes_only_the_daemons_own_observed_facts() {
     let blind = port(
         ScriptedSource::new(),
         backend(Script::new(Vec::new()), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let failure = run(
         &blind,
@@ -2062,7 +1983,7 @@ fn i8_net_g14_capture_read_supplies_bounded_file_bytes_from_the_daemons_own_read
     let observed = port(
         ScriptedSource::new(),
         backend(Script::new(Vec::new()), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -2121,11 +2042,11 @@ fn i8_net_g14_capture_read_supplies_bounded_file_bytes_from_the_daemons_own_read
 fn i8_net_g15_the_port_owns_one_device_seam_and_closes_it_on_every_path() {
     let ledger = Arc::new(Ledger::default());
     let script = Script::new(vec![packet(1, 1, 16, 0x01), Step::End]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         ScriptBackend::new(Arc::clone(&script), Arc::clone(&ledger)),
-        artifacts.clone(),
+        &files,
     );
     let claims = LocalExecutionClaims::default();
     let claim = claim_for(&claims, 1);
@@ -2149,10 +2070,7 @@ fn i8_net_g15_the_port_owns_one_device_seam_and_closes_it_on_every_path() {
         "no BPF filter was requested for this capture"
     );
     // The one publication carries a stream the Runtime itself can read back.
-    assert_eq!(
-        read_pcap(&artifacts.published()[0].1).expect("pcap").len(),
-        1
-    );
+    assert_eq!(read_pcap(&files.bytes()).expect("pcap").len(), 1);
 
     // A device that fails while it reads settles as a structured capture failure with the
     // same verified cleanup.
@@ -2161,7 +2079,7 @@ fn i8_net_g15_the_port_owns_one_device_seam_and_closes_it_on_every_path() {
     let observed = port(
         ScriptedSource::new(),
         ScriptBackend::new(Arc::clone(&script), Arc::clone(&ledger)),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let failure = run(
         &observed,
@@ -2224,11 +2142,11 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     // that link type rather than the Ethernet one the format defaults to.
     let ledger = Arc::new(Ledger::default());
     let script = Script::raw_ip(vec![packet(1_789_171_200, 500_000, 40, 0x45), Step::End]);
-    let artifacts = RecordingArtifacts::default();
+    let files = CaptureFiles::default();
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        artifacts.clone(),
+        &files,
     );
     let settlement = settled(
         run(
@@ -2240,8 +2158,7 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     );
     assert_eq!(settlement.packets_captured, 1);
     assert!(settlement.cleanup_verified);
-    let [(kind, bytes)] = artifacts.published().try_into().expect("one publication");
-    assert_eq!(kind, "capture");
+    let bytes = files.bytes();
     assert_eq!(
         bytes,
         expected_stream_of(
@@ -2264,7 +2181,7 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let refusal = run(
         &observed,
@@ -2288,7 +2205,7 @@ fn i8_net_g17_a_capture_declares_the_link_type_its_records_carry_and_a_nameless_
     let observed = port(
         ScriptedSource::new(),
         backend(Arc::clone(&script), &ledger),
-        RecordingArtifacts::default(),
+        &CaptureFiles::default(),
     );
     let fault = run(
         &observed,

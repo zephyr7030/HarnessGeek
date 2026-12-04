@@ -1572,16 +1572,10 @@ where
                 max_depth: 1,
                 max_entries: 200,
             });
-            Some(
-                resolve_filesystem_executor(&capability, &source_call)?
-                    .map(|executor| ExecutorRecord::from(&executor))
-                    .ok_or_else(|| {
-                        DomainError::new(
-                            ErrorCode::Unsupported,
-                            "visual path source has no filesystem executor",
-                        )
-                    })?,
-            )
+            Some(ExecutorRecord::from(&resolve_filesystem_executor(
+                &capability,
+                &source_call,
+            )?))
         }
         _ => None,
     };

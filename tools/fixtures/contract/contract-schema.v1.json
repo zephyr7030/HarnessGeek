@@ -694,7 +694,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -2573,7 +2573,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -2986,12 +2986,12 @@
           "type": "object",
           "properties": {
             "encoding": {
-              "description": "Encoding of returned data. Use base64 for binary files or byte-accurate paging; UTF-8 characters may span pages.",
+              "description": "UTF-8 pages start and end at character boundaries. Use base64 for binary files.",
               "$ref": "#/$defs/DataEncoding",
               "default": "utf8"
             },
             "max_bytes": {
-              "description": "Maximum source bytes returned in this page. Continue reading while truncated is true.",
+              "description": "Maximum source bytes returned in this page.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -2999,38 +2999,20 @@
               "minimum": 1
             },
             "offset": {
-              "description": "Byte offset in the source. Advance by returned_bytes, not by decoded text length.",
+              "description": "Byte offset in the source. Use next_offset from the previous page to continue.",
               "type": "integer",
               "format": "uint64",
               "default": 0,
               "minimum": 0
+            },
+            "target": {
+              "$ref": "#/$defs/FileTarget"
             }
           },
-          "anyOf": [
-            {
-              "type": "object",
-              "properties": {
-                "target": {
-                  "$ref": "#/$defs/FileTarget"
-                }
-              },
-              "required": [
-                "target"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "data_ref": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "data_ref"
-              ]
-            }
-          ],
-          "unevaluatedProperties": false
+          "additionalProperties": false,
+          "required": [
+            "target"
+          ]
         },
         "FilesystemWriteInput": {
           "oneOf": [
@@ -3273,6 +3255,9 @@
             {
               "type": "object",
               "properties": {
+                "file": {
+                  "$ref": "#/$defs/FileTarget"
+                },
                 "include_payload": {
                   "type": "boolean",
                   "default": false
@@ -3295,34 +3280,11 @@
                   "const": "read"
                 }
               },
-              "anyOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "capture_ref": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "capture_ref"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "file": {
-                      "$ref": "#/$defs/FileTarget"
-                    }
-                  },
-                  "required": [
-                    "file"
-                  ]
-                }
-              ],
+              "additionalProperties": false,
               "required": [
-                "operation"
-              ],
-              "unevaluatedProperties": false
+                "operation",
+                "file"
+              ]
             }
           ]
         },
@@ -3493,19 +3455,19 @@
                 {
                   "type": "object",
                   "properties": {
-                    "packet_ref": {
-                      "type": "string"
+                    "packet_file": {
+                      "$ref": "#/$defs/FileTarget"
                     }
                   },
                   "required": [
-                    "packet_ref"
+                    "packet_file"
                   ]
                 },
                 {
                   "type": "object",
                   "properties": {
-                    "capture_ref": {
-                      "type": "string"
+                    "capture_file": {
+                      "$ref": "#/$defs/FileTarget"
                     },
                     "index": {
                       "type": "integer",
@@ -3514,7 +3476,7 @@
                     }
                   },
                   "required": [
-                    "capture_ref",
+                    "capture_file",
                     "index"
                   ]
                 }
@@ -3625,13 +3587,13 @@
             {
               "type": "object",
               "properties": {
-                "packet_ref": {
-                  "type": "string"
+                "packet_file": {
+                  "$ref": "#/$defs/FileTarget"
                 }
               },
               "additionalProperties": false,
               "required": [
-                "packet_ref"
+                "packet_file"
               ]
             }
           ]
@@ -6341,7 +6303,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -7820,7 +7782,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -9154,7 +9116,7 @@
               ]
             },
             "max_output_bytes": {
-              "description": "Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.",
+              "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
               "type": "integer",
               "format": "uint64",
               "default": 65536,
@@ -9840,7 +9802,8 @@
             "null"
           ]
         },
-        "stderr_ref": {
+        "stderr_path": {
+          "description": "Temporary file containing all collected stderr bytes when the result contains an excerpt.",
           "type": [
             "string",
             "null"
@@ -9855,7 +9818,8 @@
             "null"
           ]
         },
-        "stdout_ref": {
+        "stdout_path": {
+          "description": "Temporary file containing all collected stdout bytes when the result contains an excerpt.",
           "type": [
             "string",
             "null"
@@ -11028,16 +10992,15 @@
       "type": "object",
       "properties": {
         "data": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "type": "string"
         },
-        "data_ref": {
+        "next_offset": {
           "type": [
-            "string",
+            "integer",
             "null"
-          ]
+          ],
+          "format": "uint64",
+          "minimum": 0
         },
         "returned_bytes": {
           "type": "integer",
@@ -11064,6 +11027,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "data",
         "returned_bytes",
         "truncated"
       ]
@@ -11272,13 +11236,8 @@
         "capture_id": {
           "$ref": "#/$defs/UuidV4"
         },
-        "capture_ref": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "destination": {
+          "description": "The file at persist_to, or a temporary file maintained by the daemon.",
           "anyOf": [
             {
               "$ref": "#/$defs/FileTarget"
@@ -11919,8 +11878,9 @@
           "format": "uint64",
           "minimum": 0
         },
-        "packet_ref": {
-          "type": "string"
+        "packet_file": {
+          "description": "Temporary file containing the built packet bytes.",
+          "$ref": "#/$defs/FileTarget"
         },
         "sha256": {
           "type": "string"
@@ -11928,10 +11888,35 @@
       },
       "additionalProperties": false,
       "required": [
-        "packet_ref",
+        "packet_file",
         "length",
         "sha256"
-      ]
+      ],
+      "$defs": {
+        "FileTarget": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/FileTargetType"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "value"
+          ]
+        },
+        "FileTargetType": {
+          "type": "string",
+          "enum": [
+            "path",
+            "content_uri"
+          ]
+        }
+      }
     },
     "result.network.packet.decode": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12456,13 +12441,8 @@
             "capture_id": {
               "$ref": "#/$defs/UuidV4"
             },
-            "capture_ref": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "destination": {
+              "description": "The file at persist_to, or a temporary file maintained by the daemon.",
               "anyOf": [
                 {
                   "$ref": "#/$defs/FileTarget"
@@ -12545,7 +12525,8 @@
                 "null"
               ]
             },
-            "stderr_ref": {
+            "stderr_path": {
+              "description": "Temporary file containing all collected stderr bytes when the result contains an excerpt.",
               "type": [
                 "string",
                 "null"
@@ -12560,7 +12541,8 @@
                 "null"
               ]
             },
-            "stdout_ref": {
+            "stdout_path": {
+              "description": "Temporary file containing all collected stdout bytes when the result contains an excerpt.",
               "type": [
                 "string",
                 "null"

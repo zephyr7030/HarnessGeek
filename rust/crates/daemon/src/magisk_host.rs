@@ -165,11 +165,8 @@ type MagiskCore = RuntimeCore<
     MagiskHostControl,
 >;
 
-type MagiskFilesystemSurface = NativeFilesystemExecutionSurface<
-    RuntimeArtifactPort,
-    RuntimeCapabilityPort,
-    RootContentPort,
->;
+type MagiskFilesystemSurface =
+    NativeFilesystemExecutionSurface<RuntimeCapabilityPort, RootContentPort>;
 
 /// The root edition runs commands as root only.
 const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
@@ -178,11 +175,9 @@ const FAMILY_REPROBE_EVERY: Duration = Duration::from_secs(60);
 
 /// The Magisk host's own capture backend and observation source, so this host owns every
 /// `network.inspect` field family and the raw capture/injection primitive (S-NET-001, S-NET-005).
-type MagiskNetworkPort =
-    NativeNetworkPort<MagiskNetworkSource, MagiskCaptureBackend, RuntimeArtifactPort>;
+type MagiskNetworkPort = NativeNetworkPort<MagiskNetworkSource, MagiskCaptureBackend>;
 
-type MagiskNetworkSurface =
-    NativeNetworkExecutionSurface<RuntimeArtifactPort, RuntimeCapabilityPort, MagiskNetworkPort>;
+type MagiskNetworkSurface = NativeNetworkExecutionSurface<RuntimeCapabilityPort, MagiskNetworkPort>;
 
 type MagiskVisualSurface = NativeVisualExecutionSurface<
     RuntimeArtifactPort,
@@ -195,11 +190,7 @@ type MagiskAndroidSurface =
 
 type MagiskExecutionSurface = CompositeExecutionSurface<
     MagiskFilesystemSurface,
-    NativeCommandExecutionSurface<
-        RuntimeArtifactPort,
-        RuntimeCapabilityPort,
-        MagiskCommandProcessPort,
-    >,
+    NativeCommandExecutionSurface<RuntimeCapabilityPort, MagiskCommandProcessPort>,
     MagiskNetworkSurface,
     MagiskVisualSurface,
     MagiskAndroidSurface,
@@ -367,6 +358,7 @@ impl MagiskHost {
         host_control.prepare()?;
         host_control.activate(&capabilities.current()?.fence)?;
         let artifacts = RuntimeArtifactPort::new(Arc::clone(&store), Arc::clone(&lease));
+        let outputs = runtime::OutputFiles::new(canonical_base);
         let command_quarantine = Arc::new(CommandQuarantine::default());
         let command_root = Arc::new(RootCommandGuard::new(
             canonical_base.to_path_buf(),
@@ -391,25 +383,24 @@ impl MagiskHost {
         let executions = CompositeExecutionSurface::new(
             NativeFilesystemExecutionSurface::new(
                 canonical_base.to_path_buf(),
-                artifacts.clone(),
                 capabilities.clone(),
                 ProviderToken::MagiskNative,
             )
             .with_framework(content.clone()),
         )
         .with_command(NativeCommandExecutionSurface::new(
-            artifacts.clone(),
+            outputs.clone(),
             capabilities.clone(),
             COMMAND_IDENTITIES,
             MagiskCommandProcessPort::new(command_root.clone()),
         ))
         .with_network(NativeNetworkExecutionSurface::new(
-            artifacts.clone(),
+            outputs.clone(),
             capabilities.clone(),
             NativeNetworkPort::new(
                 MagiskNetworkSource::new(helper_port.clone()),
                 MagiskCaptureBackend,
-                artifacts.clone(),
+                outputs,
             ),
         ))
         .with_android(

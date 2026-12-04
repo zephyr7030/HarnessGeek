@@ -346,75 +346,31 @@ pub struct FilesystemInspectResult {
     pub truncated: Option<bool>,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, untagged)]
-pub enum ReadSource {
-    Target { target: FileTarget },
-    DataRef { data_ref: String },
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemReadInput {
-    #[serde(flatten)]
-    pub source: ReadSource,
-    /// Byte offset in the source. Advance by returned_bytes, not by decoded text length.
+    pub target: FileTarget,
+    /// Byte offset in the source. Use next_offset from the previous page to continue.
     #[serde(default)]
     pub offset: u64,
-    /// Maximum source bytes returned in this page. Continue reading while truncated is true.
+    /// Maximum source bytes returned in this page.
     #[serde(default = "d64k")]
     #[schemars(range(min = 1, max = 1048576))]
     pub max_bytes: u64,
-    /// Encoding of returned data. Use base64 for binary files or byte-accurate paging; UTF-8 characters may span pages.
+    /// UTF-8 pages start and end at character boundaries. Use base64 for binary files.
     #[serde(default)]
     pub encoding: DataEncoding,
 }
 
-impl<'de> Deserialize<'de> for FilesystemReadInput {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Wire {
-            target: Option<FileTarget>,
-            data_ref: Option<String>,
-            #[serde(default)]
-            offset: u64,
-            #[serde(default = "d64k")]
-            max_bytes: u64,
-            #[serde(default)]
-            encoding: DataEncoding,
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let source = match (wire.target, wire.data_ref) {
-            (Some(target), None) => ReadSource::Target { target },
-            (None, Some(data_ref)) => ReadSource::DataRef { data_ref },
-            _ => {
-                return Err(de::Error::custom(
-                    "filesystem.read requires exactly one of target or data_ref",
-                ));
-            }
-        };
-        Ok(Self {
-            source,
-            offset: wire.offset,
-            max_bytes: wire.max_bytes,
-            encoding: wire.encoding,
-        })
-    }
-}
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FilesystemReadResult {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data_ref: Option<String>,
+    pub data: String,
     pub returned_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_size: Option<u64>,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
@@ -587,7 +543,7 @@ pub struct CommandRunInput {
     #[serde(default = "d30s")]
     #[schemars(range(min = 1000, max = 3600000))]
     pub timeout_ms: u64,
-    /// Maximum bytes collected for command output. Inspect stdout_truncated and stderr_truncated, and use returned references when present.
+    /// Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.
     #[serde(default = "d64k")]
     #[schemars(range(min = 1024, max = 1048576))]
     pub max_output_bytes: u64,
@@ -609,13 +565,15 @@ pub struct CommandResult {
     pub duration_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stdout: Option<String>,
+    /// Temporary file containing all collected stdout bytes when the result contains an excerpt.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stdout_ref: Option<String>,
+    pub stdout_path: Option<String>,
     pub stdout_truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stderr: Option<String>,
+    /// Temporary file containing all collected stderr bytes when the result contains an excerpt.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stderr_ref: Option<String>,
+    pub stderr_path: Option<String>,
     pub stderr_truncated: bool,
 }
 
@@ -728,12 +686,6 @@ pub struct NetworkInspectInput {
     pub max_entries: u32,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, untagged)]
-pub enum CaptureReadSource {
-    CaptureRef { capture_ref: String },
-    File { file: FileTarget },
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, tag = "operation")]
 pub enum NetworkCaptureInput {
     #[serde(rename = "start")]
@@ -757,8 +709,7 @@ pub enum NetworkCaptureInput {
     Stop { capture_id: CaptureId },
     #[serde(rename = "read")]
     Read {
-        #[serde(flatten)]
-        source: CaptureReadSource,
+        file: FileTarget,
         #[serde(default)]
         offset_packet: u64,
         #[serde(default = "d200")]
@@ -769,96 +720,25 @@ pub enum NetworkCaptureInput {
     },
 }
 
-impl<'de> Deserialize<'de> for NetworkCaptureInput {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields, tag = "operation")]
-        enum Wire {
-            #[serde(rename = "start")]
-            Start {
-                interface: String,
-                filter: Option<String>,
-                #[serde(default = "d10k")]
-                max_packets: u64,
-                #[serde(default = "d64m")]
-                max_bytes: u64,
-                #[serde(default = "d60s")]
-                max_duration_ms: u64,
-                persist_to: Option<FileTarget>,
-            },
-            #[serde(rename = "stop")]
-            Stop { capture_id: CaptureId },
-            #[serde(rename = "read")]
-            Read {
-                capture_ref: Option<String>,
-                file: Option<FileTarget>,
-                #[serde(default)]
-                offset_packet: u64,
-                #[serde(default = "d200")]
-                max_packets: u32,
-                #[serde(default)]
-                include_payload: bool,
-            },
-        }
-
-        Ok(match Wire::deserialize(deserializer)? {
-            Wire::Start {
-                interface,
-                filter,
-                max_packets,
-                max_bytes,
-                max_duration_ms,
-                persist_to,
-            } => Self::Start {
-                interface,
-                filter,
-                max_packets,
-                max_bytes,
-                max_duration_ms,
-                persist_to,
-            },
-            Wire::Stop { capture_id } => Self::Stop { capture_id },
-            Wire::Read {
-                capture_ref,
-                file,
-                offset_packet,
-                max_packets,
-                include_payload,
-            } => {
-                let source = match (capture_ref, file) {
-                    (Some(capture_ref), None) => CaptureReadSource::CaptureRef { capture_ref },
-                    (None, Some(file)) => CaptureReadSource::File { file },
-                    _ => {
-                        return Err(de::Error::custom(
-                            "network.capture read requires exactly one of capture_ref or file",
-                        ));
-                    }
-                };
-                Self::Read {
-                    source,
-                    offset_packet,
-                    max_packets,
-                    include_payload,
-                }
-            }
-        })
-    }
-}
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum PacketDecodeSource {
-    Raw { raw_base64: String },
-    PacketRef { packet_ref: String },
-    Capture { capture_ref: String, index: u64 },
+    Raw {
+        raw_base64: String,
+    },
+    File {
+        packet_file: FileTarget,
+    },
+    Capture {
+        capture_file: FileTarget,
+        index: u64,
+    },
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum PacketSource {
     Raw { raw_base64: String },
-    Ref { packet_ref: String },
+    File { packet_file: FileTarget },
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -953,8 +833,8 @@ impl<'de> Deserialize<'de> for NetworkPacketInput {
             #[serde(rename = "decode")]
             Decode {
                 raw_base64: Option<String>,
-                packet_ref: Option<String>,
-                capture_ref: Option<String>,
+                packet_file: Option<FileTarget>,
+                capture_file: Option<FileTarget>,
                 index: Option<u64>,
             },
             #[serde(rename = "build")]
@@ -978,21 +858,22 @@ impl<'de> Deserialize<'de> for NetworkPacketInput {
         Ok(match Wire::deserialize(deserializer)? {
             Wire::Decode {
                 raw_base64,
-                packet_ref,
-                capture_ref,
+                packet_file,
+                capture_file,
                 index,
             } => {
-                let source = match (raw_base64, packet_ref, capture_ref, index) {
+                let source = match (raw_base64, packet_file, capture_file, index) {
                     (Some(raw_base64), None, None, None) => PacketDecodeSource::Raw { raw_base64 },
-                    (None, Some(packet_ref), None, None) => {
-                        PacketDecodeSource::PacketRef { packet_ref }
+                    (None, Some(packet_file), None, None) => {
+                        PacketDecodeSource::File { packet_file }
                     }
-                    (None, None, Some(capture_ref), Some(index)) => {
-                        PacketDecodeSource::Capture { capture_ref, index }
-                    }
+                    (None, None, Some(capture_file), Some(index)) => PacketDecodeSource::Capture {
+                        capture_file,
+                        index,
+                    },
                     _ => {
                         return Err(de::Error::custom(
-                            "network.packet decode requires exactly one of raw_base64, packet_ref or capture_ref with index",
+                            "network.packet decode requires exactly one of raw_base64, packet_file or capture_file with index",
                         ));
                     }
                 };

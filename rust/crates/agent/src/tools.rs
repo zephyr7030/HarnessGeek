@@ -655,7 +655,7 @@ impl RuntimeTools {
                 cut(details.to_owned(), 1024)
             ));
         }
-        if output.output["stdout_truncated"] == true || output.output["stdout_ref"].is_string() {
+        if output.output["stdout_truncated"] == true || output.output["stdout_path"].is_string() {
             return Err(format!(
                 "search skill {:?} returned too much output",
                 skill.name
@@ -753,16 +753,22 @@ fn command_result(task: &Value) -> Value {
         }
     }
     let result = &task["result"];
-    for key in ["exit_code", "stdout", "stderr", "stdout_ref", "stderr_ref"] {
+    for key in [
+        "exit_code",
+        "stdout",
+        "stderr",
+        "stdout_path",
+        "stderr_path",
+    ] {
         if let Some(value) = result.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
     }
-    if out.contains_key("stdout_ref") || out.contains_key("stderr_ref") {
+    if out.contains_key("stdout_path") || out.contains_key("stderr_path") {
         out.insert(
             "note".into(),
             json!(
-                "Output too long to inline: read a *_ref with filesystem read {\"data_ref\": ...}."
+                "To read all collected output, pass the *_path to filesystem.read as target {\"type\": \"path\", \"value\": \"...\"}. Continue with next_offset when present."
             ),
         );
     }
@@ -1174,10 +1180,10 @@ mod tests {
             json!({"exit_code": 0, "stdout": "ok
 ", "stderr": ""})
         );
-        let long = json!({"state": "completed", "result": {"exit_code": 0, "stdout_ref": "art-1", "stderr": ""}});
+        let long = json!({"state": "completed", "result": {"exit_code": 0, "stdout_path": "/tmp/outputs/task.stdout", "stderr": ""}});
         let kept = command_result(&long);
-        assert_eq!(kept["stdout_ref"], "art-1");
-        assert!(kept["note"].as_str().unwrap().contains("data_ref"));
+        assert_eq!(kept["stdout_path"], "/tmp/outputs/task.stdout");
+        assert!(kept["note"].as_str().unwrap().contains("next_offset"));
         let failed = json!({"state": "failed", "error": {"code": "TIMEOUT"}, "result": {"exit_code": 124, "stdout": "", "stderr": "", "stderr_truncated": true}});
         assert_eq!(
             command_result(&failed),

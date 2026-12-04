@@ -8,16 +8,16 @@
 use crate::{
     AdmittedExecution, ArtifactPort, CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome,
     ExecutionCompletion, ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort,
-    HostControlPort, LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture,
-    ProviderToken, RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission,
-    TaskAdmissionResult, UI_ENVELOPE_LIMIT_BYTES,
+    HostControlPort, LocalExecutionClaim, LocalExecutionClaims, OutputFiles, OutputKind,
+    PersistencePort, PortFuture, ProviderToken, RESERVE_FLOOR_BYTES, RuntimeCore,
+    SynchronousAdmission, TaskAdmission, TaskAdmissionResult, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
 };
 use contract::{
-    Availability, CapabilityState, CaptureId, CaptureReadResult, CaptureReadSource, CaptureResult,
+    Availability, CapabilityState, CaptureId, CaptureReadResult, CaptureResult,
     CaptureResultOperation, CaptureStartOperation, CaptureStartResult, DiagnosticOutcome, DnsEntry,
-    DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, FileTarget, IcmpHeader,
-    InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild, NetworkCall,
+    DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, FileTarget, FileTargetType,
+    IcmpHeader, InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild, NetworkCall,
     NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkFamilyAvailability,
     NetworkFamilyTruncated, NetworkInspectInput, NetworkInspectResult, NetworkPacketInput,
     NetworkScope, PacketBuildResult, PacketDecodeResult, PacketDecodeSource, PacketInjectResult,
@@ -686,14 +686,13 @@ pub struct NetworkInspectSettlement {
 }
 
 /// The terminal settlement of one capture Task (S-NET-003). The capture's owner publishes
-/// its complete record under `capture_ref` and commits `destination`, so the Runtime never
+/// its complete record at `destination`, so the Runtime never
 /// becomes a second owner of the capture bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptureSettlement {
     pub cancelled: bool,
     pub packets_captured: u64,
     pub bytes_captured: u64,
-    pub capture_ref: Option<String>,
     pub destination: Option<FileTarget>,
     pub cleanup_verified: bool,
 }
@@ -1045,22 +1044,11 @@ fn validate_capture_input(input: &NetworkCaptureInput) -> Result<(), DomainError
             }
         }
         NetworkCaptureInput::Stop { .. } => {}
-        NetworkCaptureInput::Read {
-            source,
-            max_packets,
-            ..
-        } => {
+        NetworkCaptureInput::Read { max_packets, .. } => {
             if !(1..=NETWORK_MAX_READ_PACKETS).contains(max_packets) {
                 return Err(DomainError::invalid(
                     "network.capture read max_packets is out of bounds",
                 ));
-            }
-            if let CaptureReadSource::CaptureRef { capture_ref } = source {
-                require_ref(
-                    capture_ref,
-                    "capture",
-                    "network.capture read capture_ref is invalid",
-                )?;
             }
         }
     }
@@ -1078,20 +1066,7 @@ fn validate_packet_input(input: &NetworkPacketInput) -> Result<(), DomainError> 
                     "network.packet decode packet length is out of bounds",
                 )?;
             }
-            PacketDecodeSource::PacketRef { packet_ref } => {
-                require_ref(
-                    packet_ref,
-                    "packet",
-                    "network.packet decode packet_ref is invalid",
-                )?;
-            }
-            PacketDecodeSource::Capture { capture_ref, .. } => {
-                require_ref(
-                    capture_ref,
-                    "capture",
-                    "network.packet decode capture_ref is invalid",
-                )?;
-            }
+            PacketDecodeSource::File { .. } | PacketDecodeSource::Capture { .. } => {}
         },
         NetworkPacketInput::Build {
             ethernet,
@@ -1157,13 +1132,7 @@ fn validate_packet_input(input: &NetworkPacketInput) -> Result<(), DomainError> 
                         "network.packet inject packet length is out of bounds",
                     )?;
                 }
-                PacketSource::Ref { packet_ref } => {
-                    require_ref(
-                        packet_ref,
-                        "packet",
-                        "network.packet inject packet_ref is invalid",
-                    )?;
-                }
+                PacketSource::File { .. } => {}
             }
         }
     }
@@ -1221,16 +1190,6 @@ fn require_name(value: &str, reason: &'static str) -> Result<(), DomainError> {
     Ok(())
 }
 
-/// A family's data comes from the artifact store or a capture, so a reference names the
-/// kind the request is about rather than any opaque string.
-fn require_ref(value: &str, kind: &str, reason: &'static str) -> Result<(), DomainError> {
-    let prefix = format!("dbref:{kind}:");
-    if !value.starts_with(&prefix) {
-        return Err(DomainError::invalid(reason));
-    }
-    Ok(())
-}
-
 const fn diagnose_timeout_in_bounds(timeout_ms: u64) -> bool {
     timeout_ms >= NETWORK_MIN_DIAGNOSE_TIMEOUT_MS && timeout_ms <= NETWORK_MAX_DIAGNOSE_TIMEOUT_MS
 }
@@ -1269,17 +1228,17 @@ pub fn network_executor_request(
 }
 
 #[derive(Clone)]
-pub struct NativeNetworkExecutionSurface<A, C, P> {
-    artifacts: A,
+pub struct NativeNetworkExecutionSurface<C, P> {
+    outputs: OutputFiles,
     capabilities: C,
     port: P,
     claims: LocalExecutionClaims,
 }
 
-impl<A, C, P> NativeNetworkExecutionSurface<A, C, P> {
-    pub fn new(artifacts: A, capabilities: C, port: P) -> Self {
+impl<C, P> NativeNetworkExecutionSurface<C, P> {
+    pub fn new(outputs: OutputFiles, capabilities: C, port: P) -> Self {
         Self {
-            artifacts,
+            outputs,
             capabilities,
             port,
             claims: LocalExecutionClaims::default(),
@@ -1287,9 +1246,8 @@ impl<A, C, P> NativeNetworkExecutionSurface<A, C, P> {
     }
 }
 
-impl<A, C, P> ExecutionPort for NativeNetworkExecutionSurface<A, C, P>
+impl<C, P> ExecutionPort for NativeNetworkExecutionSurface<C, P>
 where
-    A: ArtifactPort + Clone + 'static,
     C: CapabilityPort + Clone + 'static,
     P: NetworkPrimitivePort + Clone + 'static,
 {
@@ -1309,11 +1267,11 @@ where
             }
         };
         let claims = self.claims.clone();
-        let artifacts = self.artifacts.clone();
+        let outputs = self.outputs.clone();
         let capabilities = self.capabilities.clone();
         let port = self.port.clone();
         Box::pin(async move {
-            let result = execute_network(artifacts, capabilities, port, &execution, &claim).await;
+            let result = execute_network(outputs, capabilities, port, &execution, &claim).await;
             let cleanup_verified = match &result {
                 Ok(completion) => completion.cleanup_verified,
                 Err(failure) => failure.cleanup_verified,
@@ -1331,15 +1289,14 @@ where
     }
 }
 
-async fn execute_network<A, C, P>(
-    artifacts: A,
+async fn execute_network<C, P>(
+    outputs: OutputFiles,
     capabilities: C,
     port: P,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
 ) -> Result<ExecutionCompletion, ExecutionFailure>
 where
-    A: ArtifactPort,
     C: CapabilityPort,
     P: NetworkPrimitivePort + Clone + 'static,
 {
@@ -1375,10 +1332,16 @@ where
         cleanup_verified: true,
     })?;
     if runs_inline(&call) {
-        return execute_inline_network(&artifacts, execution, claim, &call).await;
+        let execution = execution.clone();
+        let claim = claim.clone();
+        return tokio::task::spawn_blocking(move || {
+            execute_inline_network(&outputs, &execution, &claim, &call)
+        })
+        .await
+        .map_err(|_| execution_failure(ErrorCode::InternalError, "packet worker ended", true))?;
     }
     let plan = network_source_plan(&current, execution.executor.provider);
-    let request = match match_primitive(&artifacts, &call, execution, plan) {
+    let request = match match_primitive(&outputs, &call, execution, plan) {
         Ok(request) => request,
         Err(failure) => return Err(failure),
     };
@@ -1442,8 +1405,8 @@ where
     })
 }
 
-fn match_primitive<A: ArtifactPort>(
-    artifacts: &A,
+fn match_primitive(
+    outputs: &OutputFiles,
     call: &NetworkCall,
     execution: &AdmittedExecution,
     plan: NetworkSourcePlan,
@@ -1485,12 +1448,11 @@ fn match_primitive<A: ArtifactPort>(
                 capture_id: capture_id.clone(),
             }
         }
-        NetworkCall::Capture(NetworkCaptureInput::Read {
-            source: CaptureReadSource::File { file },
-            ..
-        }) => NetworkPrimitiveRequest::CaptureFileBytes {
-            target: file.clone(),
-        },
+        NetworkCall::Capture(NetworkCaptureInput::Read { file, .. }) => {
+            NetworkPrimitiveRequest::CaptureFileBytes {
+                target: file.clone(),
+            }
+        }
         NetworkCall::Packet(NetworkPacketInput::Inject {
             interface,
             packet,
@@ -1501,7 +1463,9 @@ fn match_primitive<A: ArtifactPort>(
                 PacketSource::Raw { raw_base64 } => {
                     decode_base64(raw_base64, "network.packet inject raw_base64 is invalid")
                 }
-                PacketSource::Ref { packet_ref } => artifacts.open(packet_ref),
+                PacketSource::File { packet_file } => {
+                    outputs.read_packet(packet_file, NETWORK_MAX_PACKET_BYTES)
+                }
             }
             .map_err(|error| ExecutionFailure {
                 error,
@@ -1543,30 +1507,26 @@ fn is_capture_cancellation(outcome: &NetworkPrimitiveOutcome) -> bool {
     )
 }
 
-/// `packet.decode`, `packet.build` and a `capture.read` of a published capture are wire
-/// mechanics over bytes the Runtime already owns, so every host handles them identically
-/// inside the Runtime (S-NET-004).
+/// Packet format handling is shared by the native execution surface.
 const fn runs_inline(call: &NetworkCall) -> bool {
     matches!(
         call,
-        NetworkCall::Packet(NetworkPacketInput::Decode { .. })
-            | NetworkCall::Packet(NetworkPacketInput::Build { .. })
-            | NetworkCall::Capture(NetworkCaptureInput::Read {
-                source: CaptureReadSource::CaptureRef { .. },
-                ..
-            })
+        NetworkCall::Packet(NetworkPacketInput::Decode { .. } | NetworkPacketInput::Build { .. })
     )
 }
 
-async fn execute_inline_network<A: ArtifactPort>(
-    artifacts: &A,
+fn execute_inline_network(
+    outputs: &OutputFiles,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
     call: &NetworkCall,
 ) -> Result<ExecutionCompletion, ExecutionFailure> {
     let value = match call {
         NetworkCall::Packet(NetworkPacketInput::Decode { source }) => {
-            let bytes = open_decode_source(artifacts, source)?;
+            let bytes = open_decode_source(outputs, source).map_err(|error| ExecutionFailure {
+                error,
+                cleanup_verified: true,
+            })?;
             require_packet_bytes(
                 bytes.len(),
                 "network.packet decode packet length is out of bounds",
@@ -1584,37 +1544,22 @@ async fn execute_inline_network<A: ArtifactPort>(
             payload_base64,
         }) => {
             let buffer = build_packet(ethernet, network, transport, payload_base64.as_deref())?;
-            let metadata = claim
-                .publish(|| artifacts.publish_as("packet", &buffer))
+            let packet_file = claim
+                .publish(|| {
+                    let target = outputs.target(&execution.execution_id, OutputKind::Packet)?;
+                    outputs.write(&execution.execution_id, OutputKind::Packet, &buffer)?;
+                    Ok(target)
+                })
                 .map_err(|error| ExecutionFailure {
                     error,
                     cleanup_verified: true,
                 })?;
             serde_json::to_value(PacketBuildResult {
-                packet_ref: metadata.artifact_ref,
+                packet_file,
                 length: buffer.len() as u64,
-                sha256: metadata.sha256,
+                sha256: crate::filesystem::sha256(&buffer),
             })
             .map_err(|_| encoding_failure())
-        }
-        NetworkCall::Capture(NetworkCaptureInput::Read {
-            source: CaptureReadSource::CaptureRef { capture_ref },
-            offset_packet,
-            max_packets,
-            include_payload,
-        }) => {
-            let bytes = artifacts
-                .open(capture_ref)
-                .map_err(|error| ExecutionFailure {
-                    error,
-                    cleanup_verified: true,
-                })?;
-            let records = read_pcap(&bytes).map_err(|error| ExecutionFailure {
-                error,
-                cleanup_verified: true,
-            })?;
-            read_capture_result(&records, *offset_packet, *max_packets, *include_payload)
-                .and_then(|result| serde_json::to_value(result).map_err(|_| encoding_failure()))
         }
         _ => {
             return Err(execution_failure(
@@ -1652,35 +1597,43 @@ async fn execute_inline_network<A: ArtifactPort>(
     })
 }
 
-fn open_decode_source<A: ArtifactPort>(
-    artifacts: &A,
+fn open_decode_source(
+    outputs: &OutputFiles,
     source: &PacketDecodeSource,
-) -> Result<Vec<u8>, ExecutionFailure> {
-    let failure = |error| ExecutionFailure {
-        error,
-        cleanup_verified: true,
-    };
+) -> Result<Vec<u8>, DomainError> {
     match source {
         PacketDecodeSource::Raw { raw_base64 } => {
             decode_base64(raw_base64, "network.packet decode raw_base64 is invalid")
-                .map_err(failure)
         }
-        PacketDecodeSource::PacketRef { packet_ref } => artifacts.open(packet_ref).map_err(failure),
-        PacketDecodeSource::Capture { capture_ref, index } => {
-            let bytes = artifacts.open(capture_ref).map_err(failure)?;
-            let records = read_pcap(&bytes).map_err(failure)?;
+        PacketDecodeSource::File { packet_file } => {
+            outputs.read_packet(packet_file, NETWORK_MAX_PACKET_BYTES)
+        }
+        PacketDecodeSource::Capture {
+            capture_file,
+            index,
+        } => {
+            let bytes = read_capture_file(capture_file)?;
+            let records = read_pcap(&bytes)?;
             records
                 .into_iter()
                 .find(|record| record.index == *index)
                 .map(|record| record.bytes)
                 .ok_or_else(|| {
-                    failure(DomainError::new(
-                        ErrorCode::NotFound,
-                        "capture packet index is not present",
-                    ))
+                    DomainError::new(ErrorCode::NotFound, "capture packet index is not present")
                 })
         }
     }
+}
+
+pub fn read_capture_file(target: &FileTarget) -> Result<Vec<u8>, DomainError> {
+    if target.target_type != FileTargetType::Path {
+        return Err(DomainError::new(
+            ErrorCode::CapabilityUnavailable,
+            "the daemon has no content-resolver capability for a capture file",
+        ));
+    }
+    let path = crate::normalize_absolute_path(&target.value)?;
+    crate::read_regular_file(&path, NETWORK_MAX_CAPTURE_BYTES as usize, false)
 }
 
 /// One packet occupies its own blocking thread: a capture holds it for as long as
@@ -1799,7 +1752,6 @@ fn network_outcome(
                 capture_id,
                 packets_captured: settlement.packets_captured,
                 bytes_captured: settlement.bytes_captured,
-                capture_ref: settlement.capture_ref,
                 destination: settlement.destination,
             });
             let encoded_bytes = encoded_len(&terminal)?;
