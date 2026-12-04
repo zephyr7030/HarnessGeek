@@ -126,5 +126,14 @@ class ChatModelTest {
         )
         assertEquals(listOf(2L, 1L, 0L, 0L, null), sessions.map { it.readSeq })
         assertEquals(listOf(false, false, true, true, false), sessions.map { it.automated })
+
+        val (automated, manual) = ChatViewModel.partitionSessions(sessions)
+        assertEquals(listOf("s3", "s4"), automated.map { it.id })
+        assertEquals(listOf("s1", "s2", "s5"), manual.map { it.id })
+        assertEquals("waiting", ChatViewModel.highestStatusLight(sessions))
+        assertEquals("failed", ChatViewModel.highestStatusLight(listOf(sessions[2], sessions[0], sessions[3])))
+        assertEquals("running", ChatViewModel.highestStatusLight(listOf(sessions[0], sessions[3])))
+        assertEquals("completed", ChatViewModel.highestStatusLight(listOf(sessions[3], sessions[4])))
+        assertNull(ChatViewModel.highestStatusLight(listOf(sessions[4])))
     }
 }

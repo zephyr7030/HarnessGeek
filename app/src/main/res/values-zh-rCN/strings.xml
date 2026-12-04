@@ -54,6 +54,7 @@
     <string name="chat_untitled">新对话</string>
     <string name="diff_not_generated">未生成 diff：%1$s</string>
     <string name="diff_title">文件改动</string>
+    <string name="group_automated">自动化 (%1$d)</string>
     <string name="group_today">今天</string>
     <string name="group_yesterday">昨天</string>
     <string name="group_week">7 天内</string>

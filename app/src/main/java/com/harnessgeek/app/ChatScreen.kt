@@ -1094,12 +1094,44 @@ private fun Drawer(
     var renaming by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
-    val groups = remember(state.sessions) { groupByDay(state.sessions) }
+    var automatedExpanded by rememberSaveable { mutableStateOf(false) }
+    val (automated, manual) = remember(state.sessions) { ChatViewModel.partitionSessions(state.sessions) }
+    val groups = remember(manual) { groupByDay(manual) }
     val list = rememberLazyListState()
     // A list read from its top stays at its top: a conversation that becomes the newest (or a
     // new "today") would otherwise land above the rows the list keeps in place.
-    val atTop = remember(groups) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
-    LaunchedEffect(groups) { if (atTop) list.requestScrollToItem(0) }
+    val atTop = remember(automated, groups) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
+    LaunchedEffect(automated, groups) { if (atTop) list.requestScrollToItem(0) }
+    @Composable
+    fun SessionRowItem(session: SessionSummary) {
+        if (renaming == session.id) {
+            InlineEditor(
+                stringResource(R.string.chat_rename),
+                session.title,
+                cancel = { renaming = null },
+                save = { title ->
+                    naming = true
+                    rename(session.id, title.trim()) { saved ->
+                        naming = false
+                        if (saved && renaming == session.id) renaming = null
+                    }
+                },
+                enabled = !naming,
+            )
+        } else {
+            SwipeSessionRow(
+                session, session.id == state.sessionId, revealed == session.id,
+                reveal = { revealed = session.id },
+                hide = { if (revealed == session.id) revealed = null },
+                open = {
+                    if (revealed == session.id) revealed = null else open(session.id)
+                },
+                rename = { revealed = null; renaming = session.id },
+                compact = { revealed = null; compact(session.id) },
+                delete = { revealed = null; deleting = session },
+            )
+        }
+    }
     Column(Modifier.fillMaxHeight().padding(top = 8.dp)) {
         ListItem(
             headlineContent = { Text(stringResource(R.string.chat_new)) },
@@ -1107,6 +1139,42 @@ private fun Drawer(
             modifier = Modifier.clickable(onClick = newChat),
         )
         LazyColumn(Modifier.weight(1f), state = list) {
+            if (automated.isNotEmpty()) {
+                item(key = "g_automated", contentType = "folder") {
+                    val folderStatus = ChatViewModel.highestStatusLight(automated).orEmpty()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .clickable { automatedExpanded = !automatedExpanded }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Outlined.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = if (automatedExpanded) 0f else -90f },
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.group_automated, automated.size),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SessionStatusLight(folderStatus)
+                    }
+                }
+                if (automatedExpanded) {
+                    items(automated, key = { it.id }, contentType = { "session" }) { session ->
+                        SessionRowItem(session)
+                    }
+                }
+            }
             groups.forEach { (group, sessions) ->
                 item(key = "g$group", contentType = "day") {
                     Text(
@@ -1117,33 +1185,7 @@ private fun Drawer(
                     )
                 }
                 items(sessions, key = { it.id }, contentType = { "session" }) { session ->
-                    if (renaming == session.id) {
-                        InlineEditor(
-                            stringResource(R.string.chat_rename),
-                            session.title,
-                            cancel = { renaming = null },
-                            save = { title ->
-                                naming = true
-                                rename(session.id, title.trim()) { saved ->
-                                    naming = false
-                                    if (saved && renaming == session.id) renaming = null
-                                }
-                            },
-                            enabled = !naming,
-                        )
-                    } else {
-                        SwipeSessionRow(
-                            session, session.id == state.sessionId, revealed == session.id,
-                            reveal = { revealed = session.id },
-                            hide = { if (revealed == session.id) revealed = null },
-                            open = {
-                                if (revealed == session.id) revealed = null else open(session.id)
-                            },
-                            rename = { revealed = null; renaming = session.id },
-                            compact = { revealed = null; compact(session.id) },
-                            delete = { revealed = null; deleting = session },
-                        )
-                    }
+                    SessionRowItem(session)
                 }
             }
         }

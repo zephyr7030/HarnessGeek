@@ -55,6 +55,7 @@
     <string name="chat_untitled">New chat</string>
     <string name="diff_not_generated">No diff: %1$s</string>
     <string name="diff_title">File changes</string>
+    <string name="group_automated">Automations (%1$d)</string>
     <string name="group_today">Today</string>
     <string name="group_yesterday">Yesterday</string>
     <string name="group_week">Last 7 days</string>

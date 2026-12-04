@@ -821,5 +821,29 @@ class ChatViewModel(
                     readSeq = value.long("read_seq"),
                 )
             }
+
+        /** Splits automation sessions from user conversations for the drawer folder (ui.md §3). */
+        fun partitionSessions(sessions: List<SessionSummary>): Pair<List<SessionSummary>, List<SessionSummary>> =
+            sessions.partition { it.automated }
+
+        /** Highest-priority status among a group of sessions: waiting > failed > running/queued > completed (D17). */
+        fun highestStatusLight(sessions: List<SessionSummary>): String? {
+            var bestRank = 0
+            var bestState: String? = null
+            for (session in sessions) {
+                val rank = when (session.state) {
+                    "waiting" -> 4
+                    "failed" -> 3
+                    "running", "queued" -> 2
+                    "completed" -> 1
+                    else -> 0
+                }
+                if (rank > bestRank) {
+                    bestRank = rank
+                    bestState = session.state
+                }
+            }
+            return bestState
+        }
     }
 }
