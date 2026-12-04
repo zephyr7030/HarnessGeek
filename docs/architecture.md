@@ -25,7 +25,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 ```
 
 - 智能体循环、会话、设置、密钥全部在 daemon；App 被杀不影响任何运行。
-- 空闲时只保留 supervisor；daemon 在启用了需要持续监听的自动化时常驻（§2.1）。
+- 没有工作、App 也不在前台时只保留 supervisor（休眠）；自动化的到点和事件由 supervisor 等待，到时再拉起 daemon（§2.1）。
 - 只有 root 后端：不做无障碍、Shizuku、MediaProjection 等非 root 能力来源，屏幕操作只用坐标（所有者，2026-12-04）。
 - 产品边界（不开端口、与同类工具不互斥、首版不含虚拟屏等）见 requirements.md §2、§3.2；
   为不互斥，包名、模块 id、数据目录、可执行文件名、socket 名全部与 DroidBridge 不同。
@@ -34,39 +34,87 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 
 | 进程 | 身份 | 生命周期 | 职责 |
 |---|---|---|---|
-| `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；等待唤醒、按需拉起 daemon；把 daemon 的 stderr 有界落盘（沿用并扩展） |
+| `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；等待全部唤醒源（App、到点、网络变化）、按需拉起 daemon；把 daemon 的 stderr 有界落盘（沿用并扩展） |
 | `harnessgeekd` | root | 按需 | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展） |
-| framework 辅助进程 | root，经 `app_process` | 随 daemon | daemon 激活时启动、常驻到 daemon 退出，挂掉则换代重启；读控件树、剪贴板等（沿用） |
+| framework 辅助进程 | root，经 `app_process` | 按需 | 第一次需要时启动，30 秒没用就停，daemon 退出时一并停；挂掉则换代重启；读控件树、剪贴板等（沿用，启停方式 2026-12-04 改） |
 | 工具进程 | root | 按需 | 工具包命令；Java 类工具由包装脚本经 `app_process` 运行 |
 | App `com.harnessgeek` | 普通应用 | 按需 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何业务状态 |
 
-### 2.1 按需启动
+### 2.1 后台生命周期（2026-12-04 重新设计，所有者要求：最小占用保活，有任务才活动）
 
-**supervisor**
-- 只等待两类唤醒，不做其他事；任何唤醒源出错都只记录、不退出（它退出后没有东西能重启它）：
-  - App 唤醒：监听 abstract socket `<ModuleIdentity.socket_name>.wake`（正式版、调试版各不相同），
-    只接受持有前端包数据目录的 uid，收到连接即拉起 daemon；
-  - 到点维护：一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也会唤醒，
-    交给 daemon 重新计算），用 `EPOLLWAKEUP` 注册；从唤醒起持有唤醒源，直到 daemon 启动完成。
-- 拉起 daemon 时传入启动原因：`boot`（开机后第一次）、`wake`、`alarm`、`restart`（崩溃后）。
-- daemon 的 stdout 接为管道。初始化后发送 `ready`，让 supervisor 结束本次闹钟的启动唤醒保护。空闲退出前经同一管道交接下一个到点时间。
+目标：没有工作时整个后台只剩 supervisor 一个单线程进程，不持唤醒锁、不轮询，CPU 不被它唤醒；自动化到点、网络变化、
+App 打开时能立刻拉起 daemon；工作做完就回到休眠。
 
-**daemon 空闲退出**（2026-12-04 改：「工作」与「常驻」分开，所有者批准）
-- daemon 把不能退出的原因分成两类，各由一个函数算成原因名的集合：
-  - 工作：运行中的对话轮次和标题生成；Runtime 中未结束的任务、同步执行、自动化执行、待执行的手动自动化；
-    未完成的前端请求和反向请求。等待 `ask_user` 回答的轮次不算工作，状态已落盘。
-  - 常驻：App 界面可见（App 在 `ON_START` / `ON_STOP` 时发可见性请求，见 §6）；启用了 `network.default_changed` 触发的自动化。
-- 两个集合都为空并持续 60 秒才空闲退出。
-- 任一集合变化时，stderr 记一行：时间和两个集合的原因名。daemon 与 supervisor 写到 stderr 的每一行都以 UTC 时间（ISO 8601，毫秒）开头。
-- 退出前向 stdout 写一行 `next_due_ms=<毫秒时间戳>`（取自动化与截图到期清理中较早的时间，没有则省略），
-  再以约定的空闲退出码退出；退出码定义在 `domain`，supervisor 与 daemon 共用。空闲退出不计入崩溃退避。
-- 到点时间只是唤醒提示：supervisor 不保存、不解析自动化；daemon 每次启动都从持久化的自动化重新计算。
+**三种状态**
+
+| 状态 | 进程 | 唤醒锁 | 何时进入 |
+|---|---|---|---|
+| 休眠 | 只有 supervisor | 无 | daemon 空闲退出后；开机后 daemon 做完开机任务 |
+| 工作 | supervisor + daemon（framework 辅助进程按需） | daemon 持有 | 「工作」集合非空 |
+| 待命 | supervisor + daemon | 无 | 「工作」集合为空，但 App 可见，或还在退出前的等待时间里 |
+
+- 「工作」集合由 daemon 的一个函数算出，元素是原因名：运行中的对话轮次和标题生成；Runtime 中未结束的任务、同步执行、
+  自动化执行、待执行的手动自动化；未完成的前端请求和反向请求。等待 `ask_user` 回答的轮次不算工作，状态已落盘，回答时由 App 唤醒。
+- 「App 可见」由 App 在 `ON_START` / `ON_STOP` 时上报（§6），连接断开即视为不可见。App 不可见就算前端已退出。
+- 状态或任一原因变化时，daemon 在 stderr 记一行：时间、状态、工作原因、App 是否可见。daemon 与 supervisor 写到 stderr 的
+  每一行都以 UTC 时间（ISO 8601，毫秒）开头。
+
+**唤醒：全部唤醒源都在 supervisor**
+
+supervisor 单线程，用一个 epoll 等下面几类事件，不做其他事；任何唤醒源出错都只记录、不退出（它退出后没有东西能重启它）：
+
+| 唤醒源 | 做法 | 启动原因 |
+|---|---|---|
+| App | 监听 abstract socket `<ModuleIdentity.socket_name>.wake`（正式版、调试版各不相同），只接受持有前端包数据目录的 uid | `wake` |
+| 到点 | 一个 `CLOCK_REALTIME_ALARM` timerfd，带 `TFD_TIMER_CANCEL_ON_SET`（系统时间被修改也唤醒，交给 daemon 重新计算），`EPOLLWAKEUP` 注册 | `alarm` |
+| 网络变化 | 只在 daemon 交接了 `watch=network` 时打开一个 netlink 路由 socket（`RTMGRP_LINK`、`RTMGRP_IPV4_ROUTE`、`RTMGRP_IPV6_ROUTE`），`EPOLLWAKEUP` 注册；收到消息后等 3 秒没有新消息（最多等 10 秒）再拉起一次，把一串变化合成一次 | `network` |
+| 开机 | `service.sh` 启动 supervisor 后立即拉起一次 | `boot` |
+| 崩溃 | daemon 非正常退出后按退避重启，重启前释放 daemon 的同名唤醒锁 | `restart` |
+
+- 从唤醒事件起，supervisor 持有内核唤醒源（`EPOLLWAKEUP`），直到 daemon 在 stdout 写出 `ready`；daemon 写 `ready` 之前
+  先算好「工作」集合并在需要时拿到自己的唤醒锁，两段之间没有空档。
+- daemon 运行期间 supervisor 关闭网络 socket，由 daemon 自己监听（daemon 已有同样的 netlink 监听）；同一时刻只有一方在听。
+- supervisor 不保存、不解析自动化：到点时间和是否监听网络都是 daemon 交接的提示，daemon 每次启动都从持久化状态重新计算。
+
+**启动后做什么**
+- `alarm`：Runtime 激活时把到点的自动化放进执行（成为工作），顺带做截图到期清理。
+- `network`：Runtime 取当前默认网络，与持久化的「上次默认网络」比较；变了才触发 `network.default_changed`，没变就什么都不做。
+  上次默认网络存在 Runtime 状态里（§5.3），daemon 运行中和休眠期间看到的变化都更新它。
+- `boot`：按下面的 `runtime.ready` 规则触发一次。
+- `wake`：等 App 连接。
+- 无论哪种原因，启动时都做一次截图到期清理。
+
+**回到休眠**
+- 「工作」集合为空、App 不可见，并保持一段时间后，daemon 交接并退出：
+  - 本实例里 App 可见过或 App 发过请求：60 秒（用户可能马上回来，免得反复冷启动）；
+  - 其余（到点、网络、开机、崩溃重启拉起的）：5 秒（给自动化连锁触发留一点余地），做完就走。
+  - 期间出现新工作或 App 变为可见，计时作废。
+- App 可见而没有工作时一直待命，不退出，也不持锁。
+- 交接：退出前向 stdout 写 `next_due_ms=<毫秒时间戳>`（自动化下次到点与截图到期中较早者，没有则省略）和 `watch=network`
+  （有启用的 `network.default_changed` 自动化时），再以空闲退出码退出；退出码定义在 `domain`，supervisor 与 daemon 共用。
+  空闲退出不计入崩溃退避。
+- 截图到期时间向后取整到整点再交接，避免为清理截图频繁唤醒。
 
 **唤醒锁**
 - daemon 只在「工作」集合非空时，通过 `/sys/power/wake_lock` 持有命名唤醒锁 `harnessgeek_<module_id>`，
-  保证锁屏后流式请求、命令、任务、自动化可以继续执行；只有「常驻」原因（App 可见、等待网络事件）时不持锁，
-  网络事件和闹钟自己会唤醒系统。daemon 崩溃时由 supervisor 在重启前释放同名锁。
-- 原因：2026-12-04 真机上 daemon 被闹钟拉起后持锁 8 小时 32 分，手机整夜没有休眠（HANDOFF 记录）。
+  保证锁屏后流式请求、命令、任务、自动化可以继续执行。待命和休眠都不持锁；到点和网络变化由内核唤醒源负责叫醒系统。
+- 工作里的等待（模型请求重试退避最多 15 分钟、无网络等待最多 10 分钟、自动化的延时步骤）照样持锁：它们都有上限，且属于用户要的工作。
+- daemon 崩溃时由 supervisor 在重启前释放同名锁。
+- 原因：2026-12-04 真机上 daemon 被闹钟拉起后持锁 8 小时 32 分，手机整夜没有休眠（HANDOFF 记录）；旧设计还会在启用网络触发时
+  让 daemon 常驻并持锁。
+
+**占用**
+- supervisor：单线程，不用异步运行时；只有 wake socket、timerfd、daemon 的 stdout 管道、子进程信号和（按需）netlink socket 几个描述符；
+  等待时不设超时，不轮询。
+- daemon：主循环由事件唤醒（§5.3），不按固定间隔轮询；framework 辅助进程按需启停（§2 表）；工具进程随调用结束。
+- App：不常驻后台服务；不可见时不主动唤醒 daemon，只在反向请求时由 daemon 拉起短时前台服务（§6）。
+
+**验收（真机）**
+- 休眠 10 分钟：只有 supervisor，`/proc/<pid>/status` 的 `voluntary_ctxt_switches` 不增长（没有唤醒源触发时），
+  `/sys/power/wake_lock` 里没有本模块的锁；supervisor 匿名内存不超过 1MB。
+- 熄屏一夜（有一个每小时的自动化）：电量历史里系统正常休眠，本模块唤醒锁累计时间约等于自动化实际执行时间。
+- 闹钟拉起且没有到点的工作：daemon 在 10 秒内退出。网络切换（Wi-Fi 开关）：有网络触发的自动化时执行一次，没有时 daemon 不启动。
+- App 退到后台、没有工作：60 秒后 daemon 退出；回到 App 后 1 秒内显示后台正常（冷启动耗时写进 §11）。
 
 **`runtime.ready` 事件（语义变更）**
 - 只在本次开机的第一个 Runtime 实例激活时触发（按上一个实例记下的开机 id 判断）；同一次开机里的按需启动、
@@ -81,7 +129,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `runtime` | 保留工具实现、自动化、任务；删除 `mcp_listener`、`tunnel`、非 root 宿主（`ApkRuntime`）和非 root 能力来源（§10）；状态以内存为准（§5.3）；`mcp` 中端口协议部分删除，工具定义生成和出错提示保留给 Agent；命令新增运行中输出的读取；自动化引擎通过一个 port 调用「智能体」步骤（由 daemon 装配，避免 runtime 依赖 agent） |
 | `persistence` | 保留；原子写入接口公开给 agent 使用 |
 | `daemon` | 保留；去掉 MCP、通道相关的启动和设置；前端链路按 §6 扩展；空闲退出、唤醒锁、启动原因 |
-| `supervisor` | 扩展：唤醒 socket、闹钟 timerfd、启动原因、空闲退出码、到点时间接收；数据根改用 `domain` 的函数 |
+| `supervisor` | 扩展：唤醒 socket、闹钟 timerfd、按需的 netlink 网络监听、启动原因、空闲退出码、到点时间和监听项的接收；数据根改用 `domain` 的函数 |
 | `app_native` | 只有两个可执行文件：`exec_guard` 和 `apk-keygen`（依赖 rcgen） |
 | `agent`（新增） | 见 §4 |
 
@@ -301,7 +349,8 @@ sessions/<会话 id>/
 - daemon 是唯一持有者：Runtime 激活时从磁盘读一次，之后以内存为准；每次提交先改内存副本，原子写入成功后才替换内存，
   写入失败时内存不变、错误上报。不再在每次读取时重新解析文件。
 - 保留期：终态的任务和自动化执行记录保留 7 天，且最多 200 条（先删最旧的）；请求去重记录过期即删。清理在提交时顺带完成，不另设定时器。
-- daemon 主循环由事件唤醒（前端请求、任务结束、可见性变化、到点、截图到期），不按固定间隔轮询。
+- daemon 主循环由事件唤醒（前端请求、任务结束、可见性变化、到点、截图到期、退出等待计时），不按固定间隔轮询。
+- Runtime 状态里记「上次默认网络」，供休眠期间的网络变化判断是否真的变了（§2.1）。
 - 原因：真机上 `runtime-state.json` 已有 1.29MB、434 条任务从未清理，而 daemon 每秒整份读取解析一次。
 
 ## 6. App 与 daemon 的链路
@@ -517,7 +566,7 @@ App → 页面
 |---|---|---|
 | D8 | 能力来源 | 只做 root 后端，删除非 root 宿主和能力来源，屏幕只用坐标（§1、§10） |
 | D9 | Runtime 状态 | 内存为准、写透落盘，终态记录限期清理，主循环事件驱动（§5.3） |
-| D10 | 唤醒锁 | 只在有工作时持有，常驻不持锁，原因集合带时间记日志（§2.1） |
+| D10 | 唤醒锁与生命周期 | 只在有工作时持有；全部唤醒源（App、到点、网络变化）移到 supervisor，daemon 不再为监听常驻；非 App 拉起的实例做完 5 秒就退，App 用过的 60 秒；辅助进程按需启停（§2.1，所有者要求最小占用保活后重新设计） |
 | D11 | 大输出 | 去掉文本的 data_ref，命令长输出存文件给路径，读取按字符边界截断（§4.4） |
 | D12 | agent 模块 | `host.rs` 按职责拆分（§4） |
 | D13 | 对话页渲染 | 消息列表用 WebView 复用 chat-demo，Compose 保留其余界面（§6.1、§9） |
