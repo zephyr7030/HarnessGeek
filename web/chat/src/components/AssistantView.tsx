@@ -1,5 +1,6 @@
 // Waiting dots keyframes & layout adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
 import { memo, useState } from "react";
+import clsx from "clsx";
 import type { JsonValue } from "../bridge.ts";
 import { Markdown } from "../markdown/Markdown.tsx";
 import type { ChatStrings } from "../strings.ts";
@@ -25,9 +26,11 @@ function prettyJson(value: JsonValue): string {
 const ThinkingView = memo(function ThinkingView({
   item,
   strings,
+  onUpdate,
 }: {
   item: ThinkingItem;
   strings: ChatStrings;
+  onUpdate?: () => void;
 }) {
   const [open, setOpen] = useState(item.live);
   const label = item.live
@@ -39,10 +42,26 @@ const ThinkingView = memo(function ThinkingView({
   return (
     <div className="thinking-block">
       <button type="button" className="collapse-header" onClick={() => setOpen((v) => !v)}>
-        <span>{label}</span>
+        <span className={clsx("thinking-title", item.live && "thinking-shimmer")}>{label}</span>
         <span className="chevron">{open ? "\u25be" : "\u25b8"}</span>
       </button>
-      {open ? <div className="thinking-body">{item.text}</div> : null}
+      {open ? (
+        <div className="thinking-body-wrap">
+          <span className="thinking-dot">
+            <span className={clsx("thinking-dot-inner", !item.live && "inactive")} />
+          </span>
+          <div className="thinking-content">
+            <Markdown
+              content={item.text}
+              loading={item.live}
+              cacheKey={item.key}
+              disableLink
+              strings={strings}
+              onUpdate={onUpdate}
+            />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -219,13 +238,21 @@ const EndedView = memo(function EndedView({
 const ReplyView = memo(function ReplyView({
   item,
   strings,
+  onUpdate,
 }: {
   item: ReplyItem;
   strings: ChatStrings;
+  onUpdate?: () => void;
 }) {
   return (
     <div className="reply-block">
-      <Markdown content={item.text} loading={item.live} cacheKey={item.key} strings={strings} />
+      <Markdown
+        content={item.text}
+        loading={item.live}
+        cacheKey={item.key}
+        strings={strings}
+        onUpdate={onUpdate}
+      />
       {!item.complete && !item.live ? <div className="reply-incomplete">{strings.incomplete}</div> : null}
     </div>
   );
@@ -236,11 +263,13 @@ const FoldedView = memo(function FoldedView({
   sessionId,
   imageRevision,
   strings,
+  onUpdate,
 }: {
   item: FoldedItem;
   sessionId: string | null;
   imageRevision: number;
   strings: ChatStrings;
+  onUpdate?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -258,6 +287,7 @@ const FoldedView = memo(function FoldedView({
               sessionId={sessionId}
               imageRevision={imageRevision}
               strings={strings}
+              onUpdate={onUpdate}
             />
           ))}
         </div>
@@ -271,11 +301,13 @@ export const ChatItemRow = memo(function ChatItemRow({
   sessionId,
   imageRevision,
   strings,
+  onUpdate,
 }: {
   item: ChatViewItem;
   sessionId: string | null;
   imageRevision: number;
   strings: ChatStrings;
+  onUpdate?: () => void;
 }) {
   switch (item.type) {
     case "user":
@@ -288,9 +320,9 @@ export const ChatItemRow = memo(function ChatItemRow({
         />
       );
     case "thinking":
-      return <ThinkingView item={item} strings={strings} />;
+      return <ThinkingView item={item} strings={strings} onUpdate={onUpdate} />;
     case "reply":
-      return <ReplyView item={item} strings={strings} />;
+      return <ReplyView item={item} strings={strings} onUpdate={onUpdate} />;
     case "tool":
       return (
         <ToolView
@@ -313,6 +345,7 @@ export const ChatItemRow = memo(function ChatItemRow({
           sessionId={sessionId}
           imageRevision={imageRevision}
           strings={strings}
+          onUpdate={onUpdate}
         />
       );
   }
