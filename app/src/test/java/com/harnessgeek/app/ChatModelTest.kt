@@ -136,4 +136,30 @@ class ChatModelTest {
         assertEquals("completed", ChatViewModel.highestStatusLight(listOf(sessions[3], sessions[4])))
         assertNull(ChatViewModel.highestStatusLight(listOf(sessions[4])))
     }
+
+    @Test
+    fun provider_url_analysis_recognizes_vendors_and_strips_endpoint_paths() {
+        val oai = analyzeProviderUrl("https://api.openai.com/v1/chat/completions/")
+        assertEquals("https://api.openai.com/v1", oai.normalizedUrl)
+        assertEquals("openai", oai.detectedProtocol)
+        assertEquals("OpenAI", oai.recognizedVendor)
+
+        val ant = analyzeProviderUrl("https://api.anthropic.com/v1/messages")
+        assertEquals("https://api.anthropic.com", ant.normalizedUrl)
+        assertEquals("anthropic", ant.detectedProtocol)
+        assertEquals("Anthropic", ant.recognizedVendor)
+
+        val gem = analyzeProviderUrl("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent")
+        assertEquals("https://generativelanguage.googleapis.com/v1beta", gem.normalizedUrl)
+        assertEquals("gemini", gem.detectedProtocol)
+        assertEquals("Gemini", gem.recognizedVendor)
+
+        val gemOpenAi = analyzeProviderUrl("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", gemOpenAi.normalizedUrl)
+        assertEquals("openai", gemOpenAi.detectedProtocol)
+
+        val custom = analyzeProviderUrl("https://proxy.example.com/custom/chat/completions", "openai")
+        assertEquals("https://proxy.example.com/custom", custom.normalizedUrl)
+        assertNull(custom.detectedProtocol)
+    }
 }

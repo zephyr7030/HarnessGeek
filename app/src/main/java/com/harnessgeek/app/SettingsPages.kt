@@ -1,46 +1,51 @@
 package com.harnessgeek.app
 
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Checkbox
-import android.text.format.Formatter
-import android.content.Intent
-import java.io.IOException
-import android.net.Uri
-import androidx.annotation.StringRes
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -51,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,8 +65,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import java.net.URI
+import androidx.compose.material3.Checkbox
+import android.text.format.Formatter
+import android.content.Intent
+import java.io.IOException
+import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -481,10 +495,73 @@ fun ProvidersPage(viewModel: SettingsViewModel, edit: (Int) -> Unit, back: () ->
         LazyColumn {
             items(state.providers.size) { index ->
                 val provider = state.providers[index]
-                Entry(provider.name, "${protocolLabel(provider.protocol)} · ${provider.models.joinToString { it.name }}") { edit(index) }
+                Entry(provider.name, providerStatusSummary(provider)) { edit(index) }
             }
         }
     }
+}
+
+@Composable
+private fun providerStatusSummary(provider: ProviderInfo): String {
+    if (!provider.apiKeySet) return stringResource(R.string.provider_status_no_key)
+    val total = provider.models.size
+    if (total == 0) return stringResource(R.string.provider_status_no_models)
+    val ready = provider.availableModels.size
+    val pending = total - ready
+    return when {
+        pending > 0 && ready > 0 -> stringResource(R.string.provider_status_mixed, ready, pending)
+        pending > 0 -> stringResource(R.string.provider_status_pending_only, pending)
+        else -> stringResource(R.string.provider_status_ready, ready)
+    }
+}
+
+internal data class ProviderUrlAnalysis(
+    val normalizedUrl: String,
+    val detectedProtocol: String?,
+    val recognizedVendor: String?,
+)
+
+private val GEMINI_METHOD_SUFFIX = Regex("""/models/[^/:]+:(?:streamGenerateContent|generateContent)$""")
+
+/**
+ * Strips pasted API endpoint suffixes (like `/chat/completions`, `/v1/messages`, `:generateContent`)
+ * and infers protocol + vendor label from known provider hostnames (ui.md §4).
+ */
+internal fun analyzeProviderUrl(raw: String, currentProtocol: String = "openai"): ProviderUrlAnalysis {
+    var url = raw.trim().trimEnd('/')
+    val uri = runCatching { URI(url) }.getOrNull()
+    val host = uri?.host?.lowercase().orEmpty()
+    val rawPath = uri?.path?.lowercase().orEmpty()
+
+    val (detectedProtocol, vendor) = when {
+        host == "opencode.ai" && "/go/" in rawPath -> "openai" to "OpenCode Go"
+        host == "opencode.ai" -> "openai" to "OpenCode Zen"
+        host == "api.deepseek.com" || host.endsWith(".deepseek.com") -> "openai" to "DeepSeek"
+        host == "api.openai.com" || host.endsWith(".openai.com") -> "openai" to "OpenAI"
+        host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "openai" to "OpenRouter"
+        host == "api.groq.com" -> "openai" to "OpenAI"
+        host == "api.mistral.ai" -> "openai" to "OpenAI"
+        host == "api.x.ai" -> "openai" to "OpenAI"
+        host == "api.anthropic.com" || host.endsWith(".anthropic.com") -> "anthropic" to "Anthropic"
+        host == "generativelanguage.googleapis.com" || host == "aiplatform.googleapis.com" ->
+            if ("/openai" in rawPath) "openai" to "OpenAI" else "gemini" to "Gemini"
+        else -> null to null
+    }
+
+    val effectiveProtocol = detectedProtocol ?: currentProtocol
+    url = url.replace(GEMINI_METHOD_SUFFIX, "")
+    val suffixes = when (effectiveProtocol) {
+        "anthropic" -> listOf("/v1/messages", "/v1/complete", "/messages", "/v1/models", "/models", "/v1")
+        "gemini" -> listOf("/models")
+        else -> listOf("/chat/completions", "/completions", "/responses", "/models")
+    }
+    for (suffix in suffixes) {
+        if (url.endsWith(suffix, ignoreCase = true)) {
+            url = url.dropLast(suffix.length).trimEnd('/')
+            break
+        }
+    }
+    return ProviderUrlAnalysis(url, detectedProtocol, vendor)
 }
 
 private fun protocolLabel(protocol: String) = when (protocol) {
@@ -529,31 +606,98 @@ private val ProviderPresets = listOf(
 private data class ModelLookup(val protocol: String, val baseUrl: String, val key: String)
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
+private fun ProtocolCards(
+    selected: String,
+    select: (String) -> Unit,
+) {
+    Text(
+        stringResource(R.string.provider_protocol),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PROTOCOLS.forEach { value ->
+            val titleRes = when (value) {
+                "anthropic" -> R.string.provider_protocol_anthropic
+                "gemini" -> R.string.provider_protocol_gemini
+                else -> R.string.provider_protocol_openai
+            }
+            val descRes = when (value) {
+                "anthropic" -> R.string.provider_protocol_anthropic_desc
+                "gemini" -> R.string.provider_protocol_gemini_desc
+                else -> R.string.provider_protocol_openai_desc
+            }
+            val isSelected = selected == value
+            OutlinedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(selected = isSelected, role = Role.RadioButton) { select(value) },
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = isSelected, onClick = null)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(titleRes), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(descRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val existing = state.providers.getOrNull(index)
+    val isNew = existing == null
+    var step by remember { mutableIntStateOf(if (isNew) 1 else 0) }
+    var selectedPreset by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var protocol by remember { mutableStateOf(existing?.protocol ?: "openai") }
     var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
     var apiKey by remember { mutableStateOf("") }
+    var recognizedVendor by remember { mutableStateOf<String?>(null) }
     val models = remember { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
     var deleting by remember { mutableStateOf(false) }
     var lookup by remember { mutableStateOf<ModelLookup?>(null) }
     var fetchFailure by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
-    var selected by remember { mutableStateOf(index >= 0) }
-    var custom by remember { mutableStateOf(index >= 0) }
+
+    val effectiveName = name.trim().ifEmpty {
+        if (isNew) selectedPreset ?: protocolLabel(protocol) else ""
+    }
     val needsKey = existing == null || !existing.apiKeySet
     val addressValid = baseUrl.startsWith("https://") || baseUrl.startsWith("http://")
-    val duplicate = state.providers.any { it.name == name && it.name != existing?.name }
-    val valid = name.isNotBlank() && '/' !in name && !duplicate && addressValid &&
-        models.all { it.name.isNotBlank() && !it.limitsConflict } &&
-        models.map { it.name }.toSet().size == models.size && (!needsKey || apiKey.isNotEmpty())
+    val duplicate = state.providers.any { it.name == effectiveName && it.name != existing?.name }
+    val credentialsValid = effectiveName.isNotBlank() && '/' !in effectiveName && !duplicate && addressValid && (!needsKey || apiKey.isNotEmpty())
+    val modelsValid = models.all { it.name.isNotBlank() && !it.limitsConflict } && models.map { it.name }.toSet().size == models.size
+    val valid = credentialsValid && modelsValid
+
+    fun switchProtocol(next: String, clearRecognition: Boolean) {
+        protocol = next
+        if (clearRecognition) recognizedVendor = null
+        lookup = null
+        models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(next)) it else it.copy(thinking = "none") }
+    }
+
     fun fetch(key: String = apiKey) {
         fetchFailure = null
         lookup = ModelLookup(protocol, baseUrl, key)
     }
+
     LaunchedEffect(lookup) {
         val request = lookup ?: return@LaunchedEffect
         viewModel.fetchModels(request.protocol, request.baseUrl, request.key, existing?.name) { found, cause, message ->
@@ -562,60 +706,263 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
             if (found == null) fetchFailure = cause to message else offered = found
         }
     }
-    if (!selected) {
-        Page(stringResource(R.string.settings_provider_add), back, viewModel) {
-            LazyColumn {
-                items(ProviderPresets, key = { it.name }) { preset ->
-                    Entry(preset.name, protocolLabel(preset.protocol)) {
-                        name = preset.name
-                        protocol = preset.protocol
-                        baseUrl = preset.url
-                        selected = true
-                    }
-                }
-                item { Entry(stringResource(R.string.provider_custom)) { custom = true; selected = true } }
-            }
+
+    if (isNew && step == 2) {
+        BackHandler {
+            step = 1
+            lookup = null
         }
-        return
     }
+
+    val navigateBack: () -> Unit = {
+        if (isNew && step == 2) {
+            step = 1
+            lookup = null
+        } else {
+            back()
+        }
+    }
+
+    val saveProvider: () -> Unit = {
+        viewModel.saveProvider(
+            index,
+            ProviderDraft(existing?.name, effectiveName, protocol, baseUrl.trim(), apiKey, existing?.apiKeySet ?: false, models.toList()),
+            back,
+        )
+    }
+
     Page(
         existing?.name ?: stringResource(R.string.settings_provider_add),
-        back,
+        navigateBack,
         viewModel,
         actions = {
             if (existing != null) IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
-            TextButton(enabled = valid, onClick = {
-                viewModel.saveProvider(
-                    index,
-                    ProviderDraft(existing?.name, name.trim(), protocol, baseUrl.trim(), apiKey, existing?.apiKeySet ?: false, models.toList()),
-                    back,
-                )
-            }) { Text(stringResource(R.string.action_save)) }
+            if (!isNew || step == 2) {
+                TextButton(enabled = valid, onClick = saveProvider) { Text(stringResource(R.string.action_save)) }
+            }
         },
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
-            if (duplicate) {
-                Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
-            }
-            if (custom) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    PROTOCOLS.forEachIndexed { position, value ->
-                        SegmentedButton(
-                            selected = protocol == value,
+            if (isNew && step == 1) {
+                Text(
+                    stringResource(R.string.provider_presets),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ProviderPresets, key = { it.name }) { preset ->
+                        val active = selectedPreset == preset.name
+                        FilterChip(
+                            selected = active,
                             onClick = {
-                                protocol = value
-                                lookup = null
-                                models.replaceAll { if (it.thinking in THINKING_STYLES.getValue(value)) it else it.copy(thinking = "none") }
+                                if (active) {
+                                    selectedPreset = null
+                                } else {
+                                    selectedPreset = preset.name
+                                    name = preset.name
+                                    baseUrl = preset.url
+                                    recognizedVendor = null
+                                    switchProtocol(preset.protocol, clearRecognition = true)
+                                }
                             },
-                            shape = SegmentedButtonDefaults.itemShape(position, PROTOCOLS.size),
-                        ) { Text(protocolLabel(value)) }
+                            label = { Text(preset.name) },
+                        )
                     }
                 }
+                if (selectedPreset != null) {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(selectedPreset.orEmpty(), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { selectedPreset = null }) {
+                                    Text(stringResource(R.string.provider_switch_to_manual))
+                                }
+                            }
+                            Text(baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
+                    if (duplicate) {
+                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                    }
+                    EditableValue(
+                        stringResource(R.string.provider_api_key),
+                        apiKey,
+                        { apiKey = it.trim() },
+                        display = if (apiKey.isNotEmpty()) "••••••••" else "",
+                        supporting = stringResource(if (apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
+                        keyboardType = KeyboardType.Password,
+                    )
+                } else {
+                    Text(
+                        stringResource(R.string.provider_manual_entry),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    ProtocolCards(selected = protocol) { switchProtocol(it, clearRecognition = true) }
+                    recognizedVendor?.let { vendor ->
+                        Text(
+                            stringResource(R.string.provider_recognized_vendor, vendor),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    EditableValue(
+                        stringResource(R.string.provider_name),
+                        name,
+                        { name = it.trim() },
+                        supporting = stringResource(R.string.provider_name_optional_hint, protocolLabel(protocol)),
+                        valid = { true },
+                    )
+                    if (duplicate) {
+                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                    }
+                    EditableValue(
+                        stringResource(R.string.provider_base_url),
+                        baseUrl,
+                        { input ->
+                            val analyzed = analyzeProviderUrl(input, protocol)
+                            baseUrl = analyzed.normalizedUrl
+                            if (analyzed.detectedProtocol != null) {
+                                switchProtocol(analyzed.detectedProtocol, clearRecognition = false)
+                                recognizedVendor = analyzed.recognizedVendor
+                            } else {
+                                recognizedVendor = null
+                            }
+                        },
+                        supporting = stringResource(when (protocol) {
+                            "anthropic" -> R.string.provider_base_url_anthropic
+                            "gemini" -> R.string.provider_base_url_gemini
+                            else -> R.string.provider_base_url_openai
+                        }),
+                        keyboardType = KeyboardType.Uri,
+                        valid = { it.trim().startsWith("https://") || it.trim().startsWith("http://") },
+                    )
+                    EditableValue(
+                        stringResource(R.string.provider_api_key),
+                        apiKey,
+                        { apiKey = it.trim() },
+                        display = if (apiKey.isNotEmpty()) "••••••••" else "",
+                        supporting = stringResource(if (apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
+                        keyboardType = KeyboardType.Password,
+                    )
+                }
+                Button(
+                    enabled = credentialsValid,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        step = 2
+                        offered = null
+                        fetch()
+                    },
+                ) { Text(stringResource(R.string.provider_next_fetch_models)) }
+            } else if (isNew && step == 2) {
+                when {
+                    lookup != null -> {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(stringResource(R.string.provider_models_fetching))
+                        }
+                    }
+                    fetchFailure != null -> {
+                        val (cause, message) = fetchFailure!!
+                        OutlinedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    listOfNotNull(causeText(cause), message).joinToString("\n"),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = navigateBack) { Text(stringResource(R.string.provider_back_edit)) }
+                                    Button(onClick = { fetch() }) { Text(stringResource(R.string.provider_retry_fetch)) }
+                                }
+                            }
+                        }
+                    }
+                    offered != null -> {
+                        val list = offered.orEmpty()
+                        if (list.isEmpty()) {
+                            Text(
+                                stringResource(R.string.provider_models_empty),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    stringResource(R.string.provider_models_found, list.size),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val allChosen = list.all { candidate -> models.any { it.name == candidate.name } }
+                                TextButton(onClick = {
+                                    if (allChosen) {
+                                        val offeredNames = list.mapTo(HashSet()) { it.name }
+                                        models.removeAll { it.name in offeredNames }
+                                    } else {
+                                        val presentNames = models.mapTo(HashSet()) { it.name }
+                                        list.filterNot { it.name in presentNames }.forEach { models += it }
+                                    }
+                                }) {
+                                    Text(stringResource(if (allChosen) R.string.provider_clear_selection else R.string.provider_select_all))
+                                }
+                            }
+                            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                                list.forEach { candidate ->
+                                    val checked = models.any { it.name == candidate.name }
+                                    val toggle: () -> Unit = {
+                                        if (checked) models.removeAll { it.name == candidate.name }
+                                        else models += candidate
+                                    }
+                                    ListItem(
+                                        headlineContent = { Text(candidate.name) },
+                                        supportingContent = {
+                                            val limits = if (candidate.limitsValid) {
+                                                stringResource(R.string.provider_model_limits, candidate.contextWindow / 1000, candidate.maxOutput / 1000)
+                                            } else {
+                                                stringResource(R.string.model_limits_pending)
+                                            }
+                                            Text(listOfNotNull(limits, thinkingLabel(candidate.thinking).takeIf { candidate.thinking != "none" }).joinToString(" · "))
+                                        },
+                                        leadingContent = { Checkbox(checked = checked, onCheckedChange = { toggle() }) },
+                                        modifier = Modifier.clickable(onClick = toggle),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.provider_selected_models, models.size),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0, thinkingEnabled = state.defaultThinkingEnabled) }) {
+                        Text(stringResource(R.string.provider_model_add))
+                    }
+                }
+                models.forEachIndexed { position, model ->
+                    ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+                }
+            } else {
+                EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
+                if (duplicate) {
+                    Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                }
+                ProtocolCards(selected = protocol) { switchProtocol(it, clearRecognition = true) }
                 EditableValue(
                     stringResource(R.string.provider_base_url),
                     baseUrl,
-                    { baseUrl = it.trim(); lookup = null },
+                    { input ->
+                        baseUrl = analyzeProviderUrl(input, protocol).normalizedUrl
+                        lookup = null
+                    },
                     supporting = stringResource(when (protocol) {
                         "anthropic" -> R.string.provider_base_url_anthropic
                         "gemini" -> R.string.provider_base_url_gemini
@@ -624,49 +971,51 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                     keyboardType = KeyboardType.Uri,
                     valid = { it.trim().startsWith("https://") || it.trim().startsWith("http://") },
                 )
-            }
-            EditableValue(
-                stringResource(R.string.provider_api_key),
-                apiKey,
-                { key ->
-                    apiKey = key.trim()
-                    if (index < 0 && addressValid) fetch(apiKey) else lookup = null
-                },
-                display = if (apiKey.isNotEmpty() || !needsKey) "••••••••" else "",
-                supporting = stringResource(if (needsKey && apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
-                keyboardType = KeyboardType.Password,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                TextButton(
-                    enabled = addressValid && (apiKey.isNotEmpty() || !needsKey) && lookup == null,
-                    onClick = { fetch() },
-                ) { Text(stringResource(if (lookup != null) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
-                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0, thinkingEnabled = state.defaultThinkingEnabled) }) {
-                    Text(stringResource(R.string.provider_model_add))
-                }
-            }
-            fetchFailure?.let { (cause, message) ->
-                Text(
-                    listOfNotNull(causeText(cause), message).joinToString("\n"),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
+                EditableValue(
+                    stringResource(R.string.provider_api_key),
+                    apiKey,
+                    { key ->
+                        apiKey = key.trim()
+                        lookup = null
+                    },
+                    display = if (apiKey.isNotEmpty() || !needsKey) "••••••••" else "",
+                    supporting = stringResource(if (needsKey && apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
+                    keyboardType = KeyboardType.Password,
                 )
-            }
-            models.forEachIndexed { position, model ->
-                ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = addressValid && (apiKey.isNotEmpty() || !needsKey) && lookup == null,
+                        onClick = { fetch() },
+                    ) { Text(stringResource(if (lookup != null) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
+                    TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0, thinkingEnabled = state.defaultThinkingEnabled) }) {
+                        Text(stringResource(R.string.provider_model_add))
+                    }
+                }
+                fetchFailure?.let { (cause, message) ->
+                    Text(
+                        listOfNotNull(causeText(cause), message).joinToString("\n"),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                models.forEachIndexed { position, model ->
+                    ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+                }
             }
         }
     }
-    offered?.let { list ->
-        ModelPicker(
-            offered = list,
-            present = models.map { it.name }.toSet(),
-            close = { offered = null },
-        ) { chosen ->
-            offered = null
-            fetchFailure = null
-            models += chosen
+    if (!isNew) {
+        offered?.let { list ->
+            ModelPicker(
+                offered = list,
+                present = models.map { it.name }.toSet(),
+                close = { offered = null },
+            ) { chosen ->
+                offered = null
+                fetchFailure = null
+                models += chosen
+            }
         }
     }
     if (deleting && existing != null) {
@@ -773,7 +1122,7 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
             // The daemon refuses limits like these; saying which model keeps the user from hunting for it.
             if (!model.limitsValid) {
                 Text(
-                    stringResource(if (model.limitsConflict) R.string.model_limits_invalid else R.string.provider_model_limits_unknown),
+                    stringResource(if (model.limitsConflict) R.string.model_limits_invalid else R.string.model_limits_pending),
                     color = if (model.limitsConflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall,
                 )
