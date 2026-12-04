@@ -4,12 +4,28 @@ pub const DAEMON_IDLE_EXIT: u8 = 42;
 pub const ACTIVE_DAEMON_WAKE_SOCKET: &str = "daemon-wake.sock";
 pub const DAEMON_READY_LINE: &str = "ready";
 pub const DAEMON_NEXT_DUE_PREFIX: &str = "next_due_ms=";
+pub const DAEMON_WATCH_NETWORK_LINE: &str = "watch=network";
+pub const DAEMON_ACTIVE_DUE_PREFIX: &str = "active_due_ms=";
+pub const DAEMON_MAINTENANCE_DUE_PREFIX: &str = "maintenance_due_ms=";
+pub const SUPERVISOR_ALARM_ENV: &str = "HARNESSGEEK_SUPERVISOR_ALARM";
+pub const DAEMON_APP_WAKE: u8 = 1;
+pub const DAEMON_ALARM_WAKE: u8 = 2;
+/// Linux rtnetlink multicast group IDs for link, IPv4 route and IPv6 route notifications.
+pub const ROUTE_NOTIFICATION_GROUPS: [u32; 3] = [1, 7, 11];
+
+pub fn route_notification_mask() -> u32 {
+    ROUTE_NOTIFICATION_GROUPS
+        .into_iter()
+        .map(|group| 1 << (group - 1))
+        .fold(0, |mask, group| mask | group)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DaemonStart {
     Boot,
     Wake,
     Alarm,
+    Network,
     Restart,
 }
 
@@ -19,13 +35,20 @@ impl DaemonStart {
             Self::Boot => "boot",
             Self::Wake => "wake",
             Self::Alarm => "alarm",
+            Self::Network => "network",
             Self::Restart => "restart",
         }
     }
 
     pub fn from_argument(reason: &str) -> Option<Self> {
-        [Self::Boot, Self::Wake, Self::Alarm, Self::Restart]
-            .into_iter()
-            .find(|start| start.argument() == reason)
+        [
+            Self::Boot,
+            Self::Wake,
+            Self::Alarm,
+            Self::Network,
+            Self::Restart,
+        ]
+        .into_iter()
+        .find(|start| start.argument() == reason)
     }
 }

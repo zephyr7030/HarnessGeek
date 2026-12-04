@@ -74,9 +74,10 @@ where
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
         let wall_now = timestamp_instant(&timestamp)?;
-        self.state_transition(crate::core::history_millis(&timestamp)?, |state, capability| {
-            admit_due(state, capability, automation_id, &timestamp, wall_now)
-        })
+        self.state_transition(
+            crate::core::history_millis(&timestamp)?,
+            |state, capability| admit_due(state, capability, automation_id, &timestamp, wall_now),
+        )
         .await
     }
 
@@ -100,9 +101,10 @@ where
         automation_id: &AutomationId,
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
-        self.state_transition(crate::core::history_millis(&timestamp)?, |state, capability| {
-            admit_requested(state, capability, automation_id, &timestamp)
-        })
+        self.state_transition(
+            crate::core::history_millis(&timestamp)?,
+            |state, capability| admit_requested(state, capability, automation_id, &timestamp),
+        )
         .await
     }
 
@@ -217,6 +219,38 @@ where
             );
         }
         Ok(admissions)
+    }
+
+    pub(crate) async fn observe_default_network(
+        &self,
+        observed: crate::DefaultNetwork,
+        facts: BTreeMap<String, ScalarValue>,
+        timestamp: String,
+    ) -> Result<Vec<AutomationAdmission>, DomainError> {
+        let now_ms = crate::core::history_millis(&timestamp)?;
+        self.state_transition(now_ms, |state, capability| {
+            if state.last_default_network.as_ref() == Some(&observed) {
+                return Ok((Vec::new(), false));
+            }
+            let previous = state.last_default_network.replace(observed);
+            let event = crate::NETWORK_DEFAULT_CHANGED_EVENT;
+            let mut admissions = Vec::new();
+            if previous.is_some() {
+                let candidates = state
+                    .automations
+                    .iter()
+                    .filter(|record| accepts_event(record, event, &facts))
+                    .map(|record| record.automation.automation_id.clone())
+                    .collect::<Vec<_>>();
+                for automation_id in candidates {
+                    let (admission, _) =
+                        admit_event(state, capability, &automation_id, event, &facts, &timestamp)?;
+                    admissions.push(admission);
+                }
+            }
+            Ok((admissions, true))
+        })
+        .await
     }
 }
 

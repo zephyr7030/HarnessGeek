@@ -3,6 +3,7 @@
 use crate::{
     HelperFamily,
     command::{PackageRootPrimitive, RootCommandGuard},
+    magisk_host::FrameworkProvider,
     unix_transport::{receive_json_cancellable, send_json},
 };
 use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
@@ -20,7 +21,7 @@ use std::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -57,7 +58,11 @@ impl HelperConnection {
             .name("helper-disconnect".to_owned())
             .spawn(move || {
                 // A zero event mask reports hangup and errors without consuming replies.
-                let mut fd = libc::pollfd { fd: monitor.as_raw_fd(), events: 0, revents: 0 };
+                let mut fd = libc::pollfd {
+                    fd: monitor.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                };
                 loop {
                     if unsafe { libc::poll(&mut fd, 1, -1) } >= 0
                         || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
@@ -68,7 +73,11 @@ impl HelperConnection {
                 }
             })
             .map_err(|error| {
-                DomainError::os(ErrorCode::IoError, "cannot start helper socket watcher", &error)
+                DomainError::os(
+                    ErrorCode::IoError,
+                    "cannot start helper socket watcher",
+                    &error,
+                )
             })?;
         Ok(Self {
             stream: Mutex::new(stream),
@@ -164,61 +173,21 @@ fn helper_unavailable() -> DomainError {
     )
 }
 
+/// Admitted Android work borrows a helper generation for the duration of each operation.
 #[derive(Clone)]
-struct PublishedHelper {
-    connection: Arc<HelperConnection>,
-    jar: PathBuf,
-}
-
-/// The shared handle through which admitted Magisk Android work reaches the live helper
-/// generation. The host publishes a helper after Hello and withdraws it on loss.
-#[derive(Clone)]
-pub(crate) struct HelperPort {
-    helper: Arc<Mutex<Option<PublishedHelper>>>,
-    denied: Arc<[AtomicBool; 3]>,
-    lifecycle: Arc<crate::recycle::Recycle>,
-}
+pub(crate) struct HelperPort(Arc<FrameworkProvider>);
 
 impl HelperPort {
-    pub(crate) fn new(lifecycle: Arc<crate::recycle::Recycle>) -> Self {
-        Self {
-            helper: Arc::default(),
-            denied: Arc::default(),
-            lifecycle,
-        }
-    }
-
-    pub(crate) fn publish(&self, connection: Arc<HelperConnection>, jar: PathBuf) {
-        for denied in self.denied.iter() {
-            denied.store(false, Ordering::Release);
-        }
-        if let Ok(mut helper) = self.helper.lock() {
-            *helper = Some(PublishedHelper { connection, jar });
-        }
-    }
-
-    pub(crate) fn withdraw(&self) {
-        if let Ok(mut helper) = self.helper.lock() {
-            *helper = None;
-        }
-    }
-
-    /// Whether an operation of [family] was denied since the last call; the host re-probes it.
-    pub(crate) fn take_denial(&self, family: HelperFamily) -> bool {
-        self.denied[family.index()].swap(false, Ordering::AcqRel)
-    }
-
-    fn published(&self) -> Result<PublishedHelper, DomainError> {
-        self.helper
-            .lock()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "helper port lock failed"))?
-            .clone()
-            .ok_or_else(helper_unavailable)
+    pub(crate) fn new(provider: Arc<FrameworkProvider>) -> Self {
+        Self(provider)
     }
 
     fn request(&self, family: HelperFamily, request: Value) -> Result<Value, DomainError> {
-        let result = self.published()?.connection.request(&request);
-        self.observe_denial(family, &result);
+        let usage = self.0.acquire(Some(family))?;
+        let result = usage.connection.request(&request);
+        if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
+            usage.denied(family);
+        }
         result
     }
 
@@ -228,25 +197,29 @@ impl HelperPort {
         input: &Value,
         claim: &LocalExecutionClaim,
     ) -> Result<Value, DomainError> {
-        let jar = self.published()?.jar;
-        let result = run_clipboard_child(&jar, operation, input, Some(claim));
-        self.observe_denial(HelperFamily::Clipboard, &result);
+        let usage = self.0.acquire(Some(HelperFamily::Clipboard))?;
+        let result = run_clipboard_child(&usage.jar, operation, input, Some(claim));
+        if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
+            usage.denied(HelperFamily::Clipboard);
+        }
         result
     }
 
-    /// The default display's geometry, read from the framework instead of the App process.
+    /// The default display's geometry, read from the framework.
     pub(crate) fn display_snapshot(
         &self,
         claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
-        self.published()?
+        self.0
+            .acquire(None)?
             .connection
             .request_with_claim(&serde_json::json!({"operation": "display_snapshot"}), claim)
     }
 
     /// The default network's DNS servers as `{"dns":[{"server":...}]}`.
     pub(crate) fn network_dns(&self) -> Result<Value, DomainError> {
-        self.published()?
+        self.0
+            .acquire(None)?
             .connection
             .request(&serde_json::json!({"operation": "network_dns"}))
     }
@@ -259,7 +232,7 @@ impl HelperPort {
         region: Option<&contract::Region>,
         claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
-        self.published()?.connection.request_with_claim(
+        self.0.acquire(None)?.connection.request_with_claim(
             &serde_json::json!({
                 "operation": "image_transform",
                 "source": source.to_string_lossy(),
@@ -268,13 +241,6 @@ impl HelperPort {
             }),
             claim,
         )
-    }
-
-    fn observe_denial(&self, family: HelperFamily, result: &Result<Value, DomainError>) {
-        if matches!(result, Err(error) if error.code == ErrorCode::PermissionDenied) {
-            self.denied[family.index()].store(true, Ordering::Release);
-            self.lifecycle.changed();
-        }
     }
 }
 

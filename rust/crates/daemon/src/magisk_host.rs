@@ -1,8 +1,7 @@
 use crate::{
-    HelperFamily, HelperHello, HelperRegistry, MagiskExecutorFence, MagiskExecutorHandle,
-    ModuleIdentity, ModuleObservation, SourceGeneration, WakeAlarmProbe,
+    HelperFamily, HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration,
     android::{HelperConnection, HelperPort, MagiskAndroidPort, run_clipboard_child},
-    automation_wake::RealtimeAlarmWake,
+    automation_wake::{AlarmDelivery, SupervisorAlarmWake},
     command::{CommandQuarantine, MagiskCommandProcessPort, RootCommandGuard},
     content::RootContentPort,
     helper_family_facts,
@@ -15,7 +14,6 @@ use crate::{
         NativeNetworkPort,
     },
     recycle::{CleanupWatch, Recycle},
-    reprobe_families,
     unix_transport::{peer_uid, receive_json},
     visual::MagiskVisualPort,
 };
@@ -23,7 +21,7 @@ use chrono::{SecondsFormat, Utc};
 use contract::{
     Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, UuidV4,
 };
-use domain::DomainError;
+use domain::{DomainError, SUPERVISOR_ALARM_ENV};
 use persistence::{
     JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
     await_guard_recovery_plan,
@@ -37,7 +35,7 @@ use runtime::{
 };
 use std::{
     fs, io,
-    os::fd::{AsRawFd, FromRawFd},
+    os::fd::AsRawFd,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     os::unix::net::{UnixListener, UnixStream},
     os::unix::process::CommandExt,
@@ -59,20 +57,14 @@ pub(crate) struct MagiskHost {
     lease: Arc<LifetimeLease>,
     instance_id: UuidV4,
     vertical: RuntimeVertical,
-    helper: Option<FrameworkHelper>,
-    helper_port: HelperPort,
-    family_probes: [bool; 3],
-    family_probed_at: Instant,
-    helper_retry_at: Instant,
-    recycle: Arc<Recycle>,
+    helper: Arc<FrameworkProvider>,
+    framework_configured: bool,
     guard_ready: bool,
     module_ready: bool,
     wake_alarm_ready: bool,
     capability_generation: SourceGeneration,
-    helper_generation: SourceGeneration,
     command_quarantine: Arc<CommandQuarantine>,
     cleanup_watch: CleanupWatch,
-    executor: MagiskExecutorHandle,
     /// The fault that ended this instance's resident Automation scheduler, published as explicit
     /// capability loss by the next runtime fact refresh.
     automation_fault: Arc<StdMutex<Option<DomainError>>>,
@@ -172,9 +164,7 @@ type MagiskFilesystemSurface =
 
 /// The root edition runs commands as root only.
 const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
-/// How often a helper family whose probe failed is probed again while the helper lives.
-const FAMILY_REPROBE_EVERY: Duration = Duration::from_secs(60);
-const HELPER_RETRY_DELAY: Duration = Duration::from_secs(5);
+const HELPER_IDLE_PERIOD: Duration = Duration::from_secs(30);
 
 /// The Magisk host's own capture backend and observation source, so this host owns every
 /// `network.inspect` field family and the raw capture/injection primitive (S-NET-001, S-NET-005).
@@ -188,8 +178,7 @@ type MagiskVisualSurface = NativeVisualExecutionSurface<
     MagiskVisualPort<RuntimeCapabilityPort>,
 >;
 
-type MagiskAndroidSurface =
-    NativeAndroidExecutionSurface<RuntimeCapabilityPort, MagiskAndroidPort>;
+type MagiskAndroidSurface = NativeAndroidExecutionSurface<RuntimeCapabilityPort, MagiskAndroidPort>;
 
 type MagiskExecutionSurface = CompositeExecutionSurface<
     MagiskFilesystemSurface,
@@ -201,6 +190,7 @@ type MagiskExecutionSurface = CompositeExecutionSurface<
 
 pub(crate) struct HostServices {
     pub recycle: Arc<crate::recycle::Recycle>,
+    pub alarm: Arc<AlarmDelivery>,
     pub agent: std::sync::Weak<agent::host::AgentHost>,
 }
 
@@ -263,8 +253,8 @@ impl MagiskHost {
             )
             .unwrap_or(false);
         let mut capability_generation = SourceGeneration::initial();
-        let helper_generation = SourceGeneration::initial();
-        let wake_alarm_ready = probe_wake_alarm().available();
+        let wake_alarm_ready =
+            std::env::var_os(SUPERVISOR_ALARM_ENV).is_some_and(|value| value == "1");
         register(
             &vertical,
             "magisk.module",
@@ -297,34 +287,28 @@ impl MagiskHost {
             wake_alarm_ready,
             capability_generation.current(),
         )?;
-        let helper = framework_boot_completed()
-            .then(|| {
-                FrameworkHelper::start(
-                    module_root,
-                    sdk_int,
-                    helper_generation.current(),
-                    Arc::clone(&services.recycle),
-                )
-                .ok()
-            })
-            .flatten();
-        let helper_port = HelperPort::new(Arc::clone(&services.recycle));
-        let family_probes = helper.as_ref().map_or([false; 3], |helper| {
-            helper_port.publish(Arc::clone(&helper.connection), helper.jar.clone());
-            name_device(&vertical);
-            probe_families(helper)
+        let framework_configured = crate::framework_jar(module_root, sdk_int).is_file();
+        let helper = Arc::new(FrameworkProvider {
+            module_root: module_root.to_path_buf(),
+            sdk_int,
+            recycle: Arc::clone(&services.recycle),
+            vertical: vertical.clone(),
+            state: StdMutex::new(FrameworkSlot {
+                permitted: framework_configured && guard_ready,
+                generation: SourceGeneration::initial(),
+                active: None,
+            }),
         });
+        let helper_port = HelperPort::new(Arc::clone(&helper));
         register(
             &vertical,
             "magisk.framework",
-            capability_state(helper.is_some()),
-            helper.is_none().then_some("HELPER_UNAVAILABLE"),
-            helper.is_some(),
+            capability_state(framework_configured),
+            (!framework_configured).then_some("HELPER_UNAVAILABLE"),
+            framework_configured,
             capability_generation.current(),
         )?;
-        for fact in helper_family_facts(helper.is_some(), |family| {
-            family_probes[family_index(family)]
-        }) {
+        for fact in helper_family_facts(framework_configured, |_| true) {
             register(
                 &vertical,
                 fact.family.key(),
@@ -438,9 +422,8 @@ impl MagiskHost {
             .build()
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "Runtime executor failed"))?;
         let now = Utc::now();
-        let terminal_at_ms = u64::try_from(now.timestamp_millis()).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "system time is invalid")
-        })?;
+        let terminal_at_ms = u64::try_from(now.timestamp_millis())
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
         if !recovery.prior_instances().is_empty() {
             let ended_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
             for old_instance_id in recovery.prior_instances() {
@@ -474,26 +457,18 @@ impl MagiskHost {
             )?;
             vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
         }
-        let executor = MagiskExecutorHandle::new(
-            MagiskExecutorFence {
-                runtime_epoch: owner.runtime_epoch.clone(),
-                host_generation: owner.host_generation,
-                runtime_instance_id: instance_id.clone(),
-                source_generation: capability_generation.current(),
-            },
-            helper.as_ref().map(|_| helper_generation.current()),
-        )?;
         let automation_fault = Arc::new(StdMutex::new(None));
         let next_due = Arc::new(AtomicI64::new(0));
         spawn_automation_scheduler(
             &async_runtime,
             core.clone(),
             lease.first_in_boot(),
-            wake_alarm_ready,
+            wake_alarm_ready.then(|| {
+                SupervisorAlarmWake::new(Arc::clone(&services.alarm), Arc::clone(&next_due))
+            }),
             Arc::clone(&automation_fault),
-            Arc::clone(&next_due),
             Arc::clone(&services.recycle),
-        );
+        )?;
         stop_watch.disarm();
         let submitter = HostSubmitter {
             core,
@@ -510,19 +485,13 @@ impl MagiskHost {
             instance_id,
             vertical,
             helper,
-            helper_port,
-            family_probes,
-            family_probed_at: Instant::now(),
-            helper_retry_at: Instant::now() + HELPER_RETRY_DELAY,
-            recycle: services.recycle,
+            framework_configured,
             guard_ready,
             module_ready: true,
             wake_alarm_ready,
             capability_generation,
-            helper_generation,
             command_quarantine,
             cleanup_watch,
-            executor,
             automation_fault,
             next_due,
             async_runtime,
@@ -546,10 +515,14 @@ impl MagiskHost {
     pub(crate) fn lock_idle(
         &self,
         revision: u64,
-    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, DomainError> {
+    ) -> Result<Option<(tokio::sync::OwnedMutexGuard<()>, bool)>, DomainError> {
         self.submitter
             .handle
             .block_on(self.submitter.core.lock_idle(revision))
+    }
+
+    pub(crate) fn wake_alarm_ready(&self) -> bool {
+        self.wake_alarm_ready
     }
 
     pub(crate) fn next_due(&self) -> Option<i64> {
@@ -567,7 +540,7 @@ impl MagiskHost {
     }
 
     pub(crate) fn helper_ready(&self) -> bool {
-        self.helper.is_some()
+        self.helper.state().active.is_some()
     }
 
     /// Closes public admission and records the reset intent under this instance's lease, once the
@@ -601,22 +574,11 @@ impl MagiskHost {
     }
 
     pub(crate) fn next_fact_retry(&self) -> Option<Instant> {
-        if !self.module_ready || !self.guard_ready {
-            return None;
-        }
-        if self.helper.is_none() {
-            return Some(self.helper_retry_at);
-        }
-        self.family_probes
-            .iter()
-            .any(|ready| !ready)
-            .then(|| self.family_probed_at + FAMILY_REPROBE_EVERY)
+        self.helper.idle_deadline()
     }
 
     pub(crate) fn refresh_runtime_facts(
         &mut self,
-        module_root: &Path,
-        sdk_int: u32,
         observed_module_ready: bool,
     ) -> Result<(), DomainError> {
         let scheduler_faulted = match self.automation_fault.lock() {
@@ -653,7 +615,6 @@ impl MagiskHost {
                     generation,
                 )?;
             }
-            self.refresh_executor()?;
         }
         if self.module_ready != observed_module_ready {
             self.module_ready = observed_module_ready;
@@ -681,95 +642,10 @@ impl MagiskHost {
                     generation,
                 )?;
             }
-            self.refresh_executor()?;
         }
 
-        if self.helper.as_mut().is_some_and(FrameworkHelper::is_alive) {
-            let retry_failed = self.family_probed_at.elapsed() >= FAMILY_REPROBE_EVERY;
-            if retry_failed {
-                self.family_probed_at = Instant::now();
-            }
-            if let Some(helper) = self.helper.as_ref() {
-                let probes = reprobe_families(
-                    self.family_probes,
-                    |family| self.helper_port.take_denial(family),
-                    retry_failed,
-                    |family| probe_family(helper, family),
-                );
-                if probes != self.family_probes {
-                    self.family_probes = probes;
-                    self.publish_helper_state(true)?;
-                }
-            }
-            return Ok(());
-        }
-        if self.helper.is_some() {
-            self.helper = None;
-            self.helper_port.withdraw();
-            self.executor = self.executor.without_helper();
-            self.publish_helper_state(false)?;
-            self.helper_retry_at = Instant::now() + HELPER_RETRY_DELAY;
-            return Ok(());
-        }
-        if !self.module_ready || !self.guard_ready || Instant::now() < self.helper_retry_at {
-            return Ok(());
-        }
-        self.helper_retry_at = Instant::now() + HELPER_RETRY_DELAY;
-        if !framework_boot_completed() {
-            return Ok(());
-        }
-        let helper_generation = self.helper_generation.advance()?;
-        if let Ok(helper) = FrameworkHelper::start(
-            module_root,
-            sdk_int,
-            helper_generation,
-            Arc::clone(&self.recycle),
-        ) {
-            self.helper_port
-                .publish(Arc::clone(&helper.connection), helper.jar.clone());
-            name_device(&self.vertical);
-            self.family_probes = probe_families(&helper);
-            self.family_probed_at = Instant::now();
-            self.helper = Some(helper);
-            self.publish_helper_state(true)?;
-        }
-        Ok(())
-    }
-
-    fn publish_helper_state(&mut self, available: bool) -> Result<(), DomainError> {
-        let generation = self.capability_generation.advance()?;
-        register(
-            &self.vertical,
-            "magisk.framework",
-            capability_state(available),
-            (!available).then_some("HELPER_UNAVAILABLE"),
-            available,
-            generation,
-        )?;
-        for fact in
-            helper_family_facts(available, |family| self.family_probes[family_index(family)])
-        {
-            register(
-                &self.vertical,
-                fact.family.key(),
-                fact.state,
-                fact.reason,
-                fact.state == CapabilityState::Available,
-                generation,
-            )?;
-        }
-        self.refresh_executor()
-    }
-
-    fn refresh_executor(&mut self) -> Result<(), DomainError> {
-        let mut fence = self.executor.fence().clone();
-        fence.source_generation = self.capability_generation.current();
-        self.executor = MagiskExecutorHandle::new(
-            fence,
-            self.helper
-                .as_ref()
-                .map(|_| self.helper_generation.current()),
-        )?;
+        self.helper
+            .maintain(self.framework_configured && self.module_ready && self.guard_ready);
         Ok(())
     }
 }
@@ -790,8 +666,7 @@ pub(crate) fn observe_module(
     })
 }
 
-/// The framework helper probes each family once per generation (S-MAGISK-005), so it starts
-/// only after the Android system services it probes have finished booting.
+/// An actual framework request waits for Android's boot-completed boundary.
 fn framework_boot_completed() -> bool {
     fixed_property("sys.boot_completed").is_ok_and(|value| value == "1")
 }
@@ -866,21 +741,15 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
     })
 }
 
-/// Starts this instance's resident Automation scheduler on the Runtime reactor (S-LIFE-003,
-/// S-AUTO-001): on the first activation of a boot it publishes `runtime.ready` (a restart or
-/// rebuild within the boot does not, architecture.md §2.1), then projects persisted dues onto the wake
-/// alarm timerfd when `magisk.wake_alarm` is available, or runs event Automations only. The task
-/// ends with the reactor when the host is released.
+/// Admits startup work before the daemon releases the supervisor's wake source.
 fn spawn_automation_scheduler(
     async_runtime: &tokio::runtime::Runtime,
     core: MagiskCore,
     boot_start: bool,
-    wake_alarm_ready: bool,
+    wake: Option<SupervisorAlarmWake>,
     fault: Arc<StdMutex<Option<DomainError>>>,
-    next_due: Arc<AtomicI64>,
     recycle: Arc<Recycle>,
-) {
-    // A failed pass is retried by the loop itself; the supervisor keeps this stderr line.
+) -> Result<(), DomainError> {
     let report: FaultReport = Arc::new(|error: &DomainError| {
         eprintln!(
             "harnessgeekd: automation scheduler pass failed: {:?} {} errno={:?}",
@@ -889,22 +758,26 @@ fn spawn_automation_scheduler(
     });
     let scheduler = AutomationScheduler::new(core, Arc::new(BoottimeClock))
         .reporting_faults(Arc::clone(&report));
-    async_runtime.spawn(async move {
-        let ended = async {
-            // A failed publication is reported, and the scheduler still serves every due and
-            // every other event.
-            if boot_start && let Err(error) = scheduler.publish_runtime_ready().await {
-                report(&error);
-            }
-            if wake_alarm_ready {
-                let wake = RealtimeAlarmWake::new(next_due)?;
-                scheduler.run(&wake).await
-            } else {
-                scheduler.run_events_only().await
-            }
+    let network = async_runtime.block_on(async {
+        scheduler.admit_requested_runs().await?;
+        if let Some(wake) = &wake {
+            let next_due = scheduler.wake().await?;
+            let millis = next_due
+                .as_deref()
+                .map(chrono::DateTime::parse_from_rfc3339)
+                .transpose()
+                .map_err(|_| DomainError::invalid("invalid automation wake timestamp"))?
+                .map(|due| due.timestamp_millis().max(1));
+            wake.project(millis)?;
         }
-        .await;
-        if let Err(error) = ended {
+        let network = scheduler.initialize_network().await?;
+        if boot_start && let Err(error) = scheduler.publish_runtime_ready().await {
+            report(&error);
+        }
+        Ok::<_, DomainError>(network)
+    })?;
+    async_runtime.spawn(async move {
+        if let Err(error) = scheduler.run_initialized(wake.as_ref(), network).await {
             match fault.lock() {
                 Ok(mut slot) => *slot = Some(error),
                 Err(poisoned) => *poisoned.into_inner() = Some(error),
@@ -912,68 +785,7 @@ fn spawn_automation_scheduler(
             recycle.changed();
         }
     });
-}
-
-fn probe_wake_alarm() -> WakeAlarmProbe {
-    let mut probe = WakeAlarmProbe::default();
-    let descriptor = unsafe {
-        libc::timerfd_create(
-            libc::CLOCK_REALTIME_ALARM,
-            libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
-        )
-    };
-    if descriptor < 0 {
-        return probe;
-    }
-    let _descriptor = unsafe { fs::File::from_raw_fd(descriptor) };
-    probe.created = true;
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) } != 0 {
-        return probe;
-    }
-    probe.clock_read = true;
-    let armed = libc::itimerspec {
-        it_interval: libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        it_value: libc::timespec {
-            tv_sec: match now.tv_sec.checked_add(60) {
-                Some(value) => value,
-                None => return probe,
-            },
-            tv_nsec: now.tv_nsec,
-        },
-    };
-    if unsafe {
-        libc::timerfd_settime(
-            descriptor,
-            libc::TFD_TIMER_ABSTIME | libc::TFD_TIMER_CANCEL_ON_SET,
-            &armed,
-            std::ptr::null_mut(),
-        )
-    } != 0
-    {
-        return probe;
-    }
-    probe.armed = true;
-    let disarmed = libc::itimerspec {
-        it_interval: libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-        it_value: libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        },
-    };
-    if unsafe { libc::timerfd_settime(descriptor, 0, &disarmed, std::ptr::null_mut()) } == 0 {
-        probe.disarmed = true;
-    }
-    probe
+    Ok(())
 }
 
 struct FrameworkHelper {
@@ -1105,6 +917,13 @@ impl FrameworkHelper {
         };
         let uid =
             peer_uid(&stream).map_err(|_| io_error("cannot authenticate framework helper"))?;
+        stream
+            .set_read_timeout(Some(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            ))
+            .map_err(|_| io_error("cannot bound framework helper hello"))?;
         let hello: HelperHello = receive_json(&mut stream)?;
         registry.accept_hello(uid, hello)?;
         let connection = Arc::new(HelperConnection::new(stream, recycle)?);
@@ -1122,30 +941,205 @@ impl FrameworkHelper {
     }
 }
 
-/// Runs each S-MAGISK-005 family probe once for this helper generation. A failed probe
-/// records only its own family.
-fn probe_families(helper: &FrameworkHelper) -> [bool; 3] {
-    HelperFamily::ALL.map(|family| probe_family(helper, family))
+pub(crate) struct FrameworkProvider {
+    module_root: PathBuf,
+    sdk_int: u32,
+    recycle: Arc<Recycle>,
+    vertical: RuntimeVertical,
+    state: StdMutex<FrameworkSlot>,
 }
 
-fn probe_family(helper: &FrameworkHelper, family: HelperFamily) -> bool {
-    match family {
-        HelperFamily::Launch => helper
-            .connection
-            .request(&serde_json::json!({"operation": "probe_launch"}))
-            .is_ok(),
-        HelperFamily::Notifications => helper
-            .connection
-            .request(&serde_json::json!({"operation": "probe_notifications"}))
-            .is_ok(),
-        HelperFamily::Clipboard => {
-            run_clipboard_child(&helper.jar, "probe", &serde_json::json!({}), None).is_ok()
+struct FrameworkSlot {
+    permitted: bool,
+    generation: SourceGeneration,
+    active: Option<ActiveFramework>,
+}
+
+struct ActiveFramework {
+    helper: FrameworkHelper,
+    uses: FrameworkUses,
+    probes: [bool; 3],
+}
+
+#[derive(Default)]
+struct FrameworkUses {
+    in_flight: usize,
+    last_completed: Option<Instant>,
+}
+
+impl FrameworkUses {
+    fn begin(&mut self) {
+        self.in_flight += 1;
+        self.last_completed = None;
+    }
+
+    fn finish(&mut self, now: Instant) {
+        self.in_flight -= 1;
+        if self.in_flight == 0 {
+            self.last_completed = Some(now);
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.last_completed
+            .map(|completed| completed + HELPER_IDLE_PERIOD)
+    }
+}
+
+pub(crate) struct FrameworkUse {
+    provider: Arc<FrameworkProvider>,
+    generation: u64,
+    pub(crate) connection: Arc<HelperConnection>,
+    pub(crate) jar: PathBuf,
+}
+
+impl FrameworkProvider {
+    fn state(&self) -> std::sync::MutexGuard<'_, FrameworkSlot> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn acquire(
+        self: &Arc<Self>,
+        family: Option<HelperFamily>,
+    ) -> Result<FrameworkUse, DomainError> {
+        let usage = {
+            let mut state = self.state();
+            if !state.permitted {
+                return Err(DomainError::new(
+                    ErrorCode::CapabilityUnavailable,
+                    "framework provider is unavailable",
+                ));
+            }
+            if state
+                .active
+                .as_mut()
+                .is_some_and(|active| !active.helper.is_alive())
+            {
+                state.active = None;
+            }
+            if state.active.is_none() {
+                if !framework_boot_completed() {
+                    return Err(DomainError::new(
+                        ErrorCode::CapabilityUnavailable,
+                        "Android framework has not completed boot",
+                    ));
+                }
+                let generation = state.generation.advance()?;
+                let helper = FrameworkHelper::start(
+                    &self.module_root,
+                    self.sdk_int,
+                    generation,
+                    Arc::clone(&self.recycle),
+                )?;
+                name_device(&self.vertical);
+                state.active = Some(ActiveFramework {
+                    helper,
+                    uses: FrameworkUses::default(),
+                    probes: [false; 3],
+                });
+            }
+            let generation = state.generation.current();
+            let active = state.active.as_mut().expect("framework helper started");
+            active.uses.begin();
+            FrameworkUse {
+                provider: Arc::clone(self),
+                generation,
+                connection: Arc::clone(&active.helper.connection),
+                jar: active.helper.jar.clone(),
+            }
+        };
+        if let Some(family) = family {
+            usage.probe(family)?;
+        }
+        Ok(usage)
+    }
+
+    fn idle_deadline(&self) -> Option<Instant> {
+        self.state().active.as_ref()?.uses.deadline()
+    }
+
+    fn maintain(&self, permitted: bool) {
+        let mut state = self.state();
+        state.permitted = permitted;
+        if state.active.as_mut().is_some_and(|active| {
+            !active.helper.is_alive()
+                || active
+                    .uses
+                    .deadline()
+                    .is_some_and(|deadline| deadline <= Instant::now())
+        }) {
+            state.active = None;
         }
     }
 }
 
-const fn family_index(family: HelperFamily) -> usize {
-    family.index()
+impl FrameworkUse {
+    fn probe(&self, family: HelperFamily) -> Result<(), DomainError> {
+        let mut state = self.provider.state();
+        let active = Self::active(&mut state, self.generation).ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::StaleAuthority,
+                "framework helper generation has ended",
+            )
+        })?;
+        if active.probes[family.index()] {
+            return Ok(());
+        }
+        match family {
+            HelperFamily::Launch => self
+                .connection
+                .request(&serde_json::json!({"operation": "probe_launch"}))?,
+            HelperFamily::Notifications => self
+                .connection
+                .request(&serde_json::json!({"operation": "probe_notifications"}))?,
+            HelperFamily::Clipboard => {
+                run_clipboard_child(&self.jar, "probe", &serde_json::json!({}), None)?
+            }
+        };
+        active.probes[family.index()] = true;
+        Ok(())
+    }
+
+    fn active(state: &mut FrameworkSlot, generation: u64) -> Option<&mut ActiveFramework> {
+        (state.generation.current() == generation).then_some(())?;
+        state.active.as_mut()
+    }
+
+    pub(crate) fn denied(&self, family: HelperFamily) {
+        if let Some(active) = Self::active(&mut self.provider.state(), self.generation) {
+            active.probes[family.index()] = false;
+        }
+    }
+}
+
+impl Drop for FrameworkUse {
+    fn drop(&mut self) {
+        if let Some(active) = Self::active(&mut self.provider.state(), self.generation) {
+            active.uses.finish(Instant::now());
+        }
+        self.provider.recycle.changed();
+    }
+}
+
+#[cfg(test)]
+mod framework_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn idle_period_starts_after_the_last_concurrent_use_finishes() {
+        let mut uses = FrameworkUses::default();
+        let start = Instant::now();
+        uses.begin();
+        uses.begin();
+        uses.finish(start + Duration::from_secs(29));
+        assert_eq!(uses.deadline(), None);
+        uses.finish(start + Duration::from_secs(35));
+        assert_eq!(uses.deadline(), Some(start + Duration::from_secs(65)));
+        uses.begin();
+        assert_eq!(uses.deadline(), None);
+    }
 }
 
 impl Drop for FrameworkHelper {

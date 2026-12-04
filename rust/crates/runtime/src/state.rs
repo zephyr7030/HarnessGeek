@@ -228,6 +228,7 @@ pub struct RuntimeState {
     pub dedup: DedupIndex,
     pub automations: Vec<AutomationRecord>,
     pub automation_executions: Vec<AutomationExecutionRecord>,
+    pub last_default_network: Option<crate::DefaultNetwork>,
     pub retained_mutations: Vec<RetainedMutationRecord>,
 }
 
@@ -244,12 +245,7 @@ impl RuntimeState {
     }
 
     pub(crate) fn can_idle(&self) -> bool {
-        self.non_terminal_count() == 0
-            && !self.requires_network_default_events()
-            && !self
-                .automations
-                .iter()
-                .any(|record| record.run_requested_at.is_some())
+        self.activity_reasons().is_empty()
     }
 
     /// The active Runtime reasons keeping the daemon from idling, in deterministic order.
@@ -273,9 +269,6 @@ impl RuntimeState {
             )
         }) {
             reasons.push("runtime_automation_executions");
-        }
-        if self.requires_network_default_events() {
-            reasons.push("runtime_network_watch");
         }
         if self
             .automations

@@ -32,6 +32,7 @@ fn runtime_unchanged(previous: &CanonicalState, current: &CanonicalState) -> boo
         && previous.tasks == current.tasks
         && previous.automations == current.automations
         && previous.automation_executions == current.automation_executions
+        && previous.last_default_network == current.last_default_network
         && previous.reservations == current.reservations
 }
 

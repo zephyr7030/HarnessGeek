@@ -67,7 +67,7 @@ impl Pusher {
     }
 
     pub(crate) fn lifecycle_changed(&self) {
-        activity(&self.activity).notify_lifecycle();
+        activity(&self.activity).record_activity();
     }
 
     pub fn frontend_visible(&self) -> bool {
@@ -78,7 +78,9 @@ impl Pusher {
         let state = activity(&self.activity);
         FrontendActivitySnapshot {
             visible: state.visible,
-            running: state.running,
+            requests: state.requests,
+            reverse_requests: state.reverse_requests,
+            app_used: state.app_used,
             revision: state.revision,
         }
     }
@@ -94,7 +96,13 @@ impl Pusher {
     }
 
     pub(crate) fn reserve_activity(&self) -> Option<FrontendRequest> {
-        FrontendRequest::begin(&self.activity)
+        FrontendRequest::begin(&self.activity, RequestOrigin::Daemon)
+    }
+
+    pub(crate) fn app_woke(&self) {
+        let mut state = activity(&self.activity);
+        state.app_used = true;
+        state.record_activity();
     }
 
     pub(crate) fn connected(&self) -> bool {
@@ -220,14 +228,18 @@ impl Pusher {
 
 pub(crate) struct FrontendActivitySnapshot {
     pub(crate) visible: bool,
-    pub(crate) running: usize,
+    pub(crate) requests: usize,
+    pub(crate) reverse_requests: usize,
+    pub(crate) app_used: bool,
     pub(crate) revision: u64,
 }
 
 #[derive(Default)]
 struct FrontendActivity {
     visible: bool,
-    running: usize,
+    requests: usize,
+    reverse_requests: usize,
+    app_used: bool,
     revision: u64,
     closing: bool,
     lifecycle: Option<Arc<crate::recycle::Recycle>>,
@@ -235,15 +247,20 @@ struct FrontendActivity {
 
 impl FrontendActivity {
     fn busy(&self) -> bool {
-        self.visible || self.running != 0
+        self.visible || self.requests != 0 || self.reverse_requests != 0
     }
 
     fn set_visible(&mut self, visible: bool) {
+        self.app_used |= visible;
         if visible != self.visible {
             self.visible = visible;
-            self.revision = self.revision.wrapping_add(1);
-            self.notify_lifecycle();
+            self.record_activity();
         }
+    }
+
+    fn record_activity(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.notify_lifecycle();
     }
 
     fn notify_lifecycle(&self) {
@@ -257,25 +274,39 @@ fn activity(state: &Mutex<FrontendActivity>) -> std::sync::MutexGuard<'_, Fronte
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(crate) struct FrontendRequest(Arc<Mutex<FrontendActivity>>);
+#[derive(Clone, Copy)]
+enum RequestOrigin {
+    App,
+    Daemon,
+}
+
+pub(crate) struct FrontendRequest(Arc<Mutex<FrontendActivity>>, RequestOrigin);
 
 impl FrontendRequest {
-    fn begin(state: &Arc<Mutex<FrontendActivity>>) -> Option<Self> {
+    fn begin(state: &Arc<Mutex<FrontendActivity>>, origin: RequestOrigin) -> Option<Self> {
         let mut current = activity(state);
         if current.closing {
             return None;
         }
-        current.running += 1;
-        current.revision = current.revision.wrapping_add(1);
-        current.notify_lifecycle();
-        Some(Self(Arc::clone(state)))
+        match origin {
+            RequestOrigin::App => {
+                current.app_used = true;
+                current.requests += 1;
+            }
+            RequestOrigin::Daemon => current.reverse_requests += 1,
+        }
+        current.record_activity();
+        Some(Self(Arc::clone(state), origin))
     }
 }
 
 impl Drop for FrontendRequest {
     fn drop(&mut self) {
         let mut current = activity(&self.0);
-        current.running -= 1;
+        match self.1 {
+            RequestOrigin::App => current.requests -= 1,
+            RequestOrigin::Daemon => current.reverse_requests -= 1,
+        }
         current.notify_lifecycle();
     }
 }
@@ -437,6 +468,10 @@ fn serve_requests(
                 match serde_json::from_value::<FrontendVisibility>(payload) {
                     Ok(_) if state.closing => idle_shutdown_error(),
                     Ok(report) => {
+                        if !state.app_used {
+                            state.app_used = true;
+                            state.record_activity();
+                        }
                         state.set_visible(report.visible);
                         json!({})
                     }
@@ -458,7 +493,7 @@ fn serve_requests(
             );
             continue;
         }
-        let Some(request) = FrontendRequest::begin(frontend) else {
+        let Some(request) = FrontendRequest::begin(frontend, RequestOrigin::App) else {
             in_flight.fetch_sub(1, Ordering::AcqRel);
             respond(writer, id, idle_shutdown_error());
             continue;
@@ -556,13 +591,13 @@ mod tests {
     #[test]
     fn idle_shutdown_refuses_active_and_intervening_requests() {
         let pusher = Pusher::default();
-        let request = FrontendRequest::begin(&pusher.activity).unwrap();
+        let request = FrontendRequest::begin(&pusher.activity, RequestOrigin::App).unwrap();
         let revision = pusher.activity_snapshot().revision;
         assert!(!pusher.begin_idle_shutdown(revision));
         drop(request);
         assert!(!pusher.begin_idle_shutdown(revision.wrapping_sub(1)));
         assert!(pusher.begin_idle_shutdown(revision));
-        assert!(FrontendRequest::begin(&pusher.activity).is_none());
+        assert!(FrontendRequest::begin(&pusher.activity, RequestOrigin::App).is_none());
     }
 
     #[test]

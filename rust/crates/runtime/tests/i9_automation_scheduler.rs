@@ -213,7 +213,7 @@ async fn disable(core: &TestCore, request_id: u64, automation_id: &UuidV4) {
 }
 
 #[tokio::test]
-async fn a_network_automation_keeps_the_runtime_resident_and_invalidates_an_older_idle_revision() {
+async fn a_network_automation_is_handed_off_without_keeping_the_runtime_resident() {
     let (core, _) = make_core();
     let before = core.idle_revision().await.unwrap().unwrap();
     let automation = save(
@@ -224,13 +224,16 @@ async fn a_network_automation_keeps_the_runtime_resident_and_invalidates_an_olde
         json!({"type":"event", "name":"network.default_changed"}),
     )
     .await;
-    assert_eq!(core.idle_revision().await.unwrap(), None);
+    let enabled = core.idle_revision().await.unwrap().unwrap();
+    let (idle, watch_network) = core.lock_idle(enabled).await.unwrap().unwrap();
+    assert!(watch_network);
+    drop(idle);
     assert!(core.lock_idle(before).await.unwrap().is_none());
     disable(&core, 2, &automation).await;
     let after = core.idle_revision().await.unwrap().unwrap();
     assert_ne!(before, after);
     assert!(core.lock_idle(before).await.unwrap().is_none());
-    assert!(core.lock_idle(after).await.unwrap().is_some());
+    assert!(!core.lock_idle(after).await.unwrap().unwrap().1);
 }
 
 async fn mutate(core: &TestCore, request_id: u64, action: &str, input: Value) -> Value {
@@ -446,12 +449,20 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
         NetworkDefaultChangedEvent::new(Some("net-2".to_owned()), Some("wifi".to_owned()));
     assert_eq!(
         scheduler
-            .observe_network_default_changed(wifi_event)
+            .observe_network_default_changed(wifi_event.clone())
             .await
             .unwrap(),
         1
     );
     settled(&persistence, 2).await;
+    let restarted = AutomationScheduler::new(core.clone(), Arc::clone(&clock));
+    assert_eq!(
+        restarted
+            .observe_network_default_changed(wifi_event)
+            .await
+            .unwrap(),
+        0
+    );
 
     let stored = persistence.snapshot();
     let owners = stored
@@ -488,6 +499,13 @@ async fn i9_g08_busy_event_arrivals_are_dropped_not_queued() {
     ));
 
     let scheduler = AutomationScheduler::new(core.clone(), ManualClock::at(&at_minutes(2)));
+    assert_eq!(
+        scheduler
+            .observe_network_default_changed(NetworkDefaultChangedEvent::new(None, None))
+            .await
+            .unwrap(),
+        0
+    );
     let busy = NetworkDefaultChangedEvent::new(None, Some("wifi".to_owned()));
     assert_eq!(
         scheduler

@@ -1,4 +1,4 @@
-use domain::ModuleIdentity;
+use domain::{ModuleIdentity, ROUTE_NOTIFICATION_GROUPS, route_notification_mask};
 use std::{
     fs, io,
     mem::size_of,
@@ -9,6 +9,7 @@ use std::{
             net::{SocketAddr, UnixListener, UnixStream},
         },
     },
+    time::{Duration, Instant},
 };
 
 #[cfg(target_os = "android")]
@@ -19,11 +20,19 @@ use std::os::linux::net::SocketAddrExt;
 const APP: u64 = 1;
 const ALARM: u64 = 2;
 const CHILD: u64 = 3;
+const STDOUT: u64 = 4;
+const STDERR: u64 = 5;
+const NETWORK: u64 = 6;
+const NETWORK_QUIET: Duration = Duration::from_secs(3);
+const NETWORK_LIMIT: Duration = Duration::from_secs(10);
 
 pub(crate) enum Signal {
     App,
     Alarm,
     Child,
+    Stdout,
+    Stderr,
+    Network,
     Timeout,
     Ignored,
 }
@@ -34,18 +43,25 @@ pub(crate) struct WakeSources {
     epoll: OwnedFd,
     listener: Option<UnixListener>,
     alarm: Option<OwnedFd>,
+    child: OwnedFd,
+    network: Option<OwnedFd>,
 }
 
 impl WakeSources {
     pub(crate) fn new(identity: ModuleIdentity) -> io::Result<Self> {
         // SAFETY: a nonnegative descriptor is freshly allocated for this caller.
         let epoll = owned(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
-        Ok(Self {
+        let child = child_signals()?;
+        let sources = Self {
+            child,
+            network: None,
             identity,
             epoll,
             listener: None,
             alarm: None,
-        })
+        };
+        sources.register(sources.child.as_raw_fd(), CHILD, libc::EPOLLIN)?;
+        Ok(sources)
     }
 
     pub(crate) fn bind_app(&mut self) -> io::Result<()> {
@@ -54,7 +70,7 @@ impl WakeSources {
                 SocketAddr::from_abstract_name(format!("{}.wake", self.identity.socket_name))?;
             let listener = UnixListener::bind_addr(&address)?;
             listener.set_nonblocking(true)?;
-            self.register(listener.as_raw_fd(), APP, libc::EPOLLIN)?;
+            self.register(listener.as_raw_fd(), APP, libc::EPOLLIN | libc::EPOLLWAKEUP)?;
             self.listener = Some(listener);
         }
         Ok(())
@@ -117,8 +133,147 @@ impl WakeSources {
         Ok(())
     }
 
-    pub(crate) fn watch_child(&self, finished: &UnixStream) -> io::Result<()> {
-        self.register(finished.as_raw_fd(), CHILD, libc::EPOLLIN | libc::EPOLLHUP)
+    pub(crate) fn watch_pipe(&self, pipe: RawFd, stderr: bool) -> io::Result<()> {
+        // SAFETY: the caller owns this live pipe until monitoring ends.
+        let flags = unsafe { libc::fcntl(pipe, libc::F_GETFL) };
+        status(flags)?;
+        status(unsafe { libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+        self.register(
+            pipe,
+            if stderr { STDERR } else { STDOUT },
+            libc::EPOLLIN | libc::EPOLLHUP,
+        )
+    }
+
+    pub(crate) fn poll_child(
+        &self,
+        stdout: Option<RawFd>,
+        stderr: Option<RawFd>,
+    ) -> io::Result<Signal> {
+        let mut descriptors = [
+            poll_fd(stdout),
+            poll_fd(stderr),
+            poll_fd(Some(self.child.as_raw_fd())),
+        ];
+        poll(&mut descriptors, -1)?;
+        if descriptors[0].revents != 0 {
+            Ok(Signal::Stdout)
+        } else if descriptors[1].revents != 0 {
+            Ok(Signal::Stderr)
+        } else {
+            self.child_signal()
+        }
+    }
+
+    pub(crate) fn watch_network(&mut self, watch: bool) -> io::Result<()> {
+        if !watch {
+            self.network = None;
+        } else if self.network.is_none() {
+            let socket = owned(unsafe {
+                libc::socket(
+                    libc::AF_NETLINK,
+                    libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+                    libc::NETLINK_ROUTE,
+                )
+            })?;
+            let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+            address.nl_groups = route_notification_mask();
+            status(unsafe {
+                libc::bind(
+                    socket.as_raw_fd(),
+                    (&address as *const libc::sockaddr_nl).cast(),
+                    size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+                )
+            })?;
+            self.register(
+                socket.as_raw_fd(),
+                NETWORK,
+                libc::EPOLLIN | libc::EPOLLWAKEUP,
+            )?;
+            self.network = Some(socket);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn park_network(&self) -> io::Result<()> {
+        let Some(socket) = &self.network else {
+            return Ok(());
+        };
+        for group in ROUTE_NOTIFICATION_GROUPS {
+            let group = group as libc::c_int;
+            status(unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_NETLINK,
+                    libc::NETLINK_DROP_MEMBERSHIP,
+                    (&group as *const libc::c_int).cast(),
+                    size_of::<libc::c_int>() as libc::socklen_t,
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Poll the raw fds during debounce so the epoll wake source remains held.
+    pub(crate) fn debounce_network(&self) -> io::Result<Signal> {
+        let network = self
+            .network
+            .as_ref()
+            .ok_or_else(|| io::Error::other("route socket missing"))?;
+        let start = Instant::now();
+        let mut debounce = NetworkDebounce::new(start);
+        drain_network(network)?;
+        loop {
+            let timeout = debounce
+                .deadline()
+                .saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return Ok(Signal::Network);
+            }
+            let mut descriptors = [
+                poll_fd(self.listener.as_ref().map(AsRawFd::as_raw_fd)),
+                poll_fd(self.alarm.as_ref().map(AsRawFd::as_raw_fd)),
+                poll_fd(Some(network.as_raw_fd())),
+            ];
+            poll(&mut descriptors, timeout.as_millis().max(1) as i32)?;
+            if descriptors[0].revents != 0 && matches!(self.app_signal()?, Signal::App) {
+                return Ok(Signal::App);
+            }
+            if descriptors[1].revents != 0 && matches!(self.alarm_signal()?, Signal::Alarm) {
+                return Ok(Signal::Alarm);
+            }
+            if descriptors[2].revents != 0 {
+                drain_network(network)?;
+                debounce.observe(Instant::now());
+            }
+        }
+    }
+
+    fn child_signal(&self) -> io::Result<Signal> {
+        let mut signal = [0_u8; size_of::<libc::signalfd_siginfo>()];
+        let read = unsafe {
+            libc::read(
+                self.child.as_raw_fd(),
+                signal.as_mut_ptr().cast(),
+                signal.len(),
+            )
+        };
+        if read == signal.len() as isize {
+            return Ok(Signal::Child);
+        }
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            return if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                Ok(Signal::Ignored)
+            } else {
+                Err(error)
+            };
+        }
+        Err(io::Error::other("invalid child signal"))
     }
 
     fn register(&self, fd: RawFd, tag: u64, flags: libc::c_int) -> io::Result<()> {
@@ -145,7 +300,10 @@ impl WakeSources {
                 return match event.u64 {
                     APP => self.app_signal(),
                     ALARM => self.alarm_signal(),
-                    CHILD => Ok(Signal::Child),
+                    CHILD => self.child_signal(),
+                    STDOUT => Ok(Signal::Stdout),
+                    STDERR => Ok(Signal::Stderr),
+                    NETWORK => Ok(Signal::Network),
                     _ => Err(io::Error::other("unknown wake source")),
                 };
             }
@@ -203,6 +361,109 @@ impl WakeSources {
     }
 }
 
+struct NetworkDebounce {
+    first: Instant,
+    last: Instant,
+}
+
+impl NetworkDebounce {
+    fn new(now: Instant) -> Self {
+        Self {
+            first: now,
+            last: now,
+        }
+    }
+
+    fn observe(&mut self, now: Instant) {
+        self.last = now;
+    }
+
+    fn deadline(&self) -> Instant {
+        (self.last + NETWORK_QUIET).min(self.first + NETWORK_LIMIT)
+    }
+}
+
+fn drain_network(socket: &OwnedFd) -> io::Result<()> {
+    let mut buffer = [0_u8; 8192];
+    // Bound each batch so a steady stream cannot push the absolute deadline back.
+    for _ in 0..32 {
+        let read = unsafe {
+            libc::recv(
+                socket.as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                0,
+            )
+        };
+        if read < 0 {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EAGAIN) => return Ok(()),
+                Some(libc::ENOBUFS | libc::EINTR) => continue,
+                _ => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn child_signals() -> io::Result<OwnedFd> {
+    let mut signals = unsafe { std::mem::zeroed() };
+    // SAFETY: the mask lives through the signal and signalfd operations.
+    unsafe {
+        status(libc::sigemptyset(&mut signals))?;
+        status(libc::sigaddset(&mut signals, libc::SIGCHLD))?;
+        status(libc::sigprocmask(
+            libc::SIG_BLOCK,
+            &signals,
+            std::ptr::null_mut(),
+        ))?;
+        owned(libc::signalfd(
+            -1,
+            &signals,
+            libc::SFD_NONBLOCK | libc::SFD_CLOEXEC,
+        ))
+    }
+}
+
+pub(crate) fn unblock_child_signal() -> io::Result<()> {
+    let mut signals = unsafe { std::mem::zeroed() };
+    unsafe {
+        status(libc::sigemptyset(&mut signals))?;
+        status(libc::sigaddset(&mut signals, libc::SIGCHLD))?;
+        status(libc::sigprocmask(
+            libc::SIG_UNBLOCK,
+            &signals,
+            std::ptr::null_mut(),
+        ))
+    }
+}
+
+fn poll_fd(fd: Option<RawFd>) -> libc::pollfd {
+    libc::pollfd {
+        fd: fd.unwrap_or(-1),
+        events: libc::POLLIN,
+        revents: 0,
+    }
+}
+
+fn poll(descriptors: &mut [libc::pollfd], timeout: i32) -> io::Result<()> {
+    let result = unsafe {
+        libc::poll(
+            descriptors.as_mut_ptr(),
+            descriptors.len() as libc::nfds_t,
+            timeout,
+        )
+    };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     let mut peer = libc::ucred {
         pid: 0,
@@ -250,11 +511,10 @@ mod tests {
     #[test]
     fn a_child_completion_wakes_the_supervisor() {
         let sources = WakeSources::new(ModuleIdentity::debug()).unwrap();
-        let (finished, active) = UnixStream::pair().unwrap();
-        sources.watch_child(&finished).unwrap();
         assert!(matches!(sources.wait(0).unwrap(), Signal::Timeout));
-        drop(active);
+        assert_eq!(unsafe { libc::raise(libc::SIGCHLD) }, 0);
         assert!(matches!(sources.wait(1_000).unwrap(), Signal::Child));
+        unblock_child_signal().unwrap();
     }
 
     #[test]
@@ -271,5 +531,16 @@ mod tests {
         let client = UnixStream::connect_addr(&address).unwrap();
         assert!(matches!(sources.wait(1_000).unwrap(), Signal::Ignored));
         drop(client);
+    }
+
+    #[test]
+    fn route_debounce_is_bounded_by_first_notice() {
+        let start = Instant::now();
+        let mut burst = NetworkDebounce::new(start);
+        assert_eq!(burst.deadline(), start + Duration::from_secs(3));
+        burst.observe(start + Duration::from_secs(2));
+        assert_eq!(burst.deadline(), start + Duration::from_secs(5));
+        burst.observe(start + Duration::from_secs(9));
+        assert_eq!(burst.deadline(), start + Duration::from_secs(10));
     }
 }

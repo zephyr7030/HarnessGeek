@@ -251,6 +251,8 @@ pub struct CanonicalState {
     pub tasks: Vec<StoredTask>,
     pub automations: Vec<StoredAutomation>,
     pub automation_executions: Vec<StoredAutomationExecution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_default_network: Option<runtime::DefaultNetwork>,
     pub artifact_manifest: Vec<crate::ArtifactRecord>,
     pub reservations: Vec<ReservationRecord>,
 }
@@ -264,6 +266,7 @@ impl Default for CanonicalState {
             tasks: Vec::new(),
             automations: Vec::new(),
             automation_executions: Vec::new(),
+            last_default_network: None,
             artifact_manifest: Vec::new(),
             reservations: Vec::new(),
         }
@@ -278,7 +281,10 @@ impl TryFrom<&RuntimeState> for CanonicalState {
         for record in value.dedup.entries() {
             // The retained request links to its current result. Terminal Tasks can outlive
             // their dedup keys and keep the old request ID as provenance.
-            let task_id = record.task_id.as_ref().and_then(|id| value.task(id))
+            let task_id = record
+                .task_id
+                .as_ref()
+                .and_then(|id| value.task(id))
                 .map(|task| task.task_id.clone());
             let matching_synchronous = value
                 .synchronous_executions
@@ -390,6 +396,7 @@ impl TryFrom<&RuntimeState> for CanonicalState {
                     summary: execution.summary.clone(),
                 })
                 .collect(),
+            last_default_network: value.last_default_network.clone(),
             artifact_manifest: Vec::new(),
             reservations,
         })
@@ -605,11 +612,17 @@ impl TryFrom<CanonicalState> for RuntimeState {
         let mut synchronous_executions = Vec::new();
         let mut retained_mutations = Vec::new();
         for record in value.request_records {
-            let task = record.task_id.as_ref().map(|task_id| {
-                tasks.iter().find(|task| &task.task_id == task_id)
-                    .filter(|task| task.request_id() == Some(&record.request_id))
-                    .ok_or_else(|| invalid_store("request Task reference is invalid"))
-            }).transpose()?;
+            let task = record
+                .task_id
+                .as_ref()
+                .map(|task_id| {
+                    tasks
+                        .iter()
+                        .find(|task| &task.task_id == task_id)
+                        .filter(|task| task.request_id() == Some(&record.request_id))
+                        .ok_or_else(|| invalid_store("request Task reference is invalid"))
+                })
+                .transpose()?;
             if record.synchronous_execution.is_some() && task.is_some() {
                 return Err(invalid_store(
                     "request cannot reference both Task and synchronous execution",
@@ -643,7 +656,10 @@ impl TryFrom<CanonicalState> for RuntimeState {
                 dedup.bind_task(&record.request_id, task_id)?;
             }
             if let Some(expiry) = record.expires_at_ms {
-                dedup.settle(&record.request_id, expiry.saturating_sub(domain::REQUEST_RETENTION_MS))?;
+                dedup.settle(
+                    &record.request_id,
+                    expiry.saturating_sub(domain::REQUEST_RETENTION_MS),
+                )?;
             }
             if let Some(result) = record.mutation_result {
                 retained_mutations.push(RetainedMutationRecord {
@@ -686,6 +702,7 @@ impl TryFrom<CanonicalState> for RuntimeState {
             dedup,
             automations,
             automation_executions,
+            last_default_network: value.last_default_network,
             retained_mutations,
         })
     }

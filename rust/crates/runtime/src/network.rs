@@ -164,6 +164,16 @@ pub const NETWORK_EVENT_FACT_BYTES: usize = 128;
 /// S-NET-006's exact bounded FIFO capacity.
 pub const NETWORK_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// The identity from the most recent default-route observation.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultNetwork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+}
+
 /// The bounded `event.network_default_changed.v1` record. S-HANDOFF-011 makes this event a
 /// bounded announcement that carries no copied network authority, so it holds only the
 /// observed identity facts of the new default network and never a grant, capability, route
@@ -187,7 +197,14 @@ impl NetworkDefaultChangedEvent {
         }
     }
 
-    fn validate(&self) -> Result<(), DomainError> {
+    pub(crate) fn into_identity(self) -> DefaultNetwork {
+        DefaultNetwork {
+            network_id: self.network_id,
+            transport: self.transport,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), DomainError> {
         for fact in [&self.network_id, &self.transport] {
             if let Some(fact) = fact
                 && (fact.is_empty() || fact.len() > NETWORK_EVENT_FACT_BYTES)
@@ -260,6 +277,7 @@ struct NetworkEventActive {
     source: Arc<dyn NetworkDefaultEventSource>,
     sender: mpsc::Sender<NetworkDefaultChangedEvent>,
     baseline: Option<NetworkDefaultChangedEvent>,
+    report_baseline: bool,
     saturation_dropped: u64,
 }
 
@@ -272,6 +290,7 @@ struct NetworkEventCleanup {
 enum NetworkEventCleanupContinuation {
     Unsubscribe,
     Replace {
+        report_baseline: bool,
         sender: mpsc::Sender<NetworkDefaultChangedEvent>,
         fence: domain::AdmissionFence,
         source: Arc<dyn NetworkDefaultEventSource>,
@@ -308,7 +327,8 @@ impl NetworkDefaultEventIngress {
             return Ok(NetworkEventDelivery::IgnoredStale);
         }
         observed.validate()?;
-        if active.baseline.is_none() {
+        let baseline = active.baseline.is_none();
+        if baseline && !active.report_baseline {
             active.baseline = Some(observed);
             return Ok(NetworkEventDelivery::Baseline);
         }
@@ -319,7 +339,12 @@ impl NetworkDefaultEventIngress {
         let (delivery, recovered_saturation) = match active.sender.try_send(observed) {
             Ok(()) => {
                 let recovered = std::mem::take(&mut active.saturation_dropped);
-                (NetworkEventDelivery::Delivered, recovered)
+                let delivery = if baseline {
+                    NetworkEventDelivery::Baseline
+                } else {
+                    NetworkEventDelivery::Delivered
+                };
+                (delivery, recovered)
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
                 active.saturation_dropped = active.saturation_dropped.saturating_add(1);
@@ -353,6 +378,15 @@ impl NetworkDefaultEventPlane {
         fence: domain::AdmissionFence,
         source: Arc<dyn NetworkDefaultEventSource>,
     ) -> Result<NetworkDefaultSubscription, DomainError> {
+        self.subscribe_observations(fence, source, false)
+    }
+
+    pub(crate) fn subscribe_observations(
+        &self,
+        fence: domain::AdmissionFence,
+        source: Arc<dyn NetworkDefaultEventSource>,
+        report_baseline: bool,
+    ) -> Result<NetworkDefaultSubscription, DomainError> {
         if fence.host_generation == 0 {
             return Err(DomainError::invalid("network event fence is invalid"));
         }
@@ -376,6 +410,7 @@ impl NetworkDefaultEventPlane {
                 source: Arc::clone(&source),
                 sender,
                 baseline: None,
+                report_baseline,
                 saturation_dropped: 0,
             });
             (registration, receiver)
@@ -439,6 +474,7 @@ impl NetworkDefaultEventPlane {
                         registration,
                         source: active.source,
                         continuation: NetworkEventCleanupContinuation::Replace {
+                            report_baseline: active.report_baseline,
                             sender: active.sender,
                             fence: active.registration.fence,
                             source: replacement,
@@ -536,12 +572,14 @@ impl NetworkDefaultEventPlane {
                 Ok(())
             }
             NetworkEventCleanupContinuation::Replace {
+                report_baseline,
                 sender,
                 fence,
                 source,
             } => self.start_replacement(
                 cleanup.registration.subscription_generation,
                 fence,
+                report_baseline,
                 sender,
                 source,
             ),
@@ -552,6 +590,7 @@ impl NetworkDefaultEventPlane {
         &self,
         subscription_generation: u64,
         fence: domain::AdmissionFence,
+        report_baseline: bool,
         sender: mpsc::Sender<NetworkDefaultChangedEvent>,
         source: Arc<dyn NetworkDefaultEventSource>,
     ) -> Result<(), DomainError> {
@@ -569,6 +608,7 @@ impl NetworkDefaultEventPlane {
                 source: Arc::clone(&source),
                 sender,
                 baseline: None,
+                report_baseline,
                 saturation_dropped: 0,
             });
             registration

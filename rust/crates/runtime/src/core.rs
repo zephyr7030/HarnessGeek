@@ -263,6 +263,13 @@ where
     pub fn subscribe_network_default_events(
         &self,
     ) -> Result<NetworkDefaultSubscription, DomainError> {
+        self.subscribe_network_observations(false)
+    }
+
+    pub(crate) fn subscribe_network_observations(
+        &self,
+        report_baseline: bool,
+    ) -> Result<NetworkDefaultSubscription, DomainError> {
         let fence = self.capabilities.current()?.fence;
         let source = self
             .network_event_source
@@ -275,7 +282,8 @@ where
                     "network event source is unavailable",
                 )
             })?;
-        self.network_events.subscribe(fence, source)
+        self.network_events
+            .subscribe_observations(fence, source, report_baseline)
     }
 
     pub fn observe_network_default_event(
@@ -687,7 +695,11 @@ where
         });
         let snapshot = state.tasks.last().expect("Task was appended").snapshot();
         state.dedup.bind_task(
-            state.tasks.last().and_then(TaskRecord::request_id).expect("request owns Task"),
+            state
+                .tasks
+                .last()
+                .and_then(TaskRecord::request_id)
+                .expect("request owns Task"),
             snapshot.task_id.clone(),
         )?;
         self.commit(state, admission.now_ms)?;
@@ -1479,7 +1491,10 @@ where
                 .lock()
                 .expect("synchronous waiter lock");
             match waiters.get(request_id.as_str()) {
-                Some(waiter) => (Some(waiter.execution_id.clone()), Some(waiter.cancel.clone())),
+                Some(waiter) => (
+                    Some(waiter.execution_id.clone()),
+                    Some(waiter.cancel.clone()),
+                ),
                 None => (None, None),
             }
         };
@@ -1538,10 +1553,11 @@ where
     pub async fn lock_idle(
         &self,
         revision: u64,
-    ) -> Result<Option<OwnedMutexGuard<()>>, DomainError> {
+    ) -> Result<Option<(OwnedMutexGuard<()>, bool)>, DomainError> {
         let guard = Arc::clone(&self.mutation).lock_owned().await;
         let state = self.persistence.load()?;
-        Ok((state.revision == revision && state.can_idle()).then_some(guard))
+        Ok((state.revision == revision && state.can_idle())
+            .then(|| (guard, state.requires_network_default_events())))
     }
 
     /// Runs one read against the current canonical state under the mutation lock.

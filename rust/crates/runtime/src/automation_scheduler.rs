@@ -5,9 +5,8 @@
 
 use crate::{
     AdmittedAutomationExecution, ArtifactPort, AutomationAdmission, AutomationClock,
-    CapabilityPort, ExecutionPort, HostControlPort, NETWORK_DEFAULT_CHANGED_EVENT,
-    NetworkDefaultChangedEvent, NetworkDefaultSubscription, PersistencePort, PortFuture,
-    RUNTIME_READY_EVENT, RuntimeCore,
+    CapabilityPort, ExecutionPort, HostControlPort, NetworkDefaultChangedEvent,
+    NetworkDefaultSubscription, PersistencePort, PortFuture, RUNTIME_READY_EVENT, RuntimeCore,
 };
 use chrono::DateTime;
 use contract::{AutomationId, ErrorCode, ScalarValue};
@@ -110,26 +109,50 @@ where
         &self,
         projection: &W,
     ) -> Result<(), DomainError> {
-        self.run_loop(Some(projection)).await
+        self.run_loop(Some(projection), None).await
+    }
+
+    /// Starts the network observer and reconciles its baseline before the host acknowledges wake.
+    pub async fn initialize_network(
+        &self,
+    ) -> Result<Option<NetworkDefaultSubscription>, DomainError> {
+        let mut network = None;
+        self.reconcile_network_subscription(&mut network).await?;
+        Ok(network)
+    }
+
+    pub async fn run_initialized<W: AutomationWakeProjection>(
+        &self,
+        projection: Option<&W>,
+        network: Option<NetworkDefaultSubscription>,
+    ) -> Result<(), DomainError> {
+        self.run_loop(projection, network).await
     }
 
     /// The resident loop of a host without a time-wake capability: persisted dues stay unchanged
     /// and time-trigger admission is unavailable, while event Automations still run (S-LIFE-003).
     pub async fn run_events_only(&self) -> Result<(), DomainError> {
-        self.run_loop(None::<&UnarmedWake>).await
+        self.run_loop(None::<&UnarmedWake>, None).await
     }
 
     async fn run_loop<W: AutomationWakeProjection>(
         &self,
         projection: Option<&W>,
+        mut network: Option<NetworkDefaultSubscription>,
     ) -> Result<(), DomainError> {
         let changes = self.core.canonical_changes();
         let mut armed: Option<Option<String>> = None;
-        let mut network: Option<NetworkDefaultSubscription> = None;
+        let mut pending_network = None;
         let mut failures = 0_u32;
         loop {
             match self
-                .pass(projection, &changes, &mut armed, &mut network)
+                .pass(
+                    projection,
+                    &changes,
+                    &mut armed,
+                    &mut network,
+                    &mut pending_network,
+                )
                 .await
             {
                 Ok(()) => failures = 0,
@@ -153,10 +176,16 @@ where
         changes: &tokio::sync::Notify,
         armed: &mut Option<Option<String>>,
         network: &mut Option<NetworkDefaultSubscription>,
+        pending_network: &mut Option<NetworkDefaultChangedEvent>,
     ) -> Result<(), DomainError> {
         // After a failed canonical write, each pass first proves the store takes writes again;
         // until it does the pass fails and the loop's backoff paces the next probe.
         self.core.recover_store().await?;
+        if let Some(observed) = pending_network.as_ref() {
+            self.observe_network_default_changed(observed.clone())
+                .await?;
+            *pending_network = None;
+        }
         // Requested runs need no time wake: the request itself is the canonical change.
         self.admit_requested_runs().await?;
         if let Some(projection) = projection {
@@ -176,7 +205,7 @@ where
             () = changes.notified() => {}
             event = next_network_event(network) => match event {
                 Some(event) => {
-                    self.observe_network_default_changed(event).await?;
+                    *pending_network = Some(event);
                 }
                 // The plane invalidated this subscription; the next pass resubscribes.
                 None => *network = None,
@@ -240,14 +269,21 @@ where
         &self,
         event: NetworkDefaultChangedEvent,
     ) -> Result<usize, DomainError> {
-        let mut facts = BTreeMap::new();
-        if let Some(network_id) = event.network_id {
-            facts.insert("network_id".to_owned(), ScalarValue::String(network_id));
-        }
-        if let Some(transport) = event.transport {
-            facts.insert("transport".to_owned(), ScalarValue::String(transport));
-        }
-        self.admit_event(NETWORK_DEFAULT_CHANGED_EVENT, facts).await
+        event.validate()?;
+        let observed = event.into_identity();
+        let facts = [
+            ("network_id", &observed.network_id),
+            ("transport", &observed.transport),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), ScalarValue::String(value.clone()?))))
+        .collect();
+        let (timestamp, _) = self.clock.wall()?;
+        let admissions = self
+            .core
+            .observe_default_network(observed, facts, timestamp)
+            .await?;
+        Ok(self.start_events(admissions))
     }
 
     /// Event arrivals dropped because their Automation was busy, aggregated into one bounded count.
@@ -275,18 +311,22 @@ where
         facts: BTreeMap<String, ScalarValue>,
     ) -> Result<usize, DomainError> {
         let (timestamp, _) = self.clock.wall()?;
-        let mut admitted = 0;
-        for admission in self
+        let admissions = self
             .core
             .admit_event_automations(event, facts, timestamp)
-            .await?
-        {
+            .await?;
+        Ok(self.start_events(admissions))
+    }
+
+    fn start_events(&self, admissions: Vec<AutomationAdmission>) -> usize {
+        let mut admitted = 0;
+        for admission in admissions {
             if matches!(admission, AutomationAdmission::Admitted(_)) {
                 admitted += 1;
             }
             self.start(admission);
         }
-        Ok(admitted)
+        admitted
     }
 
     async fn reconcile_network_subscription(
@@ -299,9 +339,12 @@ where
                 .core
                 .network_default_event_plane()
                 .retry_cleanup()
-                .and_then(|()| self.core.subscribe_network_default_events());
+                .and_then(|()| self.core.subscribe_network_observations(true));
             match subscribed {
-                Ok(subscription) => {
+                Ok(mut subscription) => {
+                    if let Ok(baseline) = subscription.try_recv() {
+                        self.observe_network_default_changed(baseline).await?;
+                    }
                     *network = Some(subscription);
                     self.set_network_events_unavailable(None);
                 }

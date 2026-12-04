@@ -1397,7 +1397,7 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
     let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     address.nl_family = libc::AF_NETLINK as u16;
-    address.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_ROUTE | RTMGRP_IPV6_ROUTE;
+    address.nl_groups = domain::route_notification_mask();
     if unsafe {
         libc::bind(
             socket.as_raw_fd(),
@@ -1556,13 +1556,6 @@ impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
         }
     }
 }
-
-#[cfg(unix)]
-const RTMGRP_LINK: u32 = 0x1;
-#[cfg(unix)]
-const RTMGRP_IPV4_ROUTE: u32 = 0x40;
-#[cfg(unix)]
-const RTMGRP_IPV6_ROUTE: u32 = 0x400;
 
 #[cfg(unix)]
 impl NetworkHostSource for MagiskNetworkSource {

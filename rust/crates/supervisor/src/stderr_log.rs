@@ -106,64 +106,69 @@ fn has_utc_timestamp_prefix(line: &[u8]) -> bool {
 /// are read and dropped — a log that cannot be written must not cost the daemon whose stderr it
 /// describes.
 pub fn drain(mut reader: impl Read, directory: &Path) {
+    let mut log = Stream::new(directory.to_path_buf());
     let mut chunk = [0_u8; DRAIN_CHUNK_BYTES];
-    let mut writable = true;
-    let mut at_line_start = true;
-    let mut prefix = Vec::with_capacity(TIMESTAMP_PREFIX_LEN);
-    let write_bytes = |writable: &mut bool, bytes: &[u8]| {
-        if *writable && !bytes.is_empty() && append(directory, bytes).is_err() {
-            *writable = false;
-        }
-    };
-    let flush_prefix = |writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
-        if prefix.is_empty() {
-            return;
-        }
-        if *at_line_start {
-            if !has_utc_timestamp_prefix(prefix) {
-                let ts = format!("{} ", utc_timestamp());
-                write_bytes(writable, ts.as_bytes());
-            }
-            *at_line_start = false;
-        }
-        write_bytes(writable, prefix);
-        prefix.clear();
-    };
     loop {
-        let read = match reader.read(&mut chunk) {
-            Ok(0) => {
-                flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
-                return;
-            }
-            Ok(read) => read,
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => log.push(&chunk[..read]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
-                return;
-            }
+            Err(_) => break,
+        }
+    }
+}
+
+pub(crate) struct Stream {
+    directory: PathBuf,
+    writable: bool,
+    at_line_start: bool,
+    prefix: Vec<u8>,
+}
+
+impl Stream {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            writable: true,
+            at_line_start: true,
+            prefix: Vec::with_capacity(TIMESTAMP_PREFIX_LEN),
+        }
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        let Self {
+            directory,
+            writable,
+            at_line_start,
+            prefix,
+        } = self;
+        let write_bytes =
+            |writable: &mut bool, bytes: &[u8]| write_bytes(directory, writable, bytes);
+        let flush_prefix = |writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
+            flush_prefix(directory, writable, at_line_start, prefix);
         };
-        let mut rest = &chunk[..read];
+        let mut rest = bytes;
         while !rest.is_empty() {
-            if at_line_start {
+            if *at_line_start {
                 if let Some(newline) = rest.iter().position(|&byte| byte == b'\n') {
                     let take = newline + 1;
                     let remaining_cap = TIMESTAMP_PREFIX_LEN.saturating_sub(prefix.len());
                     if take <= remaining_cap {
                         prefix.extend_from_slice(&rest[..take]);
                         if prefix.len() > 1 {
-                            flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                            flush_prefix(writable, at_line_start, prefix);
                         } else {
                             // Keep a bare empty line as `\n`.
-                            write_bytes(&mut writable, &prefix);
+                            write_bytes(writable, &prefix);
                             prefix.clear();
                         }
-                        at_line_start = true;
+                        *at_line_start = true;
                         rest = &rest[take..];
                     } else {
                         prefix.extend_from_slice(&rest[..remaining_cap]);
-                        flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
-                        write_bytes(&mut writable, &rest[remaining_cap..take]);
-                        at_line_start = true;
+                        flush_prefix(writable, at_line_start, prefix);
+                        write_bytes(writable, &rest[remaining_cap..take]);
+                        *at_line_start = true;
                         rest = &rest[take..];
                     }
                 } else {
@@ -172,20 +177,57 @@ pub fn drain(mut reader: impl Read, directory: &Path) {
                     prefix.extend_from_slice(&rest[..take]);
                     rest = &rest[take..];
                     if prefix.len() == TIMESTAMP_PREFIX_LEN {
-                        flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                        flush_prefix(writable, at_line_start, prefix);
                     }
                 }
             } else if let Some(newline) = rest.iter().position(|&byte| byte == b'\n') {
                 let take = newline + 1;
-                write_bytes(&mut writable, &rest[..take]);
-                at_line_start = true;
+                write_bytes(writable, &rest[..take]);
+                *at_line_start = true;
                 rest = &rest[take..];
             } else {
-                write_bytes(&mut writable, rest);
+                write_bytes(writable, rest);
                 rest = &[];
             }
         }
     }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        flush_prefix(
+            &self.directory,
+            &mut self.writable,
+            &mut self.at_line_start,
+            &mut self.prefix,
+        );
+    }
+}
+
+fn write_bytes(directory: &Path, writable: &mut bool, bytes: &[u8]) {
+    if *writable && !bytes.is_empty() && append(directory, bytes).is_err() {
+        *writable = false;
+    }
+}
+
+fn flush_prefix(
+    directory: &Path,
+    writable: &mut bool,
+    at_line_start: &mut bool,
+    prefix: &mut Vec<u8>,
+) {
+    if prefix.is_empty() {
+        return;
+    }
+    if *at_line_start {
+        if !has_utc_timestamp_prefix(prefix) {
+            let ts = format!("{} ", utc_timestamp());
+            write_bytes(directory, writable, ts.as_bytes());
+        }
+        *at_line_start = false;
+    }
+    write_bytes(directory, writable, prefix);
+    prefix.clear();
 }
 
 fn file_len(path: &Path) -> io::Result<u64> {
@@ -387,16 +429,28 @@ mod tests {
         let contents = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 4, "{contents}");
-        assert!(has_utc_timestamp_prefix(lines[0].as_bytes()), "{}", lines[0]);
+        assert!(
+            has_utc_timestamp_prefix(lines[0].as_bytes()),
+            "{}",
+            lines[0]
+        );
         assert!(lines[0].ends_with(" plain line"), "{}", lines[0]);
-        assert!(has_utc_timestamp_prefix(lines[1].as_bytes()), "{}", lines[1]);
+        assert!(
+            has_utc_timestamp_prefix(lines[1].as_bytes()),
+            "{}",
+            lines[1]
+        );
         assert!(
             lines[1].ends_with(" this single line is well over twenty five bytes long"),
             "{}",
             lines[1]
         );
         assert_eq!(lines[2], "2026-12-04T06:00:00.123Z already timestamped");
-        assert!(has_utc_timestamp_prefix(lines[3].as_bytes()), "{}", lines[3]);
+        assert!(
+            has_utc_timestamp_prefix(lines[3].as_bytes()),
+            "{}",
+            lines[3]
+        );
         assert!(lines[3].ends_with(" partial"), "{}", lines[3]);
 
         fs::remove_dir_all(directory).unwrap();

@@ -29,25 +29,25 @@ impl RestartBackoff {
 pub mod process {
     use super::{
         RestartBackoff, stderr_log,
-        wake::{Signal, WakeSources},
+        wake::{Signal, WakeSources, unblock_child_signal},
     };
     use chrono::{SecondsFormat, Utc};
     use contract::{ErrorCode, UuidV4};
     use domain::{
-        ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
-        DaemonStart, DomainError, ModuleIdentity,
+        ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ACTIVE_DUE_PREFIX, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE,
+        DAEMON_IDLE_EXIT, DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
+        DAEMON_WATCH_NETWORK_LINE, DaemonStart, DomainError, ModuleIdentity, SUPERVISOR_ALARM_ENV,
     };
     use persistence::{FaultFileStore, FaultRecord, FaultRole};
     use std::{
         fs,
-        io::{self, BufRead, BufReader, Read, Write},
-        os::unix::{
-            net::UnixStream,
-            process::{CommandExt, ExitStatusExt},
+        io::{self, Read, Write},
+        os::{
+            fd::AsRawFd,
+            unix::process::{CommandExt, ExitStatusExt},
         },
         path::Path,
         process::{Child, Command, ExitCode, ExitStatus, Stdio},
-        sync::mpsc,
         thread,
         time::{Duration, Instant},
     };
@@ -61,7 +61,11 @@ pub mod process {
         match run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("harnessgeek-supervisor: {}", error.reason);
+                eprintln!(
+                    "{} harnessgeek-supervisor: {}",
+                    stderr_log::utc_timestamp(),
+                    error.reason
+                );
                 ExitCode::from(1)
             }
         }
@@ -103,143 +107,139 @@ pub mod process {
         }
         let canonical_base = identity.state_base();
         let mut backoff = RestartBackoff::default();
-        let mut sources = None;
+        let mut sources = loop {
+            match WakeSources::new(identity) {
+                Ok(sources) => break sources,
+                Err(error) => log_error(&canonical_base, "cannot initialize wake sources", &error),
+            }
+            thread::sleep(SOURCE_RETRY);
+        };
         let mut reason = DaemonStart::Boot;
+        let mut alarm_available = false;
         loop {
-            if sources.is_none() {
-                sources = match WakeSources::new(identity) {
-                    Ok(sources) => Some(sources),
+            let started = Instant::now();
+            if matches!(reason, DaemonStart::Boot | DaemonStart::Restart) {
+                let probe_due = Utc::now().timestamp_millis().saturating_add(60_000);
+                alarm_available = match sources
+                    .arm(Some(probe_due))
+                    .and_then(|()| sources.arm(None))
+                {
+                    Ok(()) => true,
                     Err(error) => {
-                        log_error(&canonical_base, "cannot initialize wake sources", &error);
-                        None
+                        log_error(&canonical_base, "cannot initialize wake alarm", &error);
+                        false
                     }
                 };
             }
-            // The daemon's stderr outlives the process that wrote it: it is the only record of a
-            // panic, which the fault store reports as an exit code alone. The log lives in the
-            // daemon's state base, which the daemon creates on its first start, so stderr is kept
-            // once that base exists.
-            let log_directory = canonical_base.is_dir().then(|| canonical_base.join("logs"));
-            let started = Instant::now();
+            if let Err(error) = sources.bind_app() {
+                log_error(&canonical_base, "cannot listen for an App wake", &error);
+            }
+            if let Err(error) = sources.park_network() {
+                log_error(
+                    &canonical_base,
+                    "cannot suspend route notifications",
+                    &error,
+                );
+                let _ = sources.watch_network(false);
+            }
+
             let mut command = Command::new(&daemon);
             command
                 .arg(reason.argument())
+                .env(
+                    SUPERVISOR_ALARM_ENV,
+                    if alarm_available { "1" } else { "0" },
+                )
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(if log_directory.is_some() {
+                .stderr(if canonical_base.is_dir() {
                     Stdio::piped()
                 } else {
                     Stdio::null()
                 });
             unsafe {
                 command.pre_exec(|| {
+                    unblock_child_signal()?;
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
-                        return Err(std::io::Error::last_os_error());
+                        return Err(io::Error::last_os_error());
                     }
                     Ok(())
                 });
             }
             let mut child = match command.spawn() {
                 Ok(child) => child,
-                Err(spawn_error) => {
-                    // A daemon that never started writes no stderr and leaves no fault record, so
-                    // this line is the whole record of the failure.
-                    if let Some(directory) = &log_directory {
-                        let ts = stderr_log::utc_timestamp();
-                        let _ = stderr_log::append(
-                            directory,
-                            format!(
-                                "{ts} harnessgeek-supervisor: cannot spawn {}: {spawn_error}\n",
-                                daemon.display()
-                            )
-                            .as_bytes(),
-                        );
-                    }
+                Err(error) => {
+                    log_error(&canonical_base, "cannot spawn daemon", &error);
+                    let _ = sources.watch_network(false);
                     thread::sleep(backoff.after_run(started.elapsed()));
                     reason = DaemonStart::Restart;
                     continue;
                 }
             };
-            let draining =
-                child
-                    .stderr
-                    .take()
-                    .zip(log_directory.clone())
-                    .map(|(stderr, directory)| {
-                        thread::spawn(move || stderr_log::drain(stderr, &directory))
-                    });
-            let (ready, startup) = mpsc::sync_channel(1);
-            let stdout = child.stdout.take().expect("daemon stdout is piped");
-            let handoff = thread::spawn(move || read_handoff(stdout, ready));
-            // Wait for startup before the next epoll_wait releases the alarm's wake source.
-            if reason == DaemonStart::Alarm
-                && let Err(error) = startup.recv()
-            {
-                log_error(
-                    &canonical_base,
-                    "daemon exited before completing startup",
-                    &error,
-                );
-            }
-            let status = wait_child(&mut sources, child, &canonical_base);
-            if let Some(draining) = draining {
-                let _ = draining.join();
-            }
-            let due = handoff
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("daemon stdout reader panicked")));
-            match status {
-                Ok(status) if status.code() == Some(i32::from(DAEMON_IDLE_EXIT)) => {
+            let outcome = supervise_child(&mut sources, &mut child, &canonical_base);
+            let _ = sources.watch_network(false);
+            match outcome {
+                Ok((status, protocol)) if status.code() == Some(i32::from(DAEMON_IDLE_EXIT)) => {
                     backoff = RestartBackoff::default();
-                    match (sources.as_mut(), due) {
-                        (Some(sources), Ok(due)) => match sources.arm(due) {
-                            Ok(()) => {
-                                reason = wait_for_wake(sources, &canonical_base);
-                                continue;
-                            }
-                            Err(error) => {
-                                log_error(&canonical_base, "cannot arm idle daemon's alarm", &error)
-                            }
-                        },
-                        (_, Err(error)) => {
-                            log_error(&canonical_base, "invalid idle daemon handoff", &error)
-                        }
-                        (None, Ok(_)) => {}
-                    }
-                    // If the handoff could not be applied, have the daemon rebuild it from disk.
-                    thread::sleep(SOURCE_RETRY);
+                    reason = wait_for_wake(&mut sources, &canonical_base, protocol);
+                    continue;
                 }
-                Ok(status) => {
+                Ok((status, _)) => {
+                    release_after_crash(identity, &canonical_base);
                     if canonical_base.is_dir()
                         && let Err(error) = record_exit(&canonical_base, status)
                     {
                         log_error(&canonical_base, "cannot record daemon exit", &error.reason);
                     }
-                    thread::sleep(backoff.after_run(started.elapsed()));
-                    release_after_crash(identity, &canonical_base);
                 }
                 Err(error) => {
-                    log_error(&canonical_base, "cannot wait for daemon", &error);
-                    thread::sleep(backoff.after_run(started.elapsed()));
+                    log_error(&canonical_base, "cannot supervise daemon", &error);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    release_after_crash(identity, &canonical_base);
                 }
             }
+            thread::sleep(backoff.after_run(started.elapsed()));
             reason = DaemonStart::Restart;
         }
     }
 
-    fn wait_for_wake(sources: &mut WakeSources, base: &Path) -> DaemonStart {
+    fn wait_for_wake(sources: &mut WakeSources, base: &Path, protocol: Handoff) -> DaemonStart {
+        let mut alarm_armed = false;
         loop {
-            let timeout = match sources.bind_app() {
-                Ok(()) => -1,
-                Err(error) => {
-                    log_error(base, "cannot listen for an App wake", &error);
-                    SOURCE_RETRY_MILLIS
+            let mut degraded = false;
+            if let Err(error) = sources.bind_app() {
+                log_error(base, "cannot listen for an App wake", &error);
+                degraded = true;
+            }
+            if !alarm_armed {
+                match sources.arm(protocol.next_due) {
+                    Ok(()) => alarm_armed = true,
+                    Err(error) => {
+                        log_error(base, "cannot apply idle alarm handoff", &error);
+                        degraded = true;
+                    }
                 }
-            };
+            }
+            if let Err(error) = sources.watch_network(protocol.watch_network) {
+                log_error(base, "cannot listen for route notifications", &error);
+                degraded = true;
+            }
+            let timeout = if degraded { SOURCE_RETRY_MILLIS } else { -1 };
             match sources.wait(timeout) {
                 Ok(Signal::App) => return DaemonStart::Wake,
                 Ok(Signal::Alarm) => return DaemonStart::Alarm,
-                Ok(_) => {}
+                Ok(Signal::Network) => match sources.debounce_network() {
+                    Ok(Signal::App) => return DaemonStart::Wake,
+                    Ok(Signal::Alarm) => return DaemonStart::Alarm,
+                    Ok(_) => return DaemonStart::Network,
+                    Err(error) => {
+                        log_error(base, "route debounce failed", &error);
+                        let _ = sources.watch_network(false);
+                        return DaemonStart::Network;
+                    }
+                },
+                Ok(_) => (),
                 Err(error) => {
                     log_error(base, "wake source failed", &error);
                     thread::sleep(SOURCE_RETRY);
@@ -248,94 +248,228 @@ pub mod process {
         }
     }
 
-    fn wait_child(
-        sources: &mut Option<WakeSources>,
-        mut child: Child,
+    fn supervise_child(
+        sources: &mut WakeSources,
+        child: &mut Child,
         base: &Path,
-    ) -> io::Result<ExitStatus> {
-        let Some(sources) = sources.as_mut() else {
-            return child.wait();
-        };
-        sources.arm(None)?;
-        // Closing this socket delivers child completion alongside any App wakes. This also lets
-        // the supervisor consume wake requests while the daemon is already running.
-        let (finished, active) = match UnixStream::pair().and_then(|(finished, active)| {
-            sources.watch_child(&finished)?;
-            Ok((finished, active))
-        }) {
-            Ok(signal) => signal,
-            Err(error) => {
-                log_error(base, "cannot watch daemon completion", &error);
-                return child.wait();
-            }
-        };
-        let waiter = thread::spawn(move || {
-            let result = child.wait();
-            drop(active);
-            result
-        });
+    ) -> io::Result<(ExitStatus, Handoff)> {
+        let mut stdout = child.stdout.take();
+        let mut stderr = child.stderr.take();
+        let mut log = stderr_log::Stream::new(base.join("logs"));
+        let mut handoff = Handoff::default();
+        let mut awaiting_ready = true;
+        if let Some(pipe) = &stdout {
+            sources.watch_pipe(pipe.as_raw_fd(), false)?;
+        }
+        if let Some(pipe) = &stderr {
+            sources.watch_pipe(pipe.as_raw_fd(), true)?;
+        }
         loop {
-            let timeout = match sources.bind_app() {
-                Ok(()) => -1,
-                Err(error) => {
-                    log_error(base, "cannot listen for an App wake", &error);
-                    SOURCE_RETRY_MILLIS
+            if let Some(status) = child.try_wait()? {
+                if let Some(pipe) = &mut stdout {
+                    while matches!(
+                        read_pipe(pipe, |bytes| handoff.push(bytes))?,
+                        PipeRead::Bytes
+                    ) {}
                 }
-            };
-            match sources.wait(timeout) {
-                Ok(Signal::Child) => break,
-                Ok(Signal::App) => forward_app_wake(base),
-                Ok(_) => {}
-                Err(error) => {
-                    log_error(base, "wake source failed while daemon was active", &error);
-                    if waiter.is_finished() {
-                        break;
+                if let Some(pipe) = &mut stderr {
+                    while matches!(
+                        read_pipe(pipe, |bytes| {
+                            log.push(bytes);
+                            Ok(())
+                        })?,
+                        PipeRead::Bytes
+                    ) {}
+                }
+                return Ok((status, handoff));
+            }
+            let signal = if awaiting_ready {
+                // A second epoll_wait releases EPOLLWAKEUP even if the child still needs it.
+                sources.poll_child(
+                    stdout.as_ref().map(AsRawFd::as_raw_fd),
+                    stderr.as_ref().map(AsRawFd::as_raw_fd),
+                )
+            } else {
+                let needs_bind = match sources.bind_app() {
+                    Ok(()) => false,
+                    Err(error) => {
+                        log_error(base, "cannot listen for an App wake", &error);
+                        true
                     }
+                };
+                let timeout = if needs_bind || handoff.rearm {
+                    SOURCE_RETRY_MILLIS
+                } else {
+                    -1
+                };
+                sources.wait(timeout)
+            };
+            match signal {
+                Ok(Signal::Stdout) => {
+                    if let Some(pipe) = &mut stdout
+                        && matches!(
+                            read_pipe(pipe, |bytes| handoff.push(bytes))?,
+                            PipeRead::Closed
+                        )
+                    {
+                        stdout = None;
+                    }
+                }
+                Ok(Signal::Stderr) => {
+                    if let Some(pipe) = &mut stderr
+                        && matches!(
+                            read_pipe(pipe, |bytes| {
+                                log.push(bytes);
+                                Ok(())
+                            })?,
+                            PipeRead::Closed
+                        )
+                    {
+                        stderr = None;
+                    }
+                }
+                Ok(Signal::App) => {
+                    if let Err(error) = forward_wake(base, DAEMON_APP_WAKE)
+                        && !matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound
+                                | io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::WouldBlock
+                        )
+                    {
+                        log_error(base, "cannot forward App wake", &error);
+                    }
+                }
+                Ok(Signal::Alarm) => {
+                    handoff.rearm = true;
+                    awaiting_ready = true;
+                    if let Err(error) = forward_wake(base, DAEMON_ALARM_WAKE) {
+                        log_error(base, "cannot forward alarm wake", &error);
+                        // The live socket can disappear during a normal idle exit.
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) {
+                            return Err(error);
+                        }
+                    }
+                }
+                Ok(_) => (),
+                Err(error) => {
+                    log_error(base, "wake source failed while daemon was running", &error);
                     thread::sleep(SOURCE_RETRY);
                 }
             }
-        }
-        drop(finished);
-        waiter
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("daemon waiter panicked")))
-    }
-
-    fn forward_app_wake(base: &Path) {
-        use std::os::unix::net::UnixDatagram;
-        let result = UnixDatagram::unbound().and_then(|socket| {
-            socket.set_nonblocking(true)?;
-            socket.send_to(&[1], base.join(ACTIVE_DAEMON_WAKE_SOCKET))
-        });
-        if let Err(error) = result
-            && !matches!(
-                error.kind(),
-                io::ErrorKind::NotFound
-                    | io::ErrorKind::ConnectionRefused
-                    | io::ErrorKind::WouldBlock
-            )
-        {
-            log_error(base, "cannot forward an App wake", &error);
-        }
-    }
-
-    fn read_handoff(reader: impl Read, started: mpsc::SyncSender<()>) -> io::Result<Option<i64>> {
-        let mut due = None;
-        for line in BufReader::new(reader).lines() {
-            let line = line?;
-            if line == DAEMON_READY_LINE {
-                let _ = started.try_send(());
-            } else if let Some(timestamp) = line.strip_prefix(DAEMON_NEXT_DUE_PREFIX) {
-                due = timestamp.parse::<i64>().ok().filter(|time| *time > 0);
-                if due.is_none() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "invalid next due timestamp",
-                    ));
+            if std::mem::take(&mut handoff.ready) {
+                awaiting_ready = false;
+                sources.watch_network(false)?;
+            }
+            if !awaiting_ready && handoff.rearm {
+                match sources.arm(
+                    handoff
+                        .active_due
+                        .into_iter()
+                        .chain(handoff.maintenance_due)
+                        .min(),
+                ) {
+                    Ok(()) => handoff.rearm = false,
+                    Err(error) => log_error(base, "cannot project daemon alarm", &error),
                 }
             }
         }
-        Ok(due)
+    }
+
+    fn forward_wake(base: &Path, wake: u8) -> io::Result<()> {
+        use std::os::unix::net::UnixDatagram;
+        let socket = UnixDatagram::unbound()?;
+        socket.set_nonblocking(true)?;
+        socket.send_to(&[wake], base.join(ACTIVE_DAEMON_WAKE_SOCKET))?;
+        Ok(())
+    }
+
+    enum PipeRead {
+        Bytes,
+        Pending,
+        Closed,
+    }
+
+    fn read_pipe(
+        pipe: &mut impl Read,
+        mut push: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<PipeRead> {
+        let mut bytes = [0_u8; 8192];
+        loop {
+            match pipe.read(&mut bytes) {
+                Ok(0) => return Ok(PipeRead::Closed),
+                Ok(size) => {
+                    push(&bytes[..size])?;
+                    return Ok(PipeRead::Bytes);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(PipeRead::Pending);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Handoff {
+        ready: bool,
+        active_due: Option<i64>,
+        maintenance_due: Option<i64>,
+        rearm: bool,
+        next_due: Option<i64>,
+        watch_network: bool,
+        line: Vec<u8>,
+    }
+
+    impl Handoff {
+        fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
+            for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+                if self.line.len() + part.len() > 128 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "oversized daemon lifecycle line",
+                    ));
+                }
+                self.line.extend_from_slice(part);
+                if self.line.last() != Some(&b'\n') {
+                    continue;
+                }
+                let line = std::str::from_utf8(&self.line)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+                    .trim_end_matches(['\r', '\n']);
+                if line == DAEMON_READY_LINE {
+                    self.ready = true;
+                } else if line == DAEMON_WATCH_NETWORK_LINE {
+                    self.watch_network = true;
+                } else if let Some(time) = line.strip_prefix(DAEMON_NEXT_DUE_PREFIX) {
+                    self.next_due = Some(parse_due(time)?);
+                } else if let Some(time) = line.strip_prefix(DAEMON_ACTIVE_DUE_PREFIX) {
+                    self.active_due = parse_projection(time)?;
+                    self.rearm = true;
+                } else if let Some(time) = line.strip_prefix(DAEMON_MAINTENANCE_DUE_PREFIX) {
+                    self.maintenance_due = parse_projection(time)?;
+                    self.rearm = true;
+                }
+                self.line.clear();
+            }
+            Ok(())
+        }
+    }
+
+    fn parse_projection(value: &str) -> io::Result<Option<i64>> {
+        (!value.is_empty()).then(|| parse_due(value)).transpose()
+    }
+
+    fn parse_due(value: &str) -> io::Result<i64> {
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|time| *time > 0)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid next due timestamp"))
     }
 
     fn record_exit(base: &Path, status: ExitStatus) -> Result<(), DomainError> {
@@ -414,7 +548,7 @@ pub mod process {
             socket
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
-            forward_app_wake(&root);
+            forward_wake(&root, DAEMON_APP_WAKE).unwrap();
             let result = socket.recv(&mut [0; 1]);
             drop(socket);
             fs::remove_file(path).unwrap();
@@ -424,21 +558,27 @@ pub mod process {
 
         #[test]
         fn startup_and_idle_handoff_are_independent_signals() {
-            let (ready, startup) = mpsc::sync_channel(1);
-            let handoff = format!("{DAEMON_READY_LINE}\n{DAEMON_NEXT_DUE_PREFIX}120000\n");
-            assert_eq!(
-                read_handoff(handoff.as_bytes(), ready).unwrap(),
-                Some(120_000)
+            let mut handoff = Handoff::default();
+            let first = format!(
+                "{DAEMON_READY_LINE}\n{DAEMON_ACTIVE_DUE_PREFIX}130000\n{DAEMON_NEXT_DUE_PREFIX}12"
             );
-            assert_eq!(startup.try_recv(), Ok(()));
+            handoff.push(first.as_bytes()).unwrap();
+            assert!(handoff.ready);
+            assert_eq!(handoff.active_due, Some(130_000));
+            assert_eq!(handoff.next_due, None);
+            handoff
+                .push(format!("0000\n{DAEMON_WATCH_NETWORK_LINE}\n").as_bytes())
+                .unwrap();
+            assert_eq!(handoff.next_due, Some(120_000));
+            assert!(handoff.watch_network);
         }
 
         #[test]
         fn malformed_due_is_not_treated_as_a_disarmed_alarm() {
-            let (ready, _) = mpsc::sync_channel(1);
+            let mut protocol = Handoff::default();
             let handoff = format!("{DAEMON_NEXT_DUE_PREFIX}-1\n");
             assert_eq!(
-                read_handoff(handoff.as_bytes(), ready).unwrap_err().kind(),
+                protocol.push(handoff.as_bytes()).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
         }
