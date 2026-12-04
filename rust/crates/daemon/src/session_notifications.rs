@@ -82,16 +82,18 @@ fn deliver(
 }
 
 pub(crate) fn grant_frontend_permission(identity: ModuleIdentity) -> Result<(), DomainError> {
-    run_frontend_command(
-        "/system/bin/pm",
-        &[
-            "grant",
-            "--user",
-            "0",
-            identity.frontend_package,
-            NOTIFICATION_PERMISSION,
-        ],
-    )
+    let args = grant_permission_args(identity);
+    run_frontend_command("/system/bin/pm", &args)
+}
+
+fn grant_permission_args(identity: ModuleIdentity) -> [&'static str; 5] {
+    [
+        "grant",
+        "--user",
+        "0",
+        identity.frontend_package,
+        NOTIFICATION_PERMISSION,
+    ]
 }
 
 #[cfg(test)]
@@ -108,5 +110,29 @@ mod tests {
         };
         let frontend = ReverseFrontend::new(ModuleIdentity::debug(), Arc::new(Pusher::default()));
         assert!(deliver(&frontend, &notice, &|_| Ok(false)).is_ok());
+    }
+
+    #[test]
+    fn notification_permission_grant_targets_the_module_frontend_package() {
+        assert_eq!(
+            grant_permission_args(ModuleIdentity::debug()),
+            [
+                "grant",
+                "--user",
+                "0",
+                "com.harnessgeek.debug",
+                "android.permission.POST_NOTIFICATIONS",
+            ]
+        );
+        assert_eq!(
+            grant_permission_args(ModuleIdentity::stable()),
+            [
+                "grant",
+                "--user",
+                "0",
+                "com.harnessgeek",
+                "android.permission.POST_NOTIFICATIONS",
+            ]
+        );
     }
 }
