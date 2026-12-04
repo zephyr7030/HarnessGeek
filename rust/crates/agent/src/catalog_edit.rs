@@ -1,7 +1,7 @@
 //! Configuration changed by the App. The runtime reads the same files when a new turn starts.
 
 use crate::catalog::{self, SKILL_FILE, Skill, SkillSource};
-use crate::host::ATTACHMENT_LIMIT_BYTES;
+use crate::images::ATTACHMENT_LIMIT_BYTES;
 use base64::Engine;
 use contract::{
     AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName,
