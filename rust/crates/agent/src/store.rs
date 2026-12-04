@@ -68,7 +68,7 @@ pub struct SessionMeta {
     /// `provider/model` chosen for this session; absent: the agent's or the global default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The thinking switch chosen for this session; absent: the agent's default.
+    /// Legacy session-level thinking switch (kept to deserialize old meta.json files; ignored).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<bool>,
     pub created_ms: i64,

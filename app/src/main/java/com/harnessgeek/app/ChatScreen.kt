@@ -87,7 +87,6 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -667,15 +666,6 @@ private fun InputArea(
                 },
                 footer = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill(
-                            label = stringResource(R.string.chat_thinking_switch),
-                            leading = Icons.Outlined.Lightbulb,
-                            selected = state.thinking && state.canThink,
-                            role = Role.Switch,
-                            // A switch applies from the next turn; a waiting turn is not over yet.
-                            enabled = state.canThink && !waiting,
-                            onClick = { viewModel.setThinking(!state.thinking) },
-                        )
                         // The model choice takes what the row leaves.
                         Box(Modifier.weight(1f)) {
                             Pill(

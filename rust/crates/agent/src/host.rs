@@ -330,7 +330,7 @@ impl AgentHost {
                         model.max_output = None;
                     }
                 }
-                json!({"models": models})
+                json!({"models": models, "default_thinking_enabled": crate::settings::DEFAULT_THINKING_ENABLED})
             }
             Ok(Err(error)) => json!({"models": [], "failure": {
                 "cause": error.failure.code(), "message": error.message,
@@ -347,7 +347,7 @@ impl AgentHost {
         json!({
             "agents": agents.values().map(|agent| json!({
                 "name": agent.name, "description": agent.description, "model": agent.model,
-                "thinking": agent.thinking, "builtin": agent.builtin,
+                "builtin": agent.builtin,
             })).collect::<Vec<_>>(),
             "problems": problem_view(&problems),
         })

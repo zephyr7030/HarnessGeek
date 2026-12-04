@@ -35,6 +35,7 @@ fn live() -> Live {
             name: var("HG_LIVE_MODEL"),
             vision: false,
             thinking: parse("HG_LIVE_THINKING", "none"),
+            thinking_enabled: agent::settings::DEFAULT_THINKING_ENABLED,
             context_window: 128_000,
             max_output: 4_096,
         },

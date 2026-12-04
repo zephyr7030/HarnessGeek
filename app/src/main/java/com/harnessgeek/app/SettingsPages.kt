@@ -94,7 +94,9 @@ data class SettingsState(
     val skills: List<SkillInfo> = emptyList(),
     /** `storage.usage`: bytes and files of each kind HarnessGeek keeps. */
     val storage: JsonObject? = null,
-)
+) {
+    val defaultThinkingEnabled: Boolean get() = defaults?.bool("model_thinking_enabled") ?: true
+}
 
 /** A provider as its editor holds it; an empty key keeps the stored one (architecture.md §5.2). */
 data class ProviderDraft(
@@ -258,6 +260,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                 done(null, failure.text("cause"), failure.text("message"))
                 return
             }
+            val defaultThinking = result.bool("default_thinking_enabled") ?: state.value.defaultThinkingEnabled
             val models = (result["models"] as? JsonArray).orEmpty().mapNotNull { element ->
                 val model = element as? JsonObject ?: return@mapNotNull null
                 ModelSpec(
@@ -266,6 +269,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                     thinking = model.text("thinking") ?: "none",
                     contextWindow = model.long("context_window") ?: 0,
                     maxOutput = model.long("max_output") ?: 0,
+                    thinkingEnabled = model.bool("thinking_enabled") ?: defaultThinking,
                 )
             }
             done(models, null, null)
@@ -344,6 +348,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                                                                 put("name", model.name)
                                                                 put("vision", model.vision)
                                                                 put("thinking", model.thinking)
+                                                                put("thinking_enabled", model.thinkingEnabled)
                                                                 put("context_window", model.contextWindow)
                                                                 put("max_output", model.maxOutput)
                                                             },
@@ -637,7 +642,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                     enabled = addressValid && (apiKey.isNotEmpty() || !needsKey) && lookup == null,
                     onClick = { fetch() },
                 ) { Text(stringResource(if (lookup != null) R.string.provider_models_fetching else R.string.provider_models_fetch)) }
-                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0) }) {
+                TextButton(onClick = { models += ModelSpec("", vision = false, thinking = "none", contextWindow = 0, maxOutput = 0, thinkingEnabled = state.defaultThinkingEnabled) }) {
                     Text(stringResource(R.string.provider_model_add))
                 }
             }
@@ -753,6 +758,12 @@ private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) 
                             change(model.copy(thinking = style))
                         })
                     }
+                }
+            }
+            if (model.thinking != "none") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.chat_thinking_switch), modifier = Modifier.weight(1f))
+                    Switch(model.thinkingEnabled, { change(model.copy(thinkingEnabled = it)) })
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

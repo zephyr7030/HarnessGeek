@@ -51,12 +51,22 @@ impl ThinkingStyle {
     }
 }
 
+/// Default per-model thinking switch (architecture.md §4.1). Models whose thinking style is
+/// `None` ignore this switch. Defined here and nowhere else (AGENTS.md §2.3).
+pub const DEFAULT_THINKING_ENABLED: bool = true;
+
+pub const fn default_thinking_enabled() -> bool {
+    DEFAULT_THINKING_ENABLED
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSpec {
     pub name: String,
     pub vision: bool,
     pub thinking: ThinkingStyle,
+    #[serde(default = "default_thinking_enabled")]
+    pub thinking_enabled: bool,
     pub context_window: u64,
     pub max_output: u64,
 }
@@ -258,6 +268,7 @@ mod tests {
                 name: "m".into(),
                 vision: false,
                 thinking,
+                thinking_enabled: DEFAULT_THINKING_ENABLED,
                 context_window: 1000,
                 max_output: 100,
             }],
@@ -291,6 +302,16 @@ mod tests {
         assert_eq!(store.providers().unwrap(), providers);
         assert_eq!(providers.first().as_deref(), Some("ds/m"));
         assert!(providers.resolve("ds/m").is_some() && providers.resolve("ds/x").is_none());
+
+        // Legacy providers.json without `thinking_enabled` defaults to `DEFAULT_THINKING_ENABLED`.
+        std::fs::write(
+            base.join("config/providers.json"),
+            br#"[{"name":"ds","protocol":"openai","base_url":"https://api.example.com","api_key":"k","models":[{"name":"m","vision":false,"thinking":"thinking_type","context_window":1000,"max_output":100}]}]"#,
+        )
+        .unwrap();
+        let legacy = store.providers().unwrap();
+        assert_eq!(legacy.0[0].models[0].thinking_enabled, DEFAULT_THINKING_ENABLED);
+
         std::fs::remove_dir_all(base).unwrap();
     }
 

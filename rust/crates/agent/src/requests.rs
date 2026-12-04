@@ -32,8 +32,7 @@ impl AgentHost {
             // its answer would run on the new choice (architecture.md §4.1).
             "sessions.configure" => id().and_then(|id| {
                 let model = payload.get("model").map(|value| value.as_str());
-                let thinking = payload.get("thinking").map(|value| value.as_bool());
-                self.configure(&id, payload["agent"].as_str(), model, thinking)
+                self.configure(&id, payload["agent"].as_str(), model)
             }),
             "sessions.delete" => id().and_then(|id| self.delete(&id)),
             "session.snapshot" => {
@@ -112,10 +111,12 @@ impl AgentHost {
             }),
             "sessions.compact" => id().and_then(|id| self.compact(&id)),
             // The defaults come along so the App can show them without defining its own.
-            "settings.get" => self
-                .config
-                .settings()
-                .map(|settings| json!({"settings": settings, "defaults": Settings::default()})),
+            "settings.get" => self.config.settings().map(|settings| {
+                let mut defaults = json!(Settings::default());
+                defaults["model_thinking_enabled"] =
+                    json!(crate::settings::DEFAULT_THINKING_ENABLED);
+                json!({"settings": settings, "defaults": defaults})
+            }),
             "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
                 .map_err(|_| DomainError::invalid("settings are invalid"))
                 .and_then(|settings| self.config.save_settings(&settings))

@@ -330,6 +330,7 @@ mod tests {
             name: "claude-sonnet-5-5".into(),
             vision: true,
             thinking,
+            thinking_enabled: crate::settings::DEFAULT_THINKING_ENABLED,
             context_window: 1_000_000,
             max_output: 64_000,
         }

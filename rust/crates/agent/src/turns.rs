@@ -529,11 +529,15 @@ impl AgentHost {
             if saved.model.is_some() {
                 meta.model = saved.model.clone();
             }
-            if saved.thinking.is_some() {
-                meta.thinking = saved.thinking;
-            }
         }
-        self.turn_config(meta)
+        let mut config = self.turn_config(meta)?;
+        if let Some(saved) = saved
+            && let Some(thinking) = saved.thinking
+        {
+            config.thinking =
+                thinking && config.spec.thinking != crate::settings::ThinkingStyle::None;
+        }
+        Ok(config)
     }
 
     fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, DomainError> {
@@ -555,7 +559,8 @@ impl AgentHost {
         let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
-        let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
+        let thinking =
+            spec.thinking != crate::settings::ThinkingStyle::None && spec.thinking_enabled;
         Ok(TurnConfig {
             meta,
             agent,

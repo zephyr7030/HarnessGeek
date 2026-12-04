@@ -1,7 +1,6 @@
 ---
 name: geek
 description: Default agent with every tool
-thinking: true
 tools: [all]
 skills: [all]
 ---

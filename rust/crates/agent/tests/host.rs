@@ -1987,8 +1987,8 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
         json!({"providers": [{
             "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
             "models": [
-                {"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
-                {"name": "pro", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+                {"name": "flash", "vision": false, "thinking": "thinking_type", "thinking_enabled": true, "context_window": 100000, "max_output": 1000},
+                {"name": "pro", "vision": false, "thinking": "thinking_type", "thinking_enabled": false, "context_window": 100000, "max_output": 1000},
             ],
         }]}),
     )
@@ -2015,7 +2015,6 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
         .as_str()
         .unwrap()
         .to_owned();
-    call("sessions.configure", json!({"id": s5, "thinking": true})).unwrap();
     call("chat.send", json!({"id": s5, "text": "queued-turn"})).unwrap();
 
     // Verify admitted config was captured immediately on the opening user record.
@@ -2028,7 +2027,7 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
     // Reconfigure S5 while it is still queued waiting for a permit.
     call(
         "sessions.configure",
-        json!({"id": s5, "agent": "beta", "model": "ds/pro", "thinking": false}),
+        json!({"id": s5, "agent": "beta", "model": "ds/pro"}),
     )
     .unwrap();
 
@@ -2105,20 +2104,19 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
         json!({"providers": [{
             "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
             "models": [
-                {"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
-                {"name": "pro", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+                {"name": "flash", "vision": false, "thinking": "thinking_type", "thinking_enabled": true, "context_window": 100000, "max_output": 1000},
+                {"name": "pro", "vision": false, "thinking": "thinking_type", "thinking_enabled": false, "context_window": 100000, "max_output": 1000},
             ],
         }]}),
     )
     .unwrap();
 
-    // 1) Start turn with alpha + ds/flash + thinking=true.
+    // 1) Start turn with alpha + ds/flash (thinking_enabled = true).
     let s1 = call("sessions.create", json!({"agent": "alpha", "model": "ds/flash"}))
         .unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    call("sessions.configure", json!({"id": s1, "thinking": true})).unwrap();
     call("chat.send", json!({"id": s1, "text": "ask me"})).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2129,7 +2127,7 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
     // Reconfigure session while the turn is running (before it pauses in Waiting).
     call(
         "sessions.configure",
-        json!({"id": s1, "agent": "beta", "model": "ds/pro", "thinking": false}),
+        json!({"id": s1, "agent": "beta", "model": "ds/pro"}),
     )
     .unwrap();
     release.send(()).unwrap();
@@ -2382,6 +2380,125 @@ fn an_interjection_with_an_attachment_is_recorded_and_sent_to_the_model() {
     assert_eq!(sent.len(), 2, "expected 2 requests, got {}", sent.len());
     assert!(sent[1].contains("look at this"));
     assert!(sent[1].contains("image_url"));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn o3_per_model_thinking_switch_defaults_and_ignores_legacy_agent_thinking() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = scratch();
+    let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+
+    let bodies_s = Arc::clone(&bodies);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let bodies_c = Arc::clone(&bodies_s);
+            std::thread::spawn(move || {
+                let mut received = Vec::new();
+                let mut buffer = [0_u8; 65536];
+                let body_text = loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert_ne!(read, 0);
+                    received.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break text[end + 4..].to_owned();
+                        }
+                    }
+                };
+                if !body_text.contains("Return only a short title") {
+                    bodies_c
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_str(&body_text).unwrap());
+                }
+                let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .unwrap();
+            });
+        }
+    });
+
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+
+    // Legacy agent front matter with `thinking: false` must be accepted and ignored.
+    call(
+        "agents.save",
+        json!({"text": "---\nname: legacy\nthinking: false\n---\nLegacy agent.\n"}),
+    )
+    .unwrap();
+    // Model entry omitting `thinking_enabled` takes DEFAULT_THINKING_ENABLED (true).
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000}],
+        }]}),
+    )
+    .unwrap();
+    let defaults = call("settings.get", json!({})).unwrap();
+    assert_eq!(defaults["defaults"]["model_thinking_enabled"], true);
+
+    let store = agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+        "title": "Old",
+        "agent": "legacy",
+        "model": "ds/flash",
+        "thinking": false,
+        "created_ms": 1,
+    }))
+    .unwrap();
+    let sid = store.create(&legacy_meta).unwrap();
+
+    call("chat.send", json!({"id": sid.as_str(), "text": "first"})).unwrap();
+    wait_idle(&host);
+
+    // Toggle the model's switch off and run the next turn.
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "thinking_enabled": false, "context_window": 100000, "max_output": 1000}],
+        }]}),
+    )
+    .unwrap();
+    call("chat.send", json!({"id": sid.as_str(), "text": "second"})).unwrap();
+    wait_idle(&host);
+
+    let sent = bodies.lock().unwrap();
+    assert_eq!(sent.len(), 2, "expected 2 requests, got {}", sent.len());
+    assert_eq!(sent[0]["thinking"], json!({"type": "enabled"}));
+    assert_eq!(sent[1]["thinking"], json!({"type": "disabled"}));
 
     drop(host);
     let _ = std::fs::remove_dir_all(dir);

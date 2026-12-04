@@ -89,4 +89,21 @@ class ChatModelTest {
         ))
         assertTrue(answered.pending.isEmpty())
     }
+
+    @Test
+    fun providers_and_agents_parse_per_model_thinking_and_ignore_agent_thinking() {
+        val providers = ChatViewModel.parseProviders(
+            Json.parseToJsonElement(
+                """{"providers":[{"name":"ds","protocol":"openai","base_url":"https://api.deepseek.com","api_key_set":true,"models":[{"name":"chat","vision":false,"thinking":"none","context_window":64000,"max_output":8000},{"name":"reasoner","vision":false,"thinking":"thinking_type","thinking_enabled":false,"context_window":128000,"max_output":16000}]}]}""",
+            ).jsonObject,
+        )
+        assertEquals(listOf(true, false), providers.single().models.map { it.thinkingEnabled })
+
+        val agents = ChatViewModel.parseAgents(
+            Json.parseToJsonElement(
+                """{"agents":[{"name":"geek","description":"Default","model":null,"thinking":false,"builtin":true}]}""",
+            ).jsonObject,
+        )
+        assertEquals(listOf("geek"), agents.map { it.name })
+    }
 }

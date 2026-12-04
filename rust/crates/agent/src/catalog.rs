@@ -17,7 +17,6 @@ pub struct AgentDef {
     pub name: String,
     pub description: String,
     pub model: Option<String>,
-    pub thinking: Option<bool>,
     /// Tool names, or [ALL].
     pub tools: Vec<String>,
     /// Skill names, or [ALL].
@@ -45,7 +44,6 @@ struct AgentHeader {
     #[serde(default)]
     description: String,
     model: Option<String>,
-    thinking: Option<bool>,
     tools: Option<Vec<String>>,
     skills: Option<Vec<String>>,
     workspace: Option<String>,
@@ -132,7 +130,6 @@ pub(crate) fn parse_agent(
         name,
         description: header.description,
         model: header.model,
-        thinking: header.thinking,
         tools: header.tools.unwrap_or_else(all),
         skills: header.skills.unwrap_or_else(all),
         workspace: header.workspace,
@@ -268,7 +265,8 @@ mod tests {
         assert!(geek.allows_tool("network"));
         let coder = &agents["coder"];
         assert!(coder.builtin && coder.allows_tool("command") && !coder.allows_tool("network"));
-        assert_eq!(coder.thinking, Some(true));
+        // Legacy `thinking` front matter field is ignored without failing to parse.
+        assert_eq!(coder.name, "coder");
         assert_eq!(problems.len(), 2);
         fs::remove_dir_all(base).unwrap();
     }

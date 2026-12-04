@@ -57,6 +57,7 @@ fn model(thinking: ThinkingStyle) -> ModelSpec {
         name: "m".into(),
         vision: false,
         thinking,
+        thinking_enabled: agent::settings::DEFAULT_THINKING_ENABLED,
         context_window: 128_000,
         max_output: 8_000,
     }

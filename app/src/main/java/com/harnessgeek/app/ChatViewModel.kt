@@ -34,7 +34,6 @@ data class SessionSummary(
     val title: String,
     val agent: String,
     val model: String?,
-    val thinking: Boolean?,
     val updatedMs: Long,
     /** `running`, `queued`, `waiting` or `idle`. */
     val state: String,
@@ -47,6 +46,7 @@ data class ModelSpec(
     val thinking: String,
     val contextWindow: Long,
     val maxOutput: Long,
+    val thinkingEnabled: Boolean = true,
 ) {
     val limitsValid: Boolean get() = maxOutput in 1 until contextWindow
     val limitsConflict: Boolean get() = contextWindow > 0 && maxOutput > 0 && !limitsValid
@@ -66,12 +66,11 @@ data class AgentInfo(
     val name: String,
     val description: String,
     val model: String?,
-    val thinking: Boolean?,
     val builtin: Boolean,
 )
 
 /** The choices made for a conversation before its first message creates it. */
-data class Draft(val agent: String? = null, val model: String? = null, val thinking: Boolean? = null)
+data class Draft(val agent: String? = null, val model: String? = null)
 
 /** Text and files typed into a conversation's input and not sent yet. */
 data class InputDraft(val text: String, val files: List<PendingAttachment>)
@@ -129,10 +128,6 @@ data class ChatState(
             val (provider, name) = modelRef?.split('/', limit = 2)?.takeIf { it.size == 2 } ?: return null
             return providers.firstOrNull { it.name == provider }?.availableModels?.firstOrNull { it.name == name }
         }
-
-    val thinking: Boolean get() = (if (session != null) session?.thinking else draft.thinking) ?: agent?.thinking ?: false
-
-    val canThink: Boolean get() = model?.thinking?.let { it != "none" } ?: false
 
     val running: Boolean get() = session?.state == "running" || session?.state == "queued"
 
@@ -321,7 +316,6 @@ class ChatViewModel(
                 title = value.text("title").orEmpty(),
                 agent = value.text("agent") ?: ChatState.DEFAULT_AGENT,
                 model = value.text("model"),
-                thinking = value.bool("thinking"),
                 updatedMs = value.long("updated_ms") ?: 0,
                 state = value.text("state") ?: "idle",
                 automated = value.text("source") == "automation",
@@ -648,9 +642,6 @@ class ChatViewModel(
             },
         )
         val id = reply.text("id") ?: throw IOException("the daemon returned no session id")
-        draft.thinking?.let { thinking ->
-            connection.call("sessions.configure", buildJsonObject { put("id", id); put("thinking", thinking) })
-        }
         reloadSessions()
         // The user may have left the new conversation meanwhile: then it only joins the list.
         var stayed = false
@@ -703,8 +694,6 @@ class ChatViewModel(
 
     fun chooseAgent(name: String) = configure(Draft(agent = name)) { put("agent", name) }
 
-    fun setThinking(on: Boolean) = configure(Draft(thinking = on)) { put("thinking", on) }
-
     private fun configure(change: Draft, fields: JsonObjectBuilder.() -> Unit) {
         val id = state.value.sessionId
         if (id == null) {
@@ -713,7 +702,6 @@ class ChatViewModel(
                     draft = Draft(
                         agent = change.agent ?: it.draft.agent,
                         model = change.model ?: it.draft.model,
-                        thinking = change.thinking ?: it.draft.thinking,
                     ),
                 )
             }
@@ -777,6 +765,7 @@ class ChatViewModel(
                             thinking = spec.text("thinking") ?: "none",
                             contextWindow = spec.long("context_window") ?: 0,
                             maxOutput = spec.long("max_output") ?: 0,
+                            thinkingEnabled = spec.bool("thinking_enabled") ?: true,
                         )
                     },
                 )
@@ -789,7 +778,6 @@ class ChatViewModel(
                     name = value.text("name") ?: return@mapNotNull null,
                     description = value.text("description").orEmpty(),
                     model = value.text("model"),
-                    thinking = value.bool("thinking"),
                     builtin = value.bool("builtin") ?: false,
                 )
             }

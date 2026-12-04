@@ -333,6 +333,7 @@ mod tests {
             name: "deepseek-flash".into(),
             vision: true,
             thinking,
+            thinking_enabled: crate::settings::DEFAULT_THINKING_ENABLED,
             context_window: 1_000_000,
             max_output: 32_000,
         }

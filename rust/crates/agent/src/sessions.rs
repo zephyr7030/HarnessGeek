@@ -59,7 +59,6 @@ impl AgentHost {
                 "title": meta.title,
                 "agent": meta.agent,
                 "model": meta.model,
-                "thinking": meta.thinking,
                 "created_ms": meta.created_ms,
                 "updated_ms": updated_ms.unwrap_or(meta.created_ms),
                 "state": state,
@@ -102,7 +101,6 @@ impl AgentHost {
         id: &UuidV4,
         agent: Option<&str>,
         model: Option<Option<&str>>,
-        thinking: Option<Option<bool>>,
     ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
         let run = lock(&live.run);
@@ -123,9 +121,6 @@ impl AgentHost {
             }
             if let Some(model) = model {
                 meta.model = model.map(str::to_owned);
-            }
-            if let Some(thinking) = thinking {
-                meta.thinking = thinking;
             }
         })
     }
