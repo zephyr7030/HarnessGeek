@@ -849,6 +849,8 @@ fn migrate_pre_r1_automations(
             record.remove("next_due_at");
             record.remove("run_requested_at");
             *migrated = true;
+        } else {
+            strip_coordinate_target_from_step(action, migrated);
         }
     }
 }
@@ -876,6 +878,56 @@ fn uses_pre_r1_node_target(step: &serde_json::Value) -> bool {
 fn is_pre_r1_node_target(args: &serde_json::Value) -> bool {
     args.get("target").and_then(serde_json::Value::as_str) == Some("node")
         || args.get("node_ref").is_some()
+}
+
+fn strip_coordinate_target(args: &mut serde_json::Value, migrated: &mut bool) {
+    if let Some(obj) = args.as_object_mut()
+        && matches!(
+            obj.get("operation").and_then(serde_json::Value::as_str),
+            Some("tap" | "long_press")
+        )
+        && obj.get("target").and_then(serde_json::Value::as_str) == Some("coordinate")
+    {
+        obj.remove("target");
+        *migrated = true;
+    }
+}
+
+fn strip_coordinate_target_from_step(step: &mut serde_json::Value, migrated: &mut bool) {
+    match step.get("type").and_then(serde_json::Value::as_str) {
+        Some("call") => {
+            if step.get("tool").and_then(serde_json::Value::as_str) == Some("visual")
+                && step.get("action").and_then(serde_json::Value::as_str) == Some("interact")
+                && let Some(args) = step.get_mut("args")
+            {
+                strip_coordinate_target(args, migrated);
+            }
+        }
+        Some("sequence") => {
+            if let Some(children) = step
+                .get_mut("children")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for child in children {
+                    strip_coordinate_target_from_step(child, migrated);
+                }
+            }
+        }
+        Some("conditional") => {
+            if let Some(branch) = step.get_mut("then") {
+                strip_coordinate_target_from_step(branch, migrated);
+            }
+            if let Some(branch) = step.get_mut("else") {
+                strip_coordinate_target_from_step(branch, migrated);
+            }
+        }
+        Some("repeat") => {
+            if let Some(action) = step.get_mut("action") {
+                strip_coordinate_target_from_step(action, migrated);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn migrate_pre_r1_tasks(
@@ -1029,11 +1081,17 @@ fn clean_or_drop_execution_fields(
                         *migrated = true;
                         return true;
                     }
-                    if let Some(call) = env.get("call")
+                    if let Some(call) = env
+                        .get_mut("call")
+                        .and_then(serde_json::Value::as_object_mut)
                         && call.get("action").and_then(serde_json::Value::as_str) == Some("interact")
-                        && call.get("input").is_some_and(is_pre_r1_node_target)
                     {
-                        return true;
+                        if call.get("input").is_some_and(is_pre_r1_node_target) {
+                            return true;
+                        }
+                        if let Some(input) = call.get_mut("input") {
+                            strip_coordinate_target(input, migrated);
+                        }
                     }
                 }
             }
@@ -1043,9 +1101,13 @@ fn clean_or_drop_execution_fields(
                     .and_then(serde_json::Value::as_object_mut)
                     && call.get("tool").and_then(serde_json::Value::as_str) == Some("visual")
                     && call.get("action").and_then(serde_json::Value::as_str) == Some("interact")
-                    && call.get("args").is_some_and(is_pre_r1_node_target)
                 {
-                    return true;
+                    if call.get("args").is_some_and(is_pre_r1_node_target) {
+                        return true;
+                    }
+                    if let Some(args) = call.get_mut("args") {
+                        strip_coordinate_target(args, migrated);
+                    }
                 }
             }
             _ => {}

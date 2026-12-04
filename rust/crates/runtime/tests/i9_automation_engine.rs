@@ -473,10 +473,7 @@ async fn b1_element_matches_and_taps_existing_node_without_node_ref() {
     ));
     match &started[1].payload {
         ExecutionPayload::VisualCall(env) => match &env.call {
-            contract::VisualCall::Interact(contract::VisualInteractInput::Tap {
-                target: contract::PointTarget::Coordinate { x, y, .. },
-                ..
-            }) => {
+            contract::VisualCall::Interact(contract::VisualInteractInput::Tap { x, y, .. }) => {
                 assert_eq!((*x, *y), (200, 230));
             }
             other => panic!("expected coordinate tap, got {other:?}"),

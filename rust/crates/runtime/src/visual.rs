@@ -10,7 +10,7 @@ use crate::{
 };
 use contract::{
     DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput,
-    ForegroundFact, ImageFormat, InteractionTarget, NodeBounds, PointTarget, Region, RequestId,
+    ForegroundFact, ImageFormat, InteractionTarget, NodeBounds, Region, RequestId,
     True, UuidV4, VisualCall, VisualInteractFact, VisualInteractInput, VisualInteractResult,
     VisualLeaseInput, VisualLeaseResult, VisualNode, VisualObserveInput, VisualObserveResult,
     VisualSource, VisualViewInput, VisualViewResult,
@@ -1290,18 +1290,32 @@ where
     P: VisualPrimitivePort,
 {
     let (request, target, pinned) = match input {
-        VisualInteractInput::Tap { target, .. } => interaction_target(
+        VisualInteractInput::Tap {
+            observation_id,
+            x,
+            y,
+            ..
+        } => interaction_target(
             observations,
             execution,
             envelope.admitted_at_ms,
-            target,
+            observation_id,
+            *x,
+            *y,
             "tap",
         )?,
-        VisualInteractInput::LongPress { target, .. } => interaction_target(
+        VisualInteractInput::LongPress {
+            observation_id,
+            x,
+            y,
+            ..
+        } => interaction_target(
             observations,
             execution,
             envelope.admitted_at_ms,
-            target,
+            observation_id,
+            *x,
+            *y,
             "long_press",
         )?,
         VisualInteractInput::Swipe {
@@ -1413,7 +1427,9 @@ fn interaction_target(
     observations: &Arc<Mutex<VisualObservationCache>>,
     execution: &AdmittedExecution,
     now_ms: u64,
-    target: &PointTarget,
+    observation_id: &UuidV4,
+    x: u32,
+    y: u32,
     operation: &str,
 ) -> Result<
     (
@@ -1423,47 +1439,39 @@ fn interaction_target(
     ),
     ExecutionFailure,
 > {
-    match target {
-        PointTarget::Coordinate {
-            observation_id,
-            x,
-            y,
-        } => {
-            let record = pin_observation(observations, observation_id, now_ms)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                validate_point(&display.display, *x, *y).map_err(verified_failure)?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
-                    observation_id: record.observation_id.clone(),
-                    operation: operation.to_owned(),
-                    from_x: *x,
-                    from_y: *y,
-                    to_x: None,
-                    to_y: None,
-                    duration_ms: None,
-                    display,
-                    proof,
-                    target: record
-                        .observed
-                        .as_ref()
-                        .map(|observed| observed.target(target_at(&observed.nodes, *x, *y))),
-                })
-            })();
-            match built {
-                Ok(request) => Ok((request, InteractionTarget::Coordinate, Some(record))),
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    Err(error)
-                }
-            }
+    let record = pin_observation(observations, observation_id, now_ms)?;
+    let built = (|| {
+        require_observation_executor(&record, execution)?;
+        let display = record
+            .display
+            .clone()
+            .ok_or_else(|| verified_failure(stale_reference()))?;
+        let proof = record
+            .proof
+            .clone()
+            .ok_or_else(|| verified_failure(stale_reference()))?;
+        validate_point(&display.display, x, y).map_err(verified_failure)?;
+        Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
+            observation_id: record.observation_id.clone(),
+            operation: operation.to_owned(),
+            from_x: x,
+            from_y: y,
+            to_x: None,
+            to_y: None,
+            duration_ms: None,
+            display,
+            proof,
+            target: record
+                .observed
+                .as_ref()
+                .map(|observed| observed.target(target_at(&observed.nodes, x, y))),
+        })
+    })();
+    match built {
+        Ok(request) => Ok((request, InteractionTarget::Coordinate, Some(record))),
+        Err(error) => {
+            unpin_record(observations, &record)?;
+            Err(error)
         }
     }
 }

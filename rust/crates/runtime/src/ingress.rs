@@ -1,9 +1,13 @@
 use crate::{
     ArtifactPort, CapabilityPort, ExecutionPort, HostControlPort, PersistencePort, RuntimeCore,
 };
-use contract::{ACTION_SPECS, ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId};
+use contract::{
+    ACTION_SPECS, ErrorCode, ErrorDetailValue, PublicError, PublicRequest, PublicResponse,
+    RequestId, diagnose_public_request_error,
+};
 use domain::DomainError;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Why a public tool call has no result: a refusal before any execution settled, or the
 /// settled execution's own public error, which the reply carries unchanged.
@@ -169,8 +173,14 @@ pub(crate) fn decode_public(
             "contract.request",
         )));
     }
-    let value: Value = serde_json::from_slice(encoded)
-        .map_err(|_| public_failure(None, ErrorCode::InvalidArgument, "contract.request"))?;
+    let value: Value = serde_json::from_slice(encoded).map_err(|error| {
+        invalid_argument_failure(
+            None,
+            "contract.request",
+            "$",
+            &format!("request is not valid JSON: {error}"),
+        )
+    })?;
     let request_id = value
         .get("request_id")
         .and_then(Value::as_str)
@@ -196,13 +206,35 @@ pub(crate) fn decode_public(
         .unwrap_or_else(|| "contract.request".to_owned());
     serde_json::from_slice(encoded)
         .map(|request| (request, operation.clone()))
-        .map_err(|_| {
-            Box::new(public_failure(
-                request_id,
-                ErrorCode::InvalidArgument,
-                &operation,
-            ))
+        .map_err(|error| {
+            let (field, reason) = diagnose_public_request_error(&value, &error.to_string());
+            invalid_argument_failure(request_id, &operation, &field, &reason)
         })
+}
+
+fn invalid_argument_failure(
+    request_id: Option<RequestId>,
+    operation: &str,
+    field: &str,
+    reason: &str,
+) -> Box<PublicResponse<Value>> {
+    Box::new(PublicResponse::error(
+        request_id,
+        PublicError {
+            code: ErrorCode::InvalidArgument,
+            operation: operation.to_owned(),
+            retryable: false,
+            message: None,
+            capability: None,
+            details: Some(BTreeMap::from([
+                ("field".to_owned(), ErrorDetailValue::String(field.to_owned())),
+                (
+                    "reason".to_owned(),
+                    ErrorDetailValue::String(reason.to_owned()),
+                ),
+            ])),
+        },
+    ))
 }
 
 /// A request the Runtime refused carries the Runtime's own reason, so a caller can tell apart two

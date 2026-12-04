@@ -10,7 +10,7 @@ use crate::{
 use contract::{
     AutomationCompatibleCall, AutomationElementInput, AutomationExecutionSummary, AutomationId,
     AutomationVisualCall, CommandFailureCode, CommandResult, CommandTerminalState, ElementMatch,
-    ElementOperation, ErrorCode, ExecutionId, PointTarget, PublicError, PublicResponse,
+    ElementOperation, ErrorCode, ExecutionId, PublicError, PublicResponse,
     RequestId, ScalarValue, TaskAccepted, TaskId, TaskSnapshot, TaskState, VisualInteractInput,
     VisualNode, VisualObserveResult,
 };
@@ -803,24 +803,26 @@ fn element_interaction(
             && node.bounds.bottom > node.bounds.top
             && element_matches(node, input.by, &input.value)
     })?;
-    let centre = {
+    let (observation_id, x, y) = {
         let display = &observation.display;
         let point = |low: i32, high: i32, size: u32| {
             u32::try_from(low + (high - low) / 2)
                 .unwrap_or(0)
                 .min(size.saturating_sub(1))
         };
-        PointTarget::Coordinate {
-            observation_id: observation.observation_id.clone(),
-            x: point(node.bounds.left, node.bounds.right, display.width),
-            y: point(node.bounds.top, node.bounds.bottom, display.height),
-        }
+        (
+            observation.observation_id.clone(),
+            point(node.bounds.left, node.bounds.right, display.width),
+            point(node.bounds.top, node.bounds.bottom, display.height),
+        )
     };
     if input.operation == ElementOperation::Text {
         let text = input.text.clone().unwrap_or_default();
         return Some(vec![
             VisualInteractInput::Tap {
-                target: centre,
+                observation_id,
+                x,
+                y,
                 lease_id: None,
             },
             VisualInteractInput::Text {
@@ -832,11 +834,15 @@ fn element_interaction(
     }
     Some(vec![match input.operation {
         ElementOperation::LongPress => VisualInteractInput::LongPress {
-            target: centre,
+            observation_id,
+            x,
+            y,
             lease_id: None,
         },
         _ => VisualInteractInput::Tap {
-            target: centre,
+            observation_id,
+            x,
+            y,
             lease_id: None,
         },
     }])
@@ -979,11 +985,12 @@ mod tests {
         }
     }
 
-    fn centre() -> PointTarget {
-        PointTarget::Coordinate {
+    fn tap_input() -> VisualInteractInput {
+        VisualInteractInput::Tap {
             observation_id: observation(true).observation_id,
             x: 200,
             y: 230,
+            lease_id: None,
         }
     }
 
@@ -999,18 +1006,12 @@ mod tests {
         };
         assert_eq!(
             act(ElementOperation::Tap, true),
-            Some(vec![VisualInteractInput::Tap {
-                target: centre(),
-                lease_id: None
-            }])
+            Some(vec![tap_input()])
         );
         assert_eq!(
             act(ElementOperation::Text, true),
             Some(vec![
-                VisualInteractInput::Tap {
-                    target: centre(),
-                    lease_id: None
-                },
+                tap_input(),
                 VisualInteractInput::Text {
                     text: "hello".to_owned(),
                     observation_id: None,
@@ -1040,10 +1041,7 @@ mod tests {
         assert_eq!(
             find(ElementMatch::ResourceId, "input"),
             Some(vec![
-                VisualInteractInput::Tap {
-                    target: centre(),
-                    lease_id: None
-                },
+                tap_input(),
                 VisualInteractInput::Text {
                     text: "hello".to_owned(),
                     observation_id: None,

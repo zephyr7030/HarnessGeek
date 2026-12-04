@@ -1037,34 +1037,29 @@ impl<'de> Deserialize<'de> for VisualViewInput {
     }
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, tag = "target")]
-pub enum PointTarget {
-    #[serde(rename = "coordinate")]
-    Coordinate {
+#[serde(deny_unknown_fields, tag = "operation")]
+#[schemars(deny_unknown_fields, transform = deny_additional_properties)]
+pub enum VisualInteractInput {
+    #[serde(rename = "tap")]
+    Tap {
         /// Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.
         observation_id: UuidV4,
         /// Horizontal coordinate in native display pixels: 0 <= x < display.width.
         x: u32,
         /// Vertical coordinate in native display pixels: 0 <= y < display.height.
         y: u32,
-    },
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
-#[serde(tag = "operation")]
-#[schemars(deny_unknown_fields, transform = flatten_target_alternatives)]
-pub enum VisualInteractInput {
-    #[serde(rename = "tap")]
-    Tap {
-        #[serde(flatten)]
-        target: PointTarget,
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
     #[serde(rename = "long_press")]
     LongPress {
-        #[serde(flatten)]
-        target: PointTarget,
+        /// Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.
+        observation_id: UuidV4,
+        /// Horizontal coordinate in native display pixels: 0 <= x < display.width.
+        x: u32,
+        /// Vertical coordinate in native display pixels: 0 <= y < display.height.
+        y: u32,
         /// Lease taken with `visual.lease`; required while a lease is held.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
@@ -1114,82 +1109,22 @@ pub enum VisualInteractInput {
     },
 }
 
-/// Connector importers that hoist a nested union out of its parent drop the parent's `operation`,
-/// so a tap target then also matches the identical long-press target and the call is refused as
-/// matching several schemas. Each operation/target pair therefore becomes one self-contained
-/// alternative carrying both constants. Any shape this does not recognise panics at generation.
-fn flatten_target_alternatives(schema: &mut schemars::Schema) {
-    use serde_json::{Map, Value, json};
-
-    fn object<'a>(value: &'a Value, allowed: &[&str], what: &str) -> &'a Map<String, Value> {
-        let map = value
-            .as_object()
-            .unwrap_or_else(|| panic!("{what} is not an object schema"));
-        if let Some(key) = map.keys().find(|key| !allowed.contains(&key.as_str())) {
-            panic!("{what} has unexpected schema keyword {key}");
-        }
-        assert_eq!(
-            map.get("type"),
-            Some(&json!("object")),
-            "{what} is not typed as an object"
-        );
-        map
-    }
-    fn names(map: &Map<String, Value>, what: &str) -> Vec<Value> {
-        map.get("required")
-            .and_then(Value::as_array)
-            .unwrap_or_else(|| panic!("{what} has no required list"))
-            .clone()
-    }
+/// Replace JSON Schema 2020-12 `unevaluatedProperties: false` on each `oneOf` variant with
+/// `additionalProperties: false` so every alternative stands alone cleanly.
+fn deny_additional_properties(schema: &mut schemars::Schema) {
+    use serde_json::{Value, json};
 
     let alternatives = schema
         .get_mut("oneOf")
         .and_then(Value::as_array_mut)
         .expect("visual interaction schema is a oneOf");
-    let mut flat = Vec::with_capacity(alternatives.len() + 2);
-    for mut alternative in alternatives.drain(..) {
-        if alternative.get("oneOf").is_none() {
-            if let Some(obj) = alternative.as_object_mut()
-                && obj.remove("unevaluatedProperties") == Some(json!(false))
-            {
-                obj.insert("additionalProperties".into(), json!(false));
-            }
-            flat.push(alternative);
-            continue;
-        }
-        let parent = object(
-            &alternative,
-            &[
-                "type",
-                "properties",
-                "oneOf",
-                "required",
-                "unevaluatedProperties",
-            ],
-            "operation with nested targets",
-        );
-        assert_eq!(parent.get("unevaluatedProperties"), Some(&json!(false)));
-        let parent_properties = parent["properties"].as_object().expect("parent properties");
-        for target in parent["oneOf"].as_array().expect("nested target union") {
-            let child = object(target, &["type", "properties", "required"], "point target");
-            let mut properties = parent_properties.clone();
-            for (name, property) in child["properties"].as_object().expect("target properties") {
-                assert!(
-                    properties.insert(name.clone(), property.clone()).is_none(),
-                    "target property {name} overlaps its operation's own property"
-                );
-            }
-            let mut required = names(parent, "operation");
-            required.extend(names(child, "point target"));
-            flat.push(json!({
-                "type": "object",
-                "properties": properties,
-                "additionalProperties": false,
-                "required": required,
-            }));
+    for alternative in alternatives.iter_mut() {
+        if let Some(obj) = alternative.as_object_mut()
+            && obj.remove("unevaluatedProperties") == Some(json!(false))
+        {
+            obj.insert("additionalProperties".into(), json!(false));
         }
     }
-    *alternatives = flat;
 }
 
 impl VisualInteractInput {
@@ -1202,149 +1137,6 @@ impl VisualInteractInput {
             | Self::Text { lease_id, .. }
             | Self::Key { lease_id, .. } => lease_id.as_ref(),
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "operation")]
-enum VisualInteractWire {
-    #[serde(rename = "tap")]
-    Tap {
-        #[serde(flatten)]
-        target: PointTarget,
-        lease_id: Option<UuidV4>,
-    },
-    #[serde(rename = "long_press")]
-    LongPress {
-        #[serde(flatten)]
-        target: PointTarget,
-        lease_id: Option<UuidV4>,
-    },
-    #[serde(rename = "swipe")]
-    Swipe {
-        observation_id: UuidV4,
-        from_x: u32,
-        from_y: u32,
-        to_x: u32,
-        to_y: u32,
-        #[serde(default = "d300")]
-        duration_ms: u64,
-        lease_id: Option<UuidV4>,
-    },
-    #[serde(rename = "text")]
-    Text {
-        text: String,
-        observation_id: Option<UuidV4>,
-        lease_id: Option<UuidV4>,
-    },
-    #[serde(rename = "key")]
-    Key {
-        key_code: i32,
-        #[serde(default)]
-        meta_state: i32,
-        observation_id: Option<UuidV4>,
-        lease_id: Option<UuidV4>,
-    },
-}
-
-impl From<VisualInteractWire> for VisualInteractInput {
-    fn from(value: VisualInteractWire) -> Self {
-        match value {
-            VisualInteractWire::Tap { target, lease_id } => Self::Tap { target, lease_id },
-            VisualInteractWire::LongPress { target, lease_id } => {
-                Self::LongPress { target, lease_id }
-            }
-            VisualInteractWire::Swipe {
-                observation_id,
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-                lease_id,
-            } => Self::Swipe {
-                observation_id,
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-                lease_id,
-            },
-            VisualInteractWire::Text {
-                text,
-                observation_id,
-                lease_id,
-            } => Self::Text {
-                text,
-                observation_id,
-                lease_id,
-            },
-            VisualInteractWire::Key {
-                key_code,
-                meta_state,
-                observation_id,
-                lease_id,
-            } => Self::Key {
-                key_code,
-                meta_state,
-                observation_id,
-                lease_id,
-            },
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for VisualInteractInput {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| de::Error::custom("visual interaction input must be an object"))?;
-        let operation = object
-            .get("operation")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| de::Error::custom("visual interaction operation must be a string"))?;
-        let allowed: &[&str] = match operation {
-            "tap" | "long_press" => {
-                match object.get("target").and_then(serde_json::Value::as_str) {
-                    Some("coordinate") => &[
-                        "operation",
-                        "target",
-                        "observation_id",
-                        "x",
-                        "y",
-                        "lease_id",
-                    ],
-                    _ => return Err(de::Error::custom("unknown visual interaction target")),
-                }
-            }
-            "swipe" => &[
-                "operation",
-                "observation_id",
-                "from_x",
-                "from_y",
-                "to_x",
-                "to_y",
-                "duration_ms",
-                "lease_id",
-            ],
-            "text" => &["operation", "text", "observation_id", "lease_id"],
-            "key" => &[
-                "operation",
-                "key_code",
-                "meta_state",
-                "observation_id",
-                "lease_id",
-            ],
-            _ => return Err(de::Error::custom("unknown visual interaction operation")),
-        };
-        if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-            return Err(de::Error::custom("unknown visual interaction field"));
-        }
-        serde_json::from_value::<VisualInteractWire>(value)
-            .map(Into::into)
-            .map_err(de::Error::custom)
     }
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

@@ -53,10 +53,9 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
         &["observe", "view", "interact"],
         "The screen. observe: UI nodes (text, description, id, bounds) and a screenshot when the \
          model can see images. view: look at an image file or a region. interact: tap or \
-         long_press using target=\"coordinate\" with bounds center and observation_id from the \
-         latest observation, swipe using from_x, from_y, to_x, to_y and observation_id (no \
-         target field), type text (tap the editor first; include observation_id), or press keys; \
-         observe again afterwards to confirm.",
+         long_press using observation_id, x, y (bounds center from the latest observation), swipe \
+         using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; \
+         include observation_id), or press keys; observe again afterwards to confirm.",
     ),
     (
         "android",
@@ -974,8 +973,31 @@ pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, 
     {
         coerce_input(&call.name, &action, input);
     }
-    serde_json::from_value(arguments)
-        .map_err(|error| format!("invalid {} call: {error}", call.name))
+    serde_json::from_value(arguments.clone()).map_err(|error| {
+        let (field, reason) =
+            contract::diagnose_agent_tool_error(&call.name, &arguments, &error.to_string());
+        let action = arguments
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let operation = if action.is_empty() {
+            call.name.clone()
+        } else {
+            format!("{}.{action}", call.name)
+        };
+        let payload = json!({
+            "code": "INVALID_ARGUMENT",
+            "operation": operation,
+            "details": {
+                "field": field,
+                "reason": reason,
+            }
+        });
+        match input_shape(&call.name, action) {
+            Some(shape) => format!("{payload}\n{}.{action} input: {shape}", call.name),
+            None => payload.to_string(),
+        }
+    })
 }
 
 /// `skill.load`: the skill's `SKILL.md`, or a file inside its directory.
@@ -1163,8 +1185,9 @@ mod tests {
         assert!(command["$defs"].get("RunAs").is_none());
         let visual = specs.iter().find(|spec| spec.name == "visual").unwrap();
         assert!(
-            visual.description.contains("no target field")
-                && visual.description.contains("from_x, from_y, to_x, to_y"),
+            !visual.description.contains("target=\"coordinate\"")
+                && visual.description.contains("observation_id, x, y")
+                && visual.description.contains("observation_id, from_x, from_y, to_x, to_y"),
             "{}",
             visual.description
         );
@@ -1317,6 +1340,51 @@ mod tests {
         assert_eq!(
             calls.last().map(String::as_str),
             Some("task_control.cancel")
+        );
+    }
+
+    #[test]
+    fn b5_agent_tool_invalid_arguments_report_field_and_reason() {
+        fn check<T: serde::de::DeserializeOwned + std::fmt::Debug>(
+            name: &str,
+            arguments: Value,
+            expected_field: &str,
+        ) {
+            let call = ToolCall {
+                id: "call".into(),
+                name: name.into(),
+                arguments,
+            };
+            let error = parse_call::<T>(&call).unwrap_err();
+            let json_line = error.lines().next().unwrap();
+            let parsed: Value = serde_json::from_str(json_line)
+                .unwrap_or_else(|e| panic!("{name}: expected JSON error line `{json_line}`: {e}"));
+            assert_eq!(parsed["code"], "INVALID_ARGUMENT", "{name}: {parsed}");
+            let field = parsed["details"]["field"].as_str().unwrap_or_default();
+            let reason = parsed["details"]["reason"].as_str().unwrap_or_default();
+            assert!(
+                field.contains(expected_field),
+                "{name}: expected `{field}` to contain `{expected_field}` in {parsed}"
+            );
+            assert!(!reason.is_empty(), "{name}: missing reason in {parsed}");
+        }
+
+        check::<contract::AskUserCall>("ask_user", json!({"options": ["a"]}), "question");
+        check::<contract::SkillCall>("skill", json!({"action": "load", "input": {}}), "name");
+        check::<contract::FetchCall>(
+            "fetch",
+            json!({"action": "get", "input": {"url": "https://a", "extra": 1}}),
+            "extra",
+        );
+        check::<contract::WebSearchCall>(
+            "web_search",
+            json!({"action": "query", "input": {"limit": "ten"}}),
+            "query",
+        );
+        check::<contract::SessionCall>(
+            "session",
+            json!({"action": "read", "input": {"limit": "ten"}}),
+            "id",
         );
     }
 }

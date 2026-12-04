@@ -1123,10 +1123,6 @@
                   "type": "string",
                   "const": "tap"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -1143,7 +1139,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -1171,10 +1166,6 @@
                   "type": "string",
                   "const": "long_press"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -1191,7 +1182,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -4515,10 +4505,6 @@
                   "type": "string",
                   "const": "tap"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -4535,7 +4521,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -4563,10 +4548,6 @@
                   "type": "string",
                   "const": "long_press"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -4583,7 +4564,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -6764,10 +6744,6 @@
                   "type": "string",
                   "const": "tap"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -6784,7 +6760,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -6812,10 +6787,6 @@
                   "type": "string",
                   "const": "long_press"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -6832,7 +6803,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -8259,10 +8229,6 @@
                   "type": "string",
                   "const": "tap"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -8279,7 +8245,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -8307,10 +8272,6 @@
                   "type": "string",
                   "const": "long_press"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -8327,7 +8288,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -9609,10 +9569,6 @@
                   "type": "string",
                   "const": "tap"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -9629,7 +9585,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"
@@ -9657,10 +9612,6 @@
                   "type": "string",
                   "const": "long_press"
                 },
-                "target": {
-                  "type": "string",
-                  "const": "coordinate"
-                },
                 "x": {
                   "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
                   "type": "integer",
@@ -9677,7 +9628,6 @@
               "additionalProperties": false,
               "required": [
                 "operation",
-                "target",
                 "observation_id",
                 "x",
                 "y"

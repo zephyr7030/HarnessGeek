@@ -171,13 +171,21 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
 
     let coordinate: PublicRequest = serde_json::from_value(request(json!({
         "tool":"visual","action":"interact","input":{
-            "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
+            "operation":"tap","observation_id":REQUEST_ID,"x":10,"y":20
         }
     })))
     .unwrap();
     assert_eq!(
-        serde_json::to_value(coordinate).unwrap()["payload"]["input"]["target"],
-        "coordinate"
+        serde_json::to_value(coordinate).unwrap()["payload"]["input"]["operation"],
+        "tap"
+    );
+    assert!(
+        serde_json::from_value::<PublicRequest>(request(json!({
+            "tool":"visual","action":"interact","input":{
+                "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
+            }
+        })))
+        .is_err()
     );
 
     assert!(
@@ -235,14 +243,14 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
 
     let automation_call = json!({
         "type":"call","tool":"visual","action":"interact","args":{
-            "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
+            "operation":"tap","observation_id":REQUEST_ID,"x":10,"y":20
         }
     });
     serde_json::from_value::<AutomationAction>(automation_call).unwrap();
     assert!(
         serde_json::from_value::<AutomationAction>(json!({
             "type":"call","tool":"visual","action":"interact","args":{
-                "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
+                "operation":"tap","observation_id":REQUEST_ID,"x":10,"y":20
             },"extra":true
         }))
         .is_err()
@@ -273,18 +281,13 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
         assert_eq!(alternative["additionalProperties"], false);
         let properties = &alternative["properties"];
         let operation = properties["operation"]["const"].as_str().unwrap();
-        let target = properties["target"]["const"].as_str();
+        assert!(properties.get("target").is_none());
         let required: Vec<_> = alternative["required"].as_array().unwrap().iter().collect();
         assert!(required.contains(&&json!("operation")));
-        if let Some(target) = target {
-            assert!(matches!(operation, "tap" | "long_press"));
-            assert_eq!(target, "coordinate");
-            assert!(required.contains(&&json!("target")));
+        if matches!(operation, "tap" | "long_press" | "swipe") {
+            assert!(required.contains(&&json!("observation_id")));
         }
-        assert!(
-            keys.insert((operation, target)),
-            "{operation}/{target:?} repeats"
-        );
+        assert!(keys.insert(operation), "{operation} repeats");
     }
     assert_eq!(keys.len(), 5);
 }

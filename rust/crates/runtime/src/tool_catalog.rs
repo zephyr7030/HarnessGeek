@@ -207,7 +207,6 @@ pub fn tool_examples(name: &str) -> Result<Value, DomainError> {
                 "action": "interact",
                 "input": {
                     "operation": "tap",
-                    "target": "coordinate",
                     "observation_id": "11111111-1111-4111-8111-111111111111",
                     "x": 320,
                     "y": 900

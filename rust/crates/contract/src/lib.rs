@@ -10,6 +10,7 @@ mod link;
 mod results;
 mod tools;
 mod transcript;
+mod validate;
 
 pub use agent_tools::*;
 pub use artifacts::*;
@@ -21,6 +22,7 @@ pub use link::*;
 pub use results::*;
 pub use tools::*;
 pub use transcript::*;
+pub use validate::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const STORE_SCHEMA_VERSION: u32 = 1;

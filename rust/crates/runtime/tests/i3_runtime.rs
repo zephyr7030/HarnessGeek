@@ -1171,3 +1171,123 @@ fn cleanup_report_requires_a_shared_readiness_owner() {
         RuntimeReadiness::Unavailable
     );
 }
+
+#[tokio::test]
+async fn b5_every_tool_invalid_argument_reports_field_and_reason() {
+    let (core, ..) = make_core();
+    let cases = [
+        (
+            "context",
+            "status",
+            serde_json::json!({"detail": "verbose"}),
+            "detail",
+        ),
+        (
+            "filesystem",
+            "read",
+            serde_json::json!({"max_bytes": 100}),
+            "target",
+        ),
+        (
+            "command",
+            "run",
+            serde_json::json!({"command": "id", "run_as": "root", "timeout_ms": "fast"}),
+            "timeout_ms",
+        ),
+        (
+            "network",
+            "diagnose",
+            serde_json::json!({"test": "dns", "name": "example.com", "bogus": 1}),
+            "bogus",
+        ),
+        (
+            "visual",
+            "interact",
+            serde_json::json!({
+                "operation": "swipe",
+                "target": "coordinate",
+                "observation_id": uuid(0x1000_0000, 1),
+                "from_x": 10,
+                "from_y": 20,
+                "to_x": 30,
+                "to_y": 40
+            }),
+            "target",
+        ),
+        (
+            "visual",
+            "interact",
+            serde_json::json!({
+                "operation": "tap",
+                "target": "coordinate",
+                "observation_id": uuid(0x1000_0000, 2),
+                "x": 10,
+                "y": 20
+            }),
+            "target",
+        ),
+        (
+            "android",
+            "launch",
+            serde_json::json!({"operation": "package", "activity": ".MainActivity"}),
+            "package_name",
+        ),
+        (
+            "automation",
+            "save",
+            serde_json::json!({
+                "name": "bad",
+                "enabled": false,
+                "trigger": {"type": "manual"},
+                "action": {"type": "delay", "duration_ms": "not_a_number"}
+            }),
+            "duration_ms",
+        ),
+        (
+            "task_control",
+            "get",
+            serde_json::json!({"task_id": "not-a-uuid"}),
+            "task_id",
+        ),
+    ];
+
+    for (index, (tool, action, input, expected_field)) in cases.into_iter().enumerate() {
+        let req = serde_json::json!({
+            "protocol_version": 1,
+            "request_id": uuid(0x5000_0000, index as u64 + 1),
+            "payload": {
+                "tool": tool,
+                "action": action,
+                "input": input,
+            }
+        });
+        let response: serde_json::Value = serde_json::from_slice(
+            &runtime::submit_public(
+                &core,
+                &serde_json::to_vec(&req).unwrap(),
+                "2026-09-06T00:00:02.000Z".to_owned(),
+                2000,
+                true,
+                |_| async { panic!("invalid request should not reach adapter") },
+            )
+            .await,
+        )
+        .unwrap();
+        assert_eq!(response["outcome"], "error", "{tool}.{action}: {response}");
+        assert_eq!(
+            response["error"]["code"], "INVALID_ARGUMENT",
+            "{tool}.{action}: {response}"
+        );
+        let details = &response["error"]["details"];
+        let field = details["field"].as_str().unwrap_or_default();
+        let reason = details["reason"].as_str().unwrap_or_default();
+        assert!(
+            field.contains(expected_field),
+            "{tool}.{action}: expected details.field `{field}` to contain `{expected_field}`, full details={details}"
+        );
+        assert!(
+            !reason.is_empty(),
+            "{tool}.{action}: expected non-empty details.reason, full details={details}"
+        );
+    }
+}

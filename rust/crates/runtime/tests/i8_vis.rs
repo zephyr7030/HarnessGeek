@@ -414,7 +414,7 @@ async fn i8_vis_g08_privileged_xml_reports_nodes_without_identity_and_validates_
         serde_json::json!({
             "tool": "visual",
             "action": "interact",
-            "input": {"operation":"tap","target":"coordinate","observation_id":observation_id,"x":10,"y":20}
+            "input": {"operation":"tap","observation_id":observation_id,"x":10,"y":20}
         }),
         NOW_MS + 1,
     )
@@ -438,7 +438,7 @@ async fn i8_vis_an_observation_right_after_input_lets_the_screen_start_answering
         serde_json::json!({
             "tool": "visual",
             "action": "interact",
-            "input": {"operation":"tap","target":"coordinate","observation_id":observation_id,"x":10,"y":20}
+            "input": {"operation":"tap","observation_id":observation_id,"x":10,"y":20}
         }),
         NOW_MS + 1,
     )
@@ -461,7 +461,7 @@ async fn i8_vis_g07_coordinates_are_rejected_against_admitted_geometry_before_de
         9,
         serde_json::json!({
             "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"coordinate","observation_id":observation_id,"x":1080,"y":20}
+            "input":{"operation":"tap","observation_id":observation_id,"x":1080,"y":20}
         }),
         NOW_MS + 1,
     )
@@ -481,7 +481,7 @@ async fn i8_vis_g07_expired_observation_never_retargets_coordinate_input() {
         11,
         serde_json::json!({
             "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"coordinate","observation_id":observation_id,"x":1,"y":1}
+            "input":{"operation":"tap","observation_id":observation_id,"x":1,"y":1}
         }),
         NOW_MS + 300_000,
     )
@@ -502,7 +502,7 @@ async fn i8_vis_g07_changed_scene_rejects_coordinate_targets() {
         13,
         serde_json::json!({
             "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"coordinate","observation_id":observation_id,"x":10,"y":20}
+            "input":{"operation":"tap","observation_id":observation_id,"x":10,"y":20}
         }),
         NOW_MS + 1,
     )
@@ -542,7 +542,7 @@ async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces()
         18,
         serde_json::json!({
             "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"coordinate","observation_id":observation_id,"x":10,"y":20}
+            "input":{"operation":"tap","observation_id":observation_id,"x":10,"y":20}
         }),
         NOW_MS + 1,
     )
