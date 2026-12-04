@@ -100,7 +100,8 @@ impl SessionStore {
     }
 
     pub fn meta(&self, id: &UuidV4) -> Result<SessionMeta, DomainError> {
-        persistence::read_json(&self.directory(id).join(META))
+        persistence::read_optional_json(&self.directory(id).join(META))?
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "session does not exist"))
     }
 
     /// Serializes metadata writes so an asynchronous title cannot overwrite a rename.
@@ -651,5 +652,19 @@ mod tests {
             .map(|record| record.seq)
             .collect();
         assert_eq!(seqs, [1, 4]);
+    }
+
+    #[test]
+    fn b3_missing_session_meta_returns_not_found_and_list_skips_incomplete_dirs() {
+        let base = scratch("missing-meta");
+        let store = SessionStore::new(&base);
+        let missing_id = UuidV4::parse("00000000-0000-4000-8000-000000000099".to_owned()).unwrap();
+        fs::create_dir_all(base.join("sessions").join(missing_id.as_str())).unwrap();
+
+        let err = store.meta(&missing_id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert!(store.list().unwrap().is_empty());
+
+        fs::remove_dir_all(base).unwrap();
     }
 }

@@ -116,7 +116,8 @@ impl StateStore {
             DomainError::new(ErrorCode::InternalError, "store serialization failed")
         })?;
         validate_state(state, state_bytes.len())?;
-        fs::create_dir_all(&self.base).map_err(io_error)?;
+        fs::create_dir_all(&self.base)
+            .map_err(|error| io_error("create store base", &self.base, error))?;
         write_new_json(&self.base.join("runtime-owner.json"), owner)?;
         write_new_json(&self.base.join("runtime-state.json"), state)?;
         open_lock_file(&self.base.join("runtime-live.lock"))?;
@@ -197,7 +198,9 @@ impl StateStore {
                 )
             })?;
         let owner: RuntimeOwner = read_json(&self.base.join("runtime-owner.json"))?;
-        let prior = read_json::<RuntimeLive>(&self.base.join("runtime-live.json")).ok();
+        let prior = read_optional_json::<RuntimeLive>(&self.base.join("runtime-live.json"))
+            .ok()
+            .flatten();
         if self.base.join("runtime-reset-intent.json").exists() {
             return Err(DomainError::new(
                 ErrorCode::HostTransitionPending,
@@ -238,7 +241,7 @@ impl StateStore {
         let _state_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
         self.validate_lease(lease)?;
         let path = self.base.join("runtime-state.json");
-        let bytes = fs::read(path).map_err(io_error)?;
+        let bytes = fs::read(&path).map_err(|error| io_error("read state", &path, error))?;
         let state = decode_canonical_state(&bytes)?;
         Ok((state, bytes.len() as u64))
     }
@@ -268,8 +271,10 @@ impl StateStore {
                     "reset artifact source and trash both exist",
                 ));
             }
-            fs::create_dir_all(&reset_trash).map_err(io_error)?;
-            fs::rename(&artifacts, &trashed_artifacts).map_err(io_error)?;
+            fs::create_dir_all(&reset_trash)
+                .map_err(|error| io_error("create reset trash", &reset_trash, error))?;
+            fs::rename(&artifacts, &trashed_artifacts)
+                .map_err(|error| io_error("move reset artifacts", &trashed_artifacts, error))?;
             sync_directory(&self.base)?;
             sync_directory(&reset_trash)?;
         }
@@ -292,7 +297,7 @@ impl StateStore {
             let current_state = match fs::read(&state_path) {
                 Ok(bytes) => Some(bytes),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(io_error(error)),
+                Err(error) => return Err(io_error("read reset state", &state_path, error)),
             };
             if current_state.as_deref() != Some(expected.as_slice()) {
                 atomic_replace_json(&self.base, "runtime-state.json", &empty_state)?;
@@ -309,12 +314,14 @@ impl StateStore {
             owner
         };
         if reset_trash.exists() {
-            fs::remove_dir_all(&reset_trash).map_err(io_error)?;
+            fs::remove_dir_all(&reset_trash)
+                .map_err(|error| io_error("remove reset trash", &reset_trash, error))?;
             if let Some(parent) = reset_trash.parent() {
                 sync_directory(parent)?;
             }
         }
-        fs::remove_file(&intent_path).map_err(io_error)?;
+        fs::remove_file(&intent_path)
+            .map_err(|error| io_error("remove reset intent", &intent_path, error))?;
         sync_directory(&self.base)?;
         Ok(owner)
     }
@@ -332,7 +339,7 @@ impl StateStore {
             Ok(bytes) => serde_json::from_slice::<RuntimeOwner>(&bytes)
                 .is_ok_and(|owner| owner.schema_version == 1 && owner.host_generation != 0),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(io_error(error)),
+            Err(error) => return Err(io_error("read owner", &owner_path, error)),
         };
         if !owner_valid {
             return Ok(MaintenanceBlocker::OwnerCorrupt);
@@ -344,7 +351,7 @@ impl StateStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(MaintenanceBlocker::StoreCorrupt)
             }
-            Err(error) => Err(io_error(error)),
+            Err(error) => Err(io_error("read state", &state_path, error)),
         }
     }
 
@@ -470,7 +477,8 @@ impl StateStore {
 
         let parse_started = Instant::now();
         let state_path = self.base.join("runtime-state.json");
-        let state_bytes = fs::read(&state_path).map_err(io_error)?;
+        let state_bytes =
+            fs::read(&state_path).map_err(|error| io_error("read state", &state_path, error))?;
         let mut state = decode_canonical_state(&state_bytes)?;
         let parse_ns = parse_started.elapsed().as_nanos();
         if state.store_revision != expected_revision {
@@ -529,13 +537,16 @@ impl StateStore {
         match fs::remove_file(&temporary) {
             Ok(()) => sync_directory(&self.base)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
+            Err(error) => return Err(io_error("remove temp state", &temporary, error)),
         }
         let mut file = open_new_private(&temporary)?;
         let written = file
             .write_all(&bytes)
-            .map_err(io_error)
-            .and_then(|()| file.sync_all().map_err(io_error));
+            .map_err(|error| io_error("write temp state", &temporary, error))
+            .and_then(|()| {
+                file.sync_all()
+                    .map_err(|error| io_error("sync temp state", &temporary, error))
+            });
         drop(file);
         if let Err(error) = written {
             discard_temporary(&self.base, &temporary);
@@ -582,10 +593,11 @@ impl StateStore {
             ));
         }
         let temporary = self.base.join("tmp").join(task_id.as_str());
-        if !temporary.exists() {
-            return Ok(false);
+        match fs::remove_dir_all(&temporary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(io_error("remove task temp", &temporary, error)),
         }
-        fs::remove_dir_all(&temporary).map_err(io_error)?;
         sync_directory(&self.base.join("tmp"))?;
         Ok(true)
     }
@@ -616,8 +628,21 @@ impl StateStore {
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, DomainError> {
-    let bytes = fs::read(path).map_err(io_error)?;
+    let bytes = fs::read(path).map_err(|error| io_error("read json", path, error))?;
     serde_json::from_slice(&bytes)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "canonical JSON is corrupt"))
+}
+
+pub fn read_optional_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, DomainError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error("read json", path, error)),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
         .map_err(|_| DomainError::new(ErrorCode::IoError, "canonical JSON is corrupt"))
 }
 
@@ -646,16 +671,17 @@ pub fn atomic_replace_json<T: Serialize>(
 
 pub fn atomic_replace_bytes(base: &Path, name: &str, bytes: &[u8]) -> Result<(), DomainError> {
     let temporary = base.join(format!(".{name}.tmp"));
-    if temporary.exists() {
-        fs::remove_file(&temporary).map_err(io_error)?;
-        sync_directory(base)?;
+    match fs::remove_file(&temporary) {
+        Ok(()) => sync_directory(base)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error("remove temp file", &temporary, error)),
     }
     let mut file = open_new_private(&temporary)?;
     let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(error) = result {
         discard_temporary(base, &temporary);
-        return Err(io_error(error));
+        return Err(io_error("write temp file", &temporary, error));
     }
     replace_file(&temporary, &base.join(name))?;
     sync_directory(base)
@@ -665,8 +691,10 @@ fn write_new_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DomainErro
     let bytes = serde_json::to_vec(value)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
     let mut file = open_new_private(path)?;
-    file.write_all(&bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)
+    file.write_all(&bytes)
+        .map_err(|error| io_error("write json", path, error))?;
+    file.sync_all()
+        .map_err(|error| io_error("sync json", path, error))
 }
 
 /// Removes the temporary file of a commit that failed. The commit's own error is what the caller
@@ -685,7 +713,9 @@ fn open_new_private(path: &Path) -> Result<fs::File, DomainError> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path).map_err(io_error)
+    options
+        .open(path)
+        .map_err(|error| io_error("create private file", path, error))
 }
 
 fn open_lock_file(path: &Path) -> Result<(), DomainError> {
@@ -699,7 +729,7 @@ fn open_lock_file(path: &Path) -> Result<(), DomainError> {
     options
         .open(path)
         .and_then(|file| file.sync_all())
-        .map_err(io_error)
+        .map_err(|error| io_error("open lock file", path, error))
 }
 
 /// Creates each missing directory from the canonical `base` down to `directory`, each one
@@ -724,7 +754,7 @@ pub fn create_canonical_directory(base: &Path, directory: &Path) -> Result<(), D
         match builder.create(&current) {
             Ok(()) => sync_directory(current.parent().expect("created directory has a parent"))?,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error(error)),
+            Err(error) => return Err(io_error("create directory", &current, error)),
         }
     }
     Ok(())
@@ -740,42 +770,46 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), DomainError> {
     }
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    let source = source
+    let source_w = source
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
-    let target = target
+    let target_w = target
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
     let result = unsafe {
         MoveFileExW(
-            source.as_ptr(),
-            target.as_ptr(),
+            source_w.as_ptr(),
+            target_w.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
     };
     if result == 0 {
-        return Err(io_error(std::io::Error::last_os_error()));
+        return Err(io_error(
+            "replace file",
+            target,
+            std::io::Error::last_os_error(),
+        ));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn replace_file(source: &Path, target: &Path) -> Result<(), DomainError> {
-    fs::rename(source, target).map_err(io_error)
+    fs::rename(source, target).map_err(|error| io_error("rename file", target, error))
 }
 
-fn exclusive_error(error: std::io::Error) -> DomainError {
+fn exclusive_error(path: &Path, error: std::io::Error) -> DomainError {
     if error.kind() == std::io::ErrorKind::AlreadyExists {
         DomainError::new(
             ErrorCode::AlreadyExists,
             "exclusive commit destination already exists",
         )
     } else {
-        io_error(error)
+        io_error("exclusive link", path, error)
     }
 }
 
@@ -786,26 +820,26 @@ pub(crate) fn replace_file_exclusive(source: &Path, target: &Path) -> Result<(),
 
     let invalid = || DomainError::new(ErrorCode::IoError, "commit path is invalid");
     let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| invalid())?;
-    let target = CString::new(target.as_os_str().as_bytes()).map_err(|_| invalid())?;
+    let target_c = CString::new(target.as_os_str().as_bytes()).map_err(|_| invalid())?;
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
             source.as_ptr(),
             libc::AT_FDCWD,
-            target.as_ptr(),
+            target_c.as_ptr(),
             libc::RENAME_NOREPLACE as libc::c_uint,
         )
     };
     if result != 0 {
-        return Err(exclusive_error(std::io::Error::last_os_error()));
+        return Err(exclusive_error(target, std::io::Error::last_os_error()));
     }
     Ok(())
 }
 
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 pub(crate) fn replace_file_exclusive(source: &Path, target: &Path) -> Result<(), DomainError> {
-    fs::hard_link(source, target).map_err(exclusive_error)?;
-    fs::remove_file(source).map_err(io_error)
+    fs::hard_link(source, target).map_err(|error| exclusive_error(target, error))?;
+    fs::remove_file(source).map_err(|error| io_error("remove exclusive temp", source, error))
 }
 
 fn validate_state(state: &CanonicalState, encoded_bytes: usize) -> Result<(), DomainError> {
@@ -1037,7 +1071,9 @@ pub fn stranded_execution_count(base: &Path) -> Result<usize, DomainError> {
         }
     };
     let _state_lock = FileLock::acquire(&base.join("runtime-state.lock"))?;
-    let state = decode_canonical_state(&fs::read(path).map_err(io_error)?)?;
+    let state = decode_canonical_state(
+        &fs::read(&path).map_err(|error| io_error("read state", &path, error))?,
+    )?;
     let (requests, tasks) = stranded(&state);
     let foreign = |instance: Option<&contract::UuidV4>| match (&live_instance, instance) {
         (None, _) => true,
@@ -1095,7 +1131,9 @@ pub fn clear_stranded_executions(
     };
     let _state_lock = FileLock::acquire(&base.join("runtime-state.lock"))?;
     let path = base.join("runtime-state.json");
-    let mut state = decode_canonical_state(&fs::read(&path).map_err(io_error)?)?;
+    let mut state = decode_canonical_state(
+        &fs::read(&path).map_err(|error| io_error("read state", &path, error))?,
+    )?;
     let (requests, tasks) = stranded(&state);
     if requests.is_empty() && tasks.is_empty() {
         return Ok(0);
@@ -1164,4 +1202,26 @@ pub fn create_apk_signing_directory(module_id: &str) -> Result<PathBuf, DomainEr
     let keys = base.join("keys");
     create_canonical_directory(&base, &keys)?;
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b3_missing_optional_json_is_none_and_io_error_reports_operation_and_path() {
+        let missing = std::env::temp_dir().join(format!(
+            "harnessgeek-b3-missing-{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&missing);
+        assert_eq!(read_optional_json::<serde_json::Value>(&missing).unwrap(), None);
+        let error = read_json::<serde_json::Value>(&missing).unwrap_err();
+        assert_eq!(error.code, ErrorCode::IoError);
+        assert_eq!(error.reason, "read json");
+        assert_eq!(
+            error.peer_reason.as_deref(),
+            Some(missing.to_string_lossy().as_ref())
+        );
+    }
 }

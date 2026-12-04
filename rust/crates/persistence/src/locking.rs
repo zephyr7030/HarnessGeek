@@ -1,20 +1,21 @@
 use crate::io_error;
 use domain::DomainError;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(not(unix))]
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
     sync::{Mutex, OnceLock},
 };
 
 pub struct FileLock {
     file: fs::File,
-    #[cfg(not(unix))]
-    host_path: PathBuf,
+    path: PathBuf,
 }
 
 impl FileLock {
@@ -26,27 +27,39 @@ impl FileLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(path).map_err(io_error)?;
+        let file = options
+            .open(path)
+            .map_err(|error| io_error("open lock file", path, error))?;
         #[cfg(unix)]
         {
             let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
             if result != 0 {
-                return Err(io_error(std::io::Error::last_os_error()));
+                return Err(io_error(
+                    "acquire flock",
+                    path,
+                    std::io::Error::last_os_error(),
+                ));
             }
-            Ok(Self { file })
+            Ok(Self {
+                file,
+                path: path.to_path_buf(),
+            })
         }
         #[cfg(not(unix))]
         {
-            let host_path = path.to_path_buf();
+            let lock_path = path.to_path_buf();
             loop {
                 let mut held = host_locks().lock().expect("host lock registry poisoned");
-                if held.insert(host_path.clone()) {
+                if held.insert(lock_path.clone()) {
                     break;
                 }
                 drop(held);
                 std::thread::yield_now();
             }
-            Ok(Self { file, host_path })
+            Ok(Self {
+                file,
+                path: lock_path,
+            })
         }
     }
 
@@ -58,33 +71,43 @@ impl FileLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(path).map_err(io_error)?;
+        let file = options
+            .open(path)
+            .map_err(|error| io_error("open lock file", path, error))?;
         #[cfg(unix)]
         {
             let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if result == 0 {
-                return Ok(Some(Self { file }));
+                return Ok(Some(Self {
+                    file,
+                    path: path.to_path_buf(),
+                }));
             }
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
                 return Ok(None);
             }
-            Err(io_error(error))
+            Err(io_error("try_acquire flock", path, error))
         }
         #[cfg(not(unix))]
         {
-            let host_path = path.to_path_buf();
+            let lock_path = path.to_path_buf();
             let mut held = host_locks().lock().expect("host lock registry poisoned");
-            if !held.insert(host_path.clone()) {
+            if !held.insert(lock_path.clone()) {
                 return Ok(None);
             }
             drop(held);
-            Ok(Some(Self { file, host_path }))
+            Ok(Some(Self {
+                file,
+                path: lock_path,
+            }))
         }
     }
 
     pub fn sync(&self) -> Result<(), DomainError> {
-        self.file.sync_all().map_err(io_error)
+        self.file
+            .sync_all()
+            .map_err(|error| io_error("sync lock file", &self.path, error))
     }
 }
 
@@ -96,7 +119,7 @@ impl Drop for FileLock {
         host_locks()
             .lock()
             .expect("host lock registry poisoned")
-            .remove(&self.host_path);
+            .remove(&self.path);
     }
 }
 

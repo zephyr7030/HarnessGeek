@@ -228,11 +228,14 @@ impl ConfigStore {
 
     fn read<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T, DomainError> {
         let path = self.config.join(name);
-        if !path.exists() {
-            return Ok(T::default());
+        match persistence::read_optional_json(&path) {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => Ok(T::default()),
+            Err(_) => Err(DomainError::new(
+                ErrorCode::IoError,
+                "a configuration file is corrupt",
+            )),
         }
-        persistence::read_json(&path)
-            .map_err(|_| DomainError::new(ErrorCode::IoError, "a configuration file is corrupt"))
     }
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), DomainError> {

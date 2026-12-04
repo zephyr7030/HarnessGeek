@@ -100,7 +100,7 @@ impl GuardProofReader for GuardProofDirectory {
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(crate::io_error(error)),
+            Err(error) => return Err(crate::io_error("stat guard proof", &path, error)),
         };
         if !metadata.is_file() {
             return Err(DomainError::new(
@@ -111,20 +111,27 @@ impl GuardProofReader for GuardProofDirectory {
         if metadata.len() > GUARD_PROOF_LIMIT_BYTES as u64 {
             return Ok(Some(vec![0_u8; GUARD_PROOF_LIMIT_BYTES + 1]));
         }
-        std::fs::read(path).map(Some).map_err(crate::io_error)
+        std::fs::read(&path)
+            .map(Some)
+            .map_err(|error| crate::io_error("read guard proof", &path, error))
     }
 
     fn list_proofs(&self) -> Result<Vec<GuardProofRecord>, DomainError> {
         let boot_directories = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(crate::io_error(error)),
+            Err(error) => return Err(crate::io_error("read guard proof root", &self.root, error)),
         };
         let mut records = Vec::new();
         let mut total_bytes = 0_u64;
         for boot_entry in boot_directories {
-            let boot_entry = boot_entry.map_err(crate::io_error)?;
-            if !boot_entry.file_type().map_err(crate::io_error)?.is_dir() {
+            let boot_entry =
+                boot_entry.map_err(|error| crate::io_error("read guard boot entry", &self.root, error))?;
+            if !boot_entry
+                .file_type()
+                .map_err(|error| crate::io_error("stat guard boot entry", &boot_entry.path(), error))?
+                .is_dir()
+            {
                 return Err(DomainError::new(
                     ErrorCode::IoError,
                     "guard proof root contains a non-directory entry",
@@ -136,9 +143,18 @@ impl GuardProofReader for GuardProofDirectory {
             let containing_boot_id = UuidV4::parse(boot_name).map_err(|_| {
                 DomainError::new(ErrorCode::IoError, "guard boot directory is corrupt")
             })?;
-            for proof_entry in std::fs::read_dir(boot_entry.path()).map_err(crate::io_error)? {
-                let proof_entry = proof_entry.map_err(crate::io_error)?;
-                if !proof_entry.file_type().map_err(crate::io_error)?.is_file() {
+            let boot_path = boot_entry.path();
+            for proof_entry in std::fs::read_dir(&boot_path)
+                .map_err(|error| crate::io_error("read guard boot dir", &boot_path, error))?
+            {
+                let proof_entry = proof_entry
+                    .map_err(|error| crate::io_error("read guard proof entry", &boot_path, error))?;
+                let proof_path = proof_entry.path();
+                if !proof_entry
+                    .file_type()
+                    .map_err(|error| crate::io_error("stat guard proof entry", &proof_path, error))?
+                    .is_file()
+                {
                     return Err(DomainError::new(
                         ErrorCode::IoError,
                         "guard proof directory contains a non-file entry",
@@ -153,7 +169,9 @@ impl GuardProofReader for GuardProofDirectory {
                 let execution_id = UuidV4::parse(execution_name.to_owned()).map_err(|_| {
                     DomainError::new(ErrorCode::IoError, "guard proof name is corrupt")
                 })?;
-                let metadata = proof_entry.metadata().map_err(crate::io_error)?;
+                let metadata = proof_entry
+                    .metadata()
+                    .map_err(|error| crate::io_error("stat guard proof", &proof_path, error))?;
                 total_bytes = total_bytes.checked_add(metadata.len()).ok_or_else(|| {
                     DomainError::new(ErrorCode::IoError, "guard proof byte count overflow")
                 })?;
@@ -168,7 +186,8 @@ impl GuardProofReader for GuardProofDirectory {
                 let bytes = if metadata.len() > GUARD_PROOF_LIMIT_BYTES as u64 {
                     vec![0_u8; GUARD_PROOF_LIMIT_BYTES + 1]
                 } else {
-                    std::fs::read(proof_entry.path()).map_err(crate::io_error)?
+                    std::fs::read(&proof_path)
+                        .map_err(|error| crate::io_error("read guard proof", &proof_path, error))?
                 };
                 records.push(GuardProofRecord {
                     containing_boot_id: containing_boot_id.clone(),

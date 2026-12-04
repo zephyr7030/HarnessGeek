@@ -271,9 +271,13 @@ impl ArtifactStore {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let mut file = options.open(&temporary).map_err(io_error)?;
-            file.write_all(&publish.bytes).map_err(io_error)?;
-            file.sync_all().map_err(io_error)?;
+            let mut file = options
+                .open(&temporary)
+                .map_err(|error| io_error("create temp artifact", &temporary, error))?;
+            file.write_all(&publish.bytes)
+                .map_err(|error| io_error("write temp artifact", &temporary, error))?;
+            file.sync_all()
+                .map_err(|error| io_error("sync temp artifact", &temporary, error))?;
             drop(file);
             crate::atomic::replace_file_exclusive(&temporary, &target)?;
             sync_directory(&directory)
@@ -301,7 +305,8 @@ impl ArtifactStore {
 
     pub fn open(&self, artifact_ref: &str) -> Result<Vec<u8>, DomainError> {
         let metadata = self.metadata(artifact_ref)?;
-        let bytes = fs::read(self.path_for_ref(artifact_ref)?).map_err(io_error)?;
+        let path = self.path_for_ref(artifact_ref)?;
+        let bytes = fs::read(&path).map_err(|error| io_error("read artifact", &path, error))?;
         if bytes.len() as u64 != metadata.size
             || metadata.sha256.as_ref().is_some_and(|expected| {
                 Sha256::digest(&bytes)
@@ -336,7 +341,7 @@ impl ArtifactStore {
         match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(error)),
+            Err(error) => return Err(io_error("remove artifact", &path, error)),
         }
         sync_directory(path.parent().expect("artifact path has parent"))
     }
@@ -370,9 +375,14 @@ impl ArtifactStore {
             if !directory.exists() {
                 continue;
             }
-            for entry in fs::read_dir(&directory).map_err(io_error)? {
-                let entry = entry.map_err(io_error)?;
-                let file_type = entry.file_type().map_err(io_error)?;
+            for entry in fs::read_dir(&directory)
+                .map_err(|error| io_error("read artifact directory", &directory, error))?
+            {
+                let entry =
+                    entry.map_err(|error| io_error("read artifact entry", &directory, error))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|error| io_error("stat artifact entry", &entry.path(), error))?;
                 if !file_type.is_file() {
                     return Err(DomainError::new(
                         ErrorCode::IoError,
@@ -384,10 +394,12 @@ impl ArtifactStore {
                 if name.to_string_lossy().starts_with('.')
                     && name.to_string_lossy().ends_with(".tmp")
                 {
-                    fs::remove_file(&path).map_err(io_error)?;
+                    fs::remove_file(&path)
+                        .map_err(|error| io_error("remove temp artifact", &path, error))?;
                     removed_temporaries += 1;
                 } else if !expected_paths.contains(&path) {
-                    fs::remove_file(&path).map_err(io_error)?;
+                    fs::remove_file(&path)
+                        .map_err(|error| io_error("remove orphan artifact", &path, error))?;
                     removed_orphans += 1;
                 }
             }
@@ -781,7 +793,7 @@ pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), DomainError> 
     {
         fs::File::open(path)
             .and_then(|file| file.sync_all())
-            .map_err(io_error)
+            .map_err(|error| io_error("sync directory", path, error))
     }
     #[cfg(not(unix))]
     {
@@ -790,12 +802,21 @@ pub(crate) fn sync_directory(path: &std::path::Path) -> Result<(), DomainError> 
     }
 }
 
-pub(crate) fn io_error(error: std::io::Error) -> DomainError {
+pub(crate) fn io_error(
+    operation: &'static str,
+    path: &std::path::Path,
+    error: std::io::Error,
+) -> DomainError {
     // The OS error is the one fact that tells a denied label from a full disk. It travels with
     // the error and also goes to stderr, which the root supervisor keeps, for the failures no
     // request reports.
-    eprintln!("harnessgeek persistence: I/O failed: {error}");
-    DomainError::os(ErrorCode::IoError, "persistence I/O failed", &error)
+    eprintln!(
+        "harnessgeek persistence: {operation} ({}) failed: {error}",
+        path.display()
+    );
+    let mut domain = DomainError::os(ErrorCode::IoError, operation, &error);
+    domain.peer_reason = Some(path.display().to_string());
+    domain
 }
 
 #[cfg(test)]

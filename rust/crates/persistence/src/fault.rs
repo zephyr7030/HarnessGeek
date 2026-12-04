@@ -1,4 +1,4 @@
-use crate::{atomic_replace_json, read_json};
+use crate::{atomic_replace_json, read_json, read_optional_json};
 use chrono::{DateTime, SecondsFormat, Utc};
 use contract::{ErrorCode, ExecutionId, UuidV4};
 use domain::DomainError;
@@ -120,7 +120,8 @@ impl FaultFileStore {
             ));
         }
         let diagnostics = canonical_base.join("diagnostics");
-        std::fs::create_dir_all(&diagnostics).map_err(crate::io_error)?;
+        std::fs::create_dir_all(&diagnostics)
+            .map_err(|error| crate::io_error("create diagnostics dir", &diagnostics, error))?;
         for role in [
             FaultRole::Runtime,
             FaultRole::Host,
@@ -128,8 +129,7 @@ impl FaultFileStore {
             FaultRole::Maintenance,
         ] {
             let path = diagnostics.join(role.file_name());
-            if path.exists() {
-                let existing: FaultFile = read_json(&path)?;
+            if let Some(existing) = read_optional_json::<FaultFile>(&path)? {
                 validate_file(&existing)?;
             } else {
                 atomic_replace_json(&diagnostics, role.file_name(), &FaultFile::default())?;
