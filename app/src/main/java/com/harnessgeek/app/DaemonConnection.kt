@@ -81,6 +81,7 @@ class DaemonConnection(
     private val requestIds = AtomicLong(0)
     private val pending = ConcurrentHashMap<Long, CompletableDeferred<JsonObject>>()
 
+    private val linkStateLock = Any()
     private val links = MutableStateFlow<Link?>(null)
     private val activityVisible = MutableStateFlow(false)
     private var startedActivities = 0
@@ -135,8 +136,12 @@ class DaemonConnection(
         if (activityVisible.value) scope.launch { refresh() }
     }
 
-    override suspend fun submit(envelope: ByteArray): ByteArray {
-        val reply = request("submit", buildJsonObject { put("envelope", Json.parseToJsonElement(envelope.decodeToString())) })
+    override suspend fun submit(envelope: ByteArray): ByteArray =
+        submitOn(links.value ?: throw IOException("the root daemon is not connected"), envelope)
+
+    private suspend fun submitOn(connection: Link, envelope: ByteArray): ByteArray {
+        val payload = buildJsonObject { put("envelope", Json.parseToJsonElement(envelope.decodeToString())) }
+        val reply = request("submit", payload, connection)
         // A daemon that cannot run the request answers with its own error instead of an envelope.
         if (reply["outcome"] == null && reply["error"] != null) throw IOException("Runtime is not started")
         return reply.toString().encodeToByteArray()
@@ -185,7 +190,9 @@ class DaemonConnection(
 
     private suspend fun awaitDaemon() {
         val started = SystemClock.elapsedRealtime()
-        mutableState.value = ClientState.Connecting
+        synchronized(linkStateLock) {
+            if (links.value == null) mutableState.value = ClientState.Connecting
+        }
         while (links.value == null) {
             val reachable = try {
                 LocalSocket().use { socket ->
@@ -195,11 +202,13 @@ class DaemonConnection(
             } catch (_: IOException) {
                 false
             }
-            if (links.value == null) {
-                mutableState.value = if (reachable || SystemClock.elapsedRealtime() - started < ABSENT_AFTER_MILLIS) {
-                    ClientState.Connecting
-                } else {
-                    ClientState.Unavailable(BACKEND_NOT_CONNECTED)
+            synchronized(linkStateLock) {
+                if (links.value == null) {
+                    mutableState.value = if (reachable || SystemClock.elapsedRealtime() - started < ABSENT_AFTER_MILLIS) {
+                        ClientState.Connecting
+                    } else {
+                        ClientState.Unavailable(BACKEND_NOT_CONNECTED)
+                    }
                 }
             }
             delay(WAKE_RETRY_MILLIS)
@@ -293,8 +302,10 @@ class DaemonConnection(
                 runCatching { socket.close() }
                 continue
             }
-            links.value = connected
-            mutableGeneration.value += 1
+            synchronized(linkStateLock) {
+                links.value = connected
+                mutableGeneration.value += 1
+            }
             scope.launch { refresh() }
             readLoop(connected)
         }
@@ -359,19 +370,23 @@ class DaemonConnection(
         } finally {
             current.reverseRequests.cancel()
             runCatching { current.socket.close() }
-            if (links.compareAndSet(current, null)) {
-                pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }
-                mutableDaemon.value = null
-                mutableState.value = ClientState.Connecting
+            synchronized(linkStateLock) {
+                if (links.compareAndSet(current, null)) {
+                    pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }
+                    mutableDaemon.value = null
+                    mutableState.value = ClientState.Connecting
+                }
             }
         }
     }
 
     private suspend fun refresh() {
-        val status = runCatching { request("status") }.getOrNull()
-        mutableDaemon.value = status?.let(::daemonStatus)
+        val connection = links.value ?: return
+        val status = runCatching { request("status", current = connection) }.getOrNull()
+        if (links.value !== connection) return
         val reply = runCatching {
-            submit(
+            submitOn(
+                connection,
                 buildJsonObject {
                     put("protocol_version", 1)
                     put("request_id", UUID.randomUUID().toString())
@@ -383,7 +398,12 @@ class DaemonConnection(
                 }.toString().encodeToByteArray(),
             )
         }.getOrNull()
-        if (links.value != null) mutableState.value = resolveContextRefresh(reply)
+        synchronized(linkStateLock) {
+            if (links.value === connection) {
+                mutableDaemon.value = status?.let(::daemonStatus)
+                mutableState.value = resolveContextRefresh(reply)
+            }
+        }
     }
 
     private fun daemonStatus(value: JsonObject): DaemonStatus? = runCatching {
