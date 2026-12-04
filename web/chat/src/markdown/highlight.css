@@ -1,0 +1,145 @@
+/* Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License). */
+body.dark .md-code-block .token.comment,
+body.dark .md-code-block .token.prolog,
+body.dark .md-code-block .token.doctype,
+body.dark .md-code-block .token.cdata {
+  color: #8da1b9;
+}
+
+body.dark .md-code-block .token.punctuation {
+  color: #e3eaf2;
+}
+
+body.dark .md-code-block .token.delimiter.important,
+body.dark .md-code-block .token.selector .parent,
+body.dark .md-code-block .token.tag,
+body.dark .md-code-block .token.tag .token.punctuation {
+  color: #66cccc;
+}
+
+body.dark .md-code-block .token.attr-name,
+body.dark .md-code-block .token.boolean,
+body.dark .md-code-block .token.boolean.important,
+body.dark .md-code-block .token.number,
+body.dark .md-code-block .token.constant,
+body.dark .md-code-block .token.selector .token.attribute {
+  color: #e6d37a;
+}
+
+body.dark .md-code-block .token.class-name,
+body.dark .md-code-block .token.key,
+body.dark .md-code-block .token.parameter,
+body.dark .md-code-block .token.property,
+body.dark .md-code-block .token.property-access,
+body.dark .md-code-block .token.variable {
+  color: #6cb8e6;
+}
+
+body.dark .md-code-block .token.attr-value,
+body.dark .md-code-block .token.inserted,
+body.dark .md-code-block .token.color,
+body.dark .md-code-block .token.selector .token.value,
+body.dark .md-code-block .token.string,
+body.dark .md-code-block .token.string .token.url-link {
+  color: #91d076;
+}
+
+body.dark .md-code-block .token.builtin,
+body.dark .md-code-block .token.keyword-array,
+body.dark .md-code-block .token.package,
+body.dark .md-code-block .token.regex {
+  color: #f4adf4;
+}
+
+body.dark .md-code-block .token.function,
+body.dark .md-code-block .token.selector .token.class,
+body.dark .md-code-block .token.selector .token.id {
+  color: #c699e3;
+}
+
+body.dark .md-code-block .token.atrule .token.rule,
+body.dark .md-code-block .token.combinator,
+body.dark .md-code-block .token.keyword,
+body.dark .md-code-block .token.operator,
+body.dark .md-code-block .token.pseudo-class,
+body.dark .md-code-block .token.pseudo-element,
+body.dark .md-code-block .token.selector,
+body.dark .md-code-block .token.unit {
+  color: #e9ae7e;
+}
+
+body.dark .md-code-block .token.deleted,
+body.dark .md-code-block .token.important {
+  color: #cd6660;
+}
+
+body.dark .md-code-block .token.keyword-this,
+body.dark .md-code-block .token.this {
+  color: #6cb8e6;
+}
+
+body.dark .md-code-block .token.bold,
+body.dark .md-code-block .token.important,
+body.light .md-code-block .token.bold {
+  font-weight: bold;
+}
+
+body.dark .md-code-block .token.italic,
+body.light .md-code-block .token.comment,
+body.light .md-code-block .token.italic {
+  font-style: italic;
+}
+
+body.light .md-code-block .token.comment,
+body.light .md-code-block .token.prolog,
+body.light .md-code-block .token.cdata {
+  color: hsl(230, 4%, 64%);
+}
+
+body.light .md-code-block .token.doctype,
+body.light .md-code-block .token.punctuation,
+body.light .md-code-block .token.entity {
+  color: hsl(230, 8%, 24%);
+}
+
+body.light .md-code-block .token.attr-name,
+body.light .md-code-block .token.class-name,
+body.light .md-code-block .token.boolean,
+body.light .md-code-block .token.constant,
+body.light .md-code-block .token.number,
+body.light .md-code-block .token.atrule {
+  color: hsl(35, 99%, 36%);
+}
+
+body.light .md-code-block .token.keyword {
+  color: hsl(301, 63%, 40%);
+}
+
+body.light .md-code-block .token.property,
+body.light .md-code-block .token.tag,
+body.light .md-code-block .token.symbol,
+body.light .md-code-block .token.deleted,
+body.light .md-code-block .token.important {
+  color: hsl(5, 74%, 59%);
+}
+
+body.light .md-code-block .token.selector,
+body.light .md-code-block .token.string,
+body.light .md-code-block .token.char,
+body.light .md-code-block .token.builtin,
+body.light .md-code-block .token.inserted,
+body.light .md-code-block .token.regex,
+body.light .md-code-block .token.attr-value,
+body.light .md-code-block .token.attr-value > .token.punctuation {
+  color: hsl(119, 34%, 47%);
+}
+
+body.light .md-code-block .token.variable,
+body.light .md-code-block .token.operator,
+body.light .md-code-block .token.function {
+  color: hsl(221, 87%, 60%);
+}
+
+body.light .md-code-block .token.url {
+  color: hsl(198, 99%, 37%);
+}

@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -10,6 +10,20 @@ const outDir = path.resolve(here, outArg || process.env.CHAT_WEB_OUT_DIR || "dis
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(outDir, { recursive: true });
 
+// Keep only woff2 KaTeX fonts (Android minSdk 33 WebView always supports woff2; avoids 1.5MB woff/ttf duplication).
+const katexWoff2OnlyPlugin = {
+  name: "katex-woff2-only",
+  setup(build) {
+    build.onLoad({ filter: /katex[/\\]dist[/\\]katex\.min\.css$/ }, (args) => {
+      const css = readFileSync(args.path, "utf8").replace(
+        /,url\([^)]+\.(?:woff|ttf)\)\s*format\("(?:woff|truetype)"\)/g,
+        "",
+      );
+      return { contents: css, loader: "css" };
+    });
+  },
+};
+
 await esbuild.build({
   entryPoints: [path.join(here, "src/main.tsx")],
   outdir: outDir,
@@ -19,6 +33,7 @@ await esbuild.build({
   minify: true,
   format: "esm",
   target: ["chrome110"],
+  plugins: [katexWoff2OnlyPlugin],
   loader: {
     ".woff2": "file",
     ".woff": "file",

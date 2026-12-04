@@ -1,6 +1,7 @@
 // Waiting dots keyframes & layout adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
 import { memo, useState } from "react";
 import type { JsonValue } from "../bridge.ts";
+import { Markdown } from "../markdown/Markdown.tsx";
 import type { ChatStrings } from "../strings.ts";
 import {
   toolSummary,
@@ -177,7 +178,11 @@ const SummaryView = memo(function SummaryView({
         <span className="summary-label">{strings.compacted}</span>
         <span className="divider-line" />
       </button>
-      {open ? <div className="summary-body">{item.text}</div> : null}
+      {open ? (
+        <div className="summary-body">
+          <Markdown content={item.text} loading={false} cacheKey={item.key} strings={strings} />
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -220,7 +225,7 @@ const ReplyView = memo(function ReplyView({
 }) {
   return (
     <div className="reply-block">
-      <div className="reply-plain">{item.text}</div>
+      <Markdown content={item.text} loading={item.live} cacheKey={item.key} strings={strings} />
       {!item.complete && !item.live ? <div className="reply-incomplete">{strings.incomplete}</div> : null}
     </div>
   );

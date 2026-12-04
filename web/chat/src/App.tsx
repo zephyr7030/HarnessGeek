@@ -15,6 +15,8 @@ function applyStyleVars(style: StylePayload | null): void {
   if (!style || typeof document === "undefined") return;
   const root = document.documentElement;
   root.style.colorScheme = style.dark ? "dark" : "light";
+  document.body.classList.toggle("dark", style.dark);
+  document.body.classList.toggle("light", !style.dark);
   root.style.setProperty("--hg-font-scale", String(style.font_scale || 1));
   root.style.setProperty("--hg-added", style.dark ? "#81c995" : "#2e7d32");
   root.style.setProperty("--hg-removed", style.dark ? "#f28b82" : "#c62828");

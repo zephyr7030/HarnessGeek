@@ -23,6 +23,7 @@ export interface ChatStrings {
   thoughtFor: (seconds: number) => string;
   foldedSteps: (count: number) => string;
   copy: string;
+  copied: string;
   editAndResend: string;
   regenerate: string;
   exportMarkdown: string;
@@ -93,6 +94,7 @@ const EN_STRINGS: ChatStrings = {
   thoughtFor: (seconds) => `Thought for ${seconds} s`,
   foldedSteps: (count) => (count === 1 ? "1 step completed" : `${count} steps completed`),
   copy: "Copy",
+  copied: "Copied",
   editAndResend: "Edit and resend",
   regenerate: "Regenerate",
   exportMarkdown: "Export as Markdown",
@@ -131,6 +133,7 @@ const ZH_STRINGS: ChatStrings = {
   thoughtFor: (seconds) => `已思考 ${seconds} 秒`,
   foldedSteps: (count) => `已完成 ${count} 项`,
   copy: "复制",
+  copied: "已复制",
   editAndResend: "编辑后重发",
   regenerate: "重新生成",
   exportMarkdown: "导出为 Markdown",

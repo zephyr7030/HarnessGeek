@@ -1,0 +1,66 @@
+// Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
+import { memo, useEffect, useMemo, useReducer, useState } from "react";
+import { postToApp } from "../bridge.ts";
+import type { ChatStrings } from "../strings.ts";
+import { getHighlightLang, isHighlightLoaded, loadHighlight } from "./highlight.ts";
+import Prism from "./prism-init.ts";
+
+export const CodeBlock = memo(function CodeBlock({
+  code,
+  infostring,
+  strings,
+}: {
+  code: string;
+  infostring: string;
+  strings: ChatStrings;
+}) {
+  const [copied, setCopied] = useState(false);
+  const rerender = useReducer((n: number) => n + 1, 0)[1];
+  const lang = getHighlightLang(infostring);
+  const loaded = lang !== null && isHighlightLoaded(lang);
+
+  useEffect(() => {
+    if (lang === null || loaded) return;
+    let unmounted = false;
+    loadHighlight(lang).then(
+      () => {
+        if (!unmounted) rerender();
+      },
+      () => {},
+    );
+    return () => {
+      unmounted = true;
+    };
+  }, [lang, loaded, rerender]);
+
+  const renderedHtml = useMemo(() => {
+    if (lang !== null && isHighlightLoaded(lang) && Prism.languages[lang]) {
+      return Prism.highlight(code, Prism.languages[lang], lang);
+    }
+    return Prism.util.encode(code) as string;
+  }, [code, lang, loaded]);
+
+  return (
+    <div className="md-code-block">
+      <div className="md-code-block-banner">
+        <div className="md-code-banner-row">
+          <span className="md-code-lang">{infostring || "text"}</span>
+          <button
+            type="button"
+            className="md-code-copy-btn"
+            onClick={() => {
+              postToApp({ type: "copy", text: code });
+              setCopied(true);
+              window.setTimeout(() => setCopied(false), 1500);
+            }}
+          >
+            {copied ? strings.copied : strings.copy}
+          </button>
+        </div>
+      </div>
+      <pre>
+        <code dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+      </pre>
+    </div>
+  );
+});

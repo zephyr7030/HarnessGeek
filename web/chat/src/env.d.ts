@@ -11,3 +11,5 @@ declare module "*.ttf" {
   const src: string;
   export default src;
 }
+declare module "prismjs/components/*" {}
+declare module "katex/contrib/mhchem" {}
