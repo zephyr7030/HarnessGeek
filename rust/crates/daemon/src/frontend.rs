@@ -60,9 +60,13 @@ impl Pusher {
         activity(&self.activity).visible
     }
 
-    pub(crate) fn activity(&self) -> (bool, u64) {
+    pub(crate) fn activity_snapshot(&self) -> FrontendActivitySnapshot {
         let state = activity(&self.activity);
-        (state.busy(), state.revision)
+        FrontendActivitySnapshot {
+            visible: state.visible,
+            running: state.running,
+            revision: state.revision,
+        }
     }
 
     /// Closes admission at the same boundary that accepts frontend work.
@@ -198,6 +202,12 @@ impl Pusher {
             *queue = None;
         }
     }
+}
+
+pub(crate) struct FrontendActivitySnapshot {
+    pub(crate) visible: bool,
+    pub(crate) running: usize,
+    pub(crate) revision: u64,
 }
 
 #[derive(Default)]
@@ -522,7 +532,7 @@ mod tests {
     fn idle_shutdown_refuses_active_and_intervening_requests() {
         let pusher = Pusher::default();
         let request = FrontendRequest::begin(&pusher.activity).unwrap();
-        let (_, revision) = pusher.activity();
+        let revision = pusher.activity_snapshot().revision;
         assert!(!pusher.begin_idle_shutdown(revision));
         drop(request);
         assert!(!pusher.begin_idle_shutdown(revision.wrapping_sub(1)));

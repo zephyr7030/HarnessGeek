@@ -264,6 +264,41 @@ impl RuntimeState {
                 .any(|record| record.run_requested_at.is_some())
     }
 
+    /// The active Runtime reasons keeping the daemon from idling, in deterministic order.
+    pub(crate) fn activity_reasons(&self) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if self.tasks.iter().any(|task| !task.lifecycle.is_terminal()) {
+            reasons.push("runtime_tasks");
+        }
+        if self
+            .synchronous_executions
+            .iter()
+            .any(|execution| !execution.state.is_terminal())
+        {
+            reasons.push("runtime_sync_executions");
+        }
+        if self.automation_executions.iter().any(|execution| {
+            matches!(
+                execution.summary.state,
+                contract::AutomationExecutionState::Queued
+                    | contract::AutomationExecutionState::Running
+            )
+        }) {
+            reasons.push("runtime_automation_executions");
+        }
+        if self.requires_network_default_events() {
+            reasons.push("runtime_network_watch");
+        }
+        if self
+            .automations
+            .iter()
+            .any(|record| record.run_requested_at.is_some())
+        {
+            reasons.push("runtime_manual_automation");
+        }
+        reasons
+    }
+
     pub fn task(&self, task_id: &TaskId) -> Option<&TaskRecord> {
         self.tasks.iter().find(|task| &task.task_id == task_id)
     }

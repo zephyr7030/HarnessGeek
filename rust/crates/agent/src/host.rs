@@ -192,6 +192,16 @@ impl AgentHost {
         self.busy() || self.title_requests.load(Ordering::Acquire) != 0
     }
 
+    /// Appends the active Agent reasons keeping the daemon resident.
+    pub fn activity_reasons(&self, reasons: &mut Vec<&'static str>) {
+        if self.busy() {
+            reasons.push("agent_turn");
+        }
+        if self.title_requests.load(Ordering::Acquire) != 0 {
+            reasons.push("title_generation");
+        }
+    }
+
     pub fn permits_notice(&self, notice: &SessionNotification) -> Result<bool, DomainError> {
         if !self.config.settings()?.notifications {
             return Ok(false);

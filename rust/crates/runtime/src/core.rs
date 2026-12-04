@@ -1467,6 +1467,15 @@ where
             .await
     }
 
+    /// Returns the idle revision alongside the exact Runtime reasons keeping it active, if any.
+    pub async fn idle_activity(&self) -> Result<(Option<u64>, Vec<&'static str>), DomainError> {
+        self.read_state(|state| {
+            let reasons = state.activity_reasons();
+            Ok((reasons.is_empty().then_some(state.revision), reasons))
+        })
+        .await
+    }
+
     /// Keeps admission and automation commits closed while the host ends this idle instance.
     pub async fn lock_idle(
         &self,

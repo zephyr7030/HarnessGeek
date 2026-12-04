@@ -145,10 +145,11 @@ pub mod process {
                     // A daemon that never started writes no stderr and leaves no fault record, so
                     // this line is the whole record of the failure.
                     if let Some(directory) = &log_directory {
+                        let ts = stderr_log::utc_timestamp();
                         let _ = stderr_log::append(
                             directory,
                             format!(
-                                "harnessgeek-supervisor: cannot spawn {}: {spawn_error}\n",
+                                "{ts} harnessgeek-supervisor: cannot spawn {}: {spawn_error}\n",
                                 daemon.display()
                             )
                             .as_bytes(),
@@ -357,7 +358,8 @@ pub mod process {
     }
 
     fn log_error(base: &Path, context: &str, error: &impl std::fmt::Display) {
-        let line = format!("harnessgeek-supervisor: {context}: {error}\n");
+        let ts = stderr_log::utc_timestamp();
+        let line = format!("{ts} harnessgeek-supervisor: {context}: {error}\n");
         eprint!("{line}");
         if base.is_dir() {
             let _ = stderr_log::append(&base.join("logs"), line.as_bytes());

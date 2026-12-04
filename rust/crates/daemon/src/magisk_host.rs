@@ -522,10 +522,10 @@ impl MagiskHost {
         self.submitter.clone()
     }
 
-    pub(crate) fn idle_revision(&self) -> Result<Option<u64>, DomainError> {
+    pub(crate) fn idle_activity(&self) -> Result<(Option<u64>, Vec<&'static str>), DomainError> {
         self.submitter
             .handle
-            .block_on(self.submitter.core.idle_revision())
+            .block_on(self.submitter.core.idle_activity())
     }
 
     pub(crate) fn lock_idle(

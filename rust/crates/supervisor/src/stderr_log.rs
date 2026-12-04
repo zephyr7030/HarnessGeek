@@ -3,6 +3,7 @@
 //! byte that reaches the pipe lands here under a bound, so a crash loop cannot fill the disk and a
 //! silent death cannot go unexplained.
 
+use chrono::{SecondsFormat, Utc};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -73,22 +74,113 @@ pub fn append(directory: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads `reader` to its end into the log in `directory`. The daemon's stderr is drained for as
-/// long as the daemon writes, so the process never blocks on a full pipe; once a write fails, the
-/// remaining bytes are read and dropped — a log that cannot be written must not cost the daemon
-/// whose stderr it describes.
+/// Returns the current UTC timestamp formatted as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+pub fn utc_timestamp() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+const TIMESTAMP_PREFIX_LEN: usize = 25;
+
+fn has_utc_timestamp_prefix(line: &[u8]) -> bool {
+    line.len() >= TIMESTAMP_PREFIX_LEN
+        && line[4] == b'-'
+        && line[7] == b'-'
+        && line[10] == b'T'
+        && line[13] == b':'
+        && line[16] == b':'
+        && line[19] == b'.'
+        && line[23] == b'Z'
+        && line[24] == b' '
+        && line[..4].iter().all(u8::is_ascii_digit)
+        && line[5..7].iter().all(u8::is_ascii_digit)
+        && line[8..10].iter().all(u8::is_ascii_digit)
+        && line[11..13].iter().all(u8::is_ascii_digit)
+        && line[14..16].iter().all(u8::is_ascii_digit)
+        && line[17..19].iter().all(u8::is_ascii_digit)
+        && line[20..23].iter().all(u8::is_ascii_digit)
+}
+
+/// Reads `reader` to its end into the log in `directory`, prefixing each line without an existing
+/// UTC millisecond timestamp with one. The daemon's stderr is drained for as long as the daemon
+/// writes, so the process never blocks on a full pipe; once a write fails, the remaining bytes
+/// are read and dropped — a log that cannot be written must not cost the daemon whose stderr it
+/// describes.
 pub fn drain(mut reader: impl Read, directory: &Path) {
     let mut chunk = [0_u8; DRAIN_CHUNK_BYTES];
     let mut writable = true;
+    let mut at_line_start = true;
+    let mut prefix = Vec::with_capacity(TIMESTAMP_PREFIX_LEN);
+    let write_bytes = |writable: &mut bool, bytes: &[u8]| {
+        if *writable && !bytes.is_empty() && append(directory, bytes).is_err() {
+            *writable = false;
+        }
+    };
+    let flush_prefix = |writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
+        if prefix.is_empty() {
+            return;
+        }
+        if *at_line_start {
+            if !has_utc_timestamp_prefix(prefix) {
+                let ts = format!("{} ", utc_timestamp());
+                write_bytes(writable, ts.as_bytes());
+            }
+            *at_line_start = false;
+        }
+        write_bytes(writable, prefix);
+        prefix.clear();
+    };
     loop {
         let read = match reader.read(&mut chunk) {
-            Ok(0) => return,
+            Ok(0) => {
+                flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                return;
+            }
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return,
+            Err(_) => {
+                flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                return;
+            }
         };
-        if writable && append(directory, &chunk[..read]).is_err() {
-            writable = false;
+        let mut rest = &chunk[..read];
+        while !rest.is_empty() {
+            if at_line_start {
+                if let Some(newline) = rest.iter().position(|&byte| byte == b'\n') {
+                    let take = newline + 1;
+                    let remaining_cap = TIMESTAMP_PREFIX_LEN.saturating_sub(prefix.len());
+                    if take <= remaining_cap {
+                        prefix.extend_from_slice(&rest[..take]);
+                        if prefix.len() > 1 {
+                            flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                        } else {
+                            // Keep a bare empty line as `\n`.
+                            write_bytes(&mut writable, &prefix);
+                            prefix.clear();
+                        }
+                    } else {
+                        flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                        write_bytes(&mut writable, &rest[..take]);
+                    }
+                    at_line_start = true;
+                    rest = &rest[take..];
+                } else {
+                    let need = TIMESTAMP_PREFIX_LEN.saturating_sub(prefix.len());
+                    let take = need.min(rest.len());
+                    prefix.extend_from_slice(&rest[..take]);
+                    rest = &rest[take..];
+                    if prefix.len() == TIMESTAMP_PREFIX_LEN {
+                        flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
+                    }
+                }
+            } else if let Some(newline) = rest.iter().position(|&byte| byte == b'\n') {
+                let take = newline + 1;
+                write_bytes(&mut writable, &rest[..take]);
+                at_line_start = true;
+                rest = &rest[take..];
+            } else {
+                write_bytes(&mut writable, rest);
+                rest = &[];
+            }
         }
     }
 }
@@ -277,6 +369,26 @@ mod tests {
                 .iter()
                 .any(|file| fs::read(file).unwrap().starts_with(b"head"))
         );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn b4_drain_prefixes_missing_utc_timestamps_without_duplicating_existing_ones() {
+        let directory = working_directory("stderr-timestamps");
+        let path = directory.join(LOG_FILE_NAME);
+        let input = b"plain line\n2026-12-04T06:00:00.123Z already timestamped\npartial";
+
+        drain(Cursor::new(input.to_vec()), &directory);
+
+        let contents = fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = contents.lines().collect();
+        assert_eq!(lines.len(), 3, "{contents}");
+        assert!(has_utc_timestamp_prefix(lines[0].as_bytes()), "{}", lines[0]);
+        assert!(lines[0].ends_with(" plain line"), "{}", lines[0]);
+        assert_eq!(lines[1], "2026-12-04T06:00:00.123Z already timestamped");
+        assert!(has_utc_timestamp_prefix(lines[2].as_bytes()), "{}", lines[2]);
+        assert!(lines[2].ends_with(" partial"), "{}", lines[2]);
 
         fs::remove_dir_all(directory).unwrap();
     }

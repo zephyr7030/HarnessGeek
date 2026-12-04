@@ -18,6 +18,7 @@ use agent::{
     host::{AgentHost, EventPort},
     tools::RuntimePort,
 };
+use chrono::{SecondsFormat, Utc};
 use contract::{
     ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
     WebSearchResult,
@@ -230,6 +231,7 @@ impl Daemon {
         }
         write_startup_line(DAEMON_READY_LINE)?;
         let mut idle = IdlePeriod::default();
+        let mut last_lifecycle: Option<LifecycleSnapshot> = None;
         let mut next_screenshot_sweep = Instant::now();
         loop {
             if self.recycle.due() {
@@ -251,7 +253,11 @@ impl Daemon {
             }
             self.maintain_host();
             self.connect_frontend();
-            let (work, revision) = self.lifecycle_activity();
+            let (work, revision, lifecycle) = self.lifecycle_activity();
+            if last_lifecycle.as_ref() != Some(&lifecycle) {
+                eprintln!("{}", lifecycle.format_line(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)));
+                last_lifecycle = Some(lifecycle);
+            }
             update_wake_lock(&mut wake_lock, work, &mut lock_failed);
             if let Some((front, runtime)) = idle.observe(
                 Duration::from_millis(BoottimeClock.boot_millis()?),
@@ -264,32 +270,59 @@ impl Daemon {
         }
     }
 
-    fn lifecycle_activity(&self) -> (bool, Option<(u64, u64)>) {
-        let (frontend_busy, frontend_revision) = self.pusher.activity();
-        if frontend_busy
-            || self
-                .agent
-                .get()
-                .is_some_and(|agent| agent.keeps_daemon_active())
-        {
-            return (true, None);
+    fn lifecycle_activity(&self) -> (bool, Option<(u64, u64)>, LifecycleSnapshot) {
+        let frontend = self.pusher.activity_snapshot();
+        let frontend_busy = frontend.visible || frontend.running != 0;
+        let mut reasons = Vec::new();
+        if frontend.visible {
+            reasons.push("app_visible");
         }
-        // Keep an unactivated instance resident so it can retry or report its failure.
+        if frontend.running != 0 {
+            reasons.push("frontend_request");
+        }
+        if let Some(agent) = self.agent.get() {
+            agent.activity_reasons(&mut reasons);
+        }
+        let agent_busy = self
+            .agent
+            .get()
+            .is_some_and(|agent| agent.keeps_daemon_active());
         let slot = self.slot();
-        let Some(host) = slot.host.as_ref() else {
-            return (false, None);
-        };
-        match host.idle_revision() {
-            Ok(Some(revision)) => (false, Some((frontend_revision, revision))),
-            Ok(None) => (true, None),
-            Err(error) => {
-                eprintln!(
-                    "harnessgeekd: cannot check background activity: {}",
-                    error.reason
-                );
-                (true, None)
+        let (work, revision) = match slot.host.as_ref() {
+            None => {
+                reasons.push("host_unactivated");
+                (frontend_busy || agent_busy, None)
             }
-        }
+            Some(host) => match host.idle_activity() {
+                Ok((Some(revision), runtime_reasons)) => {
+                    reasons.extend(runtime_reasons);
+                    if frontend_busy || agent_busy {
+                        (true, None)
+                    } else {
+                        (false, Some((frontend.revision, revision)))
+                    }
+                }
+                Ok((None, runtime_reasons)) => {
+                    reasons.extend(runtime_reasons);
+                    (true, None)
+                }
+                Err(error) => {
+                    reasons.push("runtime_check_failed");
+                    eprintln!(
+                        "harnessgeekd: cannot check background activity: {}",
+                        error.reason
+                    );
+                    (true, None)
+                }
+            },
+        };
+        let state = if work { "working" } else { "idle" };
+        let snapshot = LifecycleSnapshot {
+            state,
+            reasons,
+            app_visible: frontend.visible,
+        };
+        (work, revision, snapshot)
     }
 
     fn try_idle_exit(&self, frontend: u64, runtime: u64) -> Option<Option<i64>> {
@@ -673,6 +706,24 @@ impl Daemon {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LifecycleSnapshot {
+    state: &'static str,
+    reasons: Vec<&'static str>,
+    app_visible: bool,
+}
+
+impl LifecycleSnapshot {
+    fn format_line(&self, utc_timestamp: &str) -> String {
+        format!(
+            "{utc_timestamp} harnessgeekd: lifecycle state={} reasons=[{}] app_visible={}",
+            self.state,
+            self.reasons.join(","),
+            self.app_visible
+        )
+    }
+}
+
 #[derive(Default)]
 struct IdlePeriod(Option<((u64, u64), Duration)>);
 
@@ -883,5 +934,18 @@ mod idle_tests {
         assert_eq!(observe(190, Some((1, 2))), Some((1, 2)));
         assert_eq!(observe(191, None), None);
         assert_eq!(observe(260, Some((1, 2))), None);
+    }
+
+    #[test]
+    fn b4_lifecycle_snapshot_formats_utc_state_reasons_and_visibility() {
+        let snapshot = LifecycleSnapshot {
+            state: "working",
+            reasons: vec!["app_visible", "runtime_network_watch"],
+            app_visible: true,
+        };
+        assert_eq!(
+            snapshot.format_line("2026-12-04T06:00:00.123Z"),
+            "2026-12-04T06:00:00.123Z harnessgeekd: lifecycle state=working reasons=[app_visible,runtime_network_watch] app_visible=true"
+        );
     }
 }
