@@ -1196,6 +1196,7 @@ private fun Drawer(
                         SwipeSessionRow(
                             session, session.id == state.sessionId, revealed == session.id,
                             reveal = { revealed = session.id },
+                            hide = { if (revealed == session.id) revealed = null },
                             open = {
                                 if (revealed == session.id) revealed = null else open(session.id)
                             },
@@ -1256,6 +1257,7 @@ private fun SwipeSessionRow(
     selected: Boolean,
     revealed: Boolean,
     reveal: () -> Unit,
+    hide: () -> Unit,
     open: () -> Unit,
     rename: () -> Unit,
     compact: () -> Unit,
@@ -1268,6 +1270,7 @@ private fun SwipeSessionRow(
     var dragging by remember(session.id) { mutableStateOf(false) }
     val showActions by remember { derivedStateOf { offset > 0f } }
     val show by rememberUpdatedState(reveal)
+    val dismiss by rememberUpdatedState(hide)
     val isRevealed by rememberUpdatedState(revealed)
     val renameLabel = stringResource(R.string.chat_rename)
     val compactLabel = stringResource(R.string.chat_compact)
@@ -1278,7 +1281,43 @@ private fun SwipeSessionRow(
             animate(offset, if (revealed) width else 0f) { value, _ -> offset = value }
         }
     }
-    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(shape)) {
+    Box(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(shape)
+            .pointerInput(width) {
+                // Closed rows accept only a right swipe so a left swipe still closes the drawer;
+                // revealed rows accept a left swipe anywhere on the row to fold the menu back.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startRevealed = isRevealed
+                    var distance = 0f
+                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                        val accepts = if (startRevealed) over < 0f else over > 0f
+                        if (accepts) {
+                            change.consume()
+                            distance = over
+                        }
+                    } ?: return@awaitEachGesture
+                    dragging = true
+                    val startOffset = if (startRevealed) width else 0f
+                    offset = (startOffset + distance).coerceIn(0f, width)
+                    try {
+                        val finished = horizontalDrag(drag.id) { change ->
+                            distance += change.positionChange().x
+                            change.consume()
+                            offset = (startOffset + distance).coerceIn(0f, width)
+                        }
+                        if (finished) {
+                            if (startRevealed && offset <= width / 2f) dismiss()
+                            else if (!startRevealed && offset >= width / 2f) show()
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
+            },
+    ) {
         if (showActions) {
             Row(Modifier.width(DrawerActionsWidth).align(Alignment.CenterStart)) {
                 IconButton(onClick = rename, enabled = revealed) { Icon(Icons.Outlined.Edit, renameLabel) }
@@ -1291,32 +1330,6 @@ private fun SwipeSessionRow(
                 .graphicsLayer { translationX = offset }
                 .clip(shape)
                 .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
-                .pointerInput(width) {
-                    // Only a right swipe belongs to this row. A left swipe can still close the drawer.
-                    awaitEachGesture {
-                        if (isRevealed) return@awaitEachGesture
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var distance = 0f
-                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                            if (over > 0f) {
-                                change.consume()
-                                distance = over
-                            }
-                        } ?: return@awaitEachGesture
-                        dragging = true
-                        offset = distance.coerceIn(0f, width)
-                        try {
-                            val finished = horizontalDrag(drag.id) { change ->
-                                distance += change.positionChange().x
-                                change.consume()
-                                offset = distance.coerceIn(0f, width)
-                            }
-                            if (finished && distance >= width / 2) show()
-                        } finally {
-                            dragging = false
-                        }
-                    }
-                }
                 .clickable(onClick = open)
                 .semantics {
                     customActions = buildList {
