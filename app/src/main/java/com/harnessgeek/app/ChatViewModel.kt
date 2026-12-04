@@ -108,6 +108,7 @@ data class ChatState(
     /** The message being edited in the input, if any. */
     val editing: Editing? = null,
     val imageRevision: Long = 0,
+    val focusInputTick: Int = 0,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
     val emptyNewChat: Boolean get() = sessionId == null && timeline.records.isEmpty() && timeline.pending.isEmpty() && !sending
@@ -370,6 +371,7 @@ class ChatViewModel(
         val current = state.value
         if (current.emptyNewChat) {
             notice(alreadyNew)
+            mutableState.update { it.copy(focusInputTick = it.focusInputTick + 1) }
             return false
         }
         beforeChange()
@@ -385,6 +387,7 @@ class ChatViewModel(
                 draft = Draft(),
                 view = it.view + 1,
                 editing = null,
+                focusInputTick = it.focusInputTick + 1,
             )
         }
         mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))

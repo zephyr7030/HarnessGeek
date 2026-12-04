@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
@@ -204,8 +206,8 @@ fun ChatRoute(
                 },
                 newChat = {
                     scope.launch {
-                        viewModel.newChat(alreadyNew)
                         drawerState.close()
+                        viewModel.newChat(alreadyNew)
                     }
                 },
                 rename = viewModel::rename,
@@ -269,6 +271,8 @@ private fun ChatPage(
     var renaming by remember(state.view) { mutableStateOf(false) }
     var naming by remember(state.view) { mutableStateOf(false) }
     var answerFocus by remember(state.view) { mutableIntStateOf(0) }
+    var consumedFocusTick by remember(viewModel) { mutableIntStateOf(0) }
+    var modelSheet by remember(state.view) { mutableStateOf(false) }
     val untitled = stringResource(R.string.chat_untitled)
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -436,7 +440,25 @@ private fun ChatPage(
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding(),
             ) {
-                key(state.view) { InputArea(state, viewModel, openSettings, answerFocus) }
+                key(state.view) {
+                    InputArea(
+                        state = state,
+                        viewModel = viewModel,
+                        openSettings = openSettings,
+                        answerFocus = answerFocus,
+                        consumedFocusTick = consumedFocusTick,
+                        onFocusConsumed = { consumedFocusTick = it },
+                        openModelSheet = { modelSheet = true },
+                    )
+                }
+            }
+            if (modelSheet) {
+                InWindowModelSheet(
+                    state = state,
+                    viewModel = viewModel,
+                    keyboard = keyboard,
+                    onDismiss = { modelSheet = false },
+                )
             }
         }
     }
@@ -461,7 +483,15 @@ private fun EmptyChat(modifier: Modifier) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: () -> Unit, answerFocus: Int) {
+private fun InputArea(
+    state: ChatState,
+    viewModel: ChatViewModel,
+    openSettings: () -> Unit,
+    answerFocus: Int,
+    consumedFocusTick: Int,
+    onFocusConsumed: (Int) -> Unit,
+    openModelSheet: () -> Unit,
+) {
     // The input belongs to one conversation (the caller keys it by `view`): leaving keeps the
     // draft for that conversation, coming back restores it.
     val conversation by rememberUpdatedState(state.sessionId)
@@ -531,6 +561,13 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(answerFocus) {
         if (answerFocus > 0) {
+            focus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(state.focusInputTick, state.hasModel, state.loaded) {
+        if (state.focusInputTick > consumedFocusTick && (state.hasModel || !state.loaded)) {
+            onFocusConsumed(state.focusInputTick)
             focus.requestFocus()
             keyboard?.show()
         }
@@ -649,7 +686,7 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
                                 trailing = Icons.Outlined.ExpandMore,
                                 enabled = !waiting,
                                 // With no model to choose, a sheet would open empty: say why instead.
-                                onClick = { if (state.hasModel) openSheet("model") else viewModel.notice(noModel) },
+                                onClick = { if (state.hasModel) openModelSheet() else viewModel.notice(noModel) },
                             )
                         }
                     }
@@ -678,44 +715,79 @@ private fun InputArea(state: ChatState, viewModel: ChatViewModel, openSettings: 
             }
         }
     }
-    if (sheet == "model") {
-        // A pick slides the sheet away as a swipe does, then removes it.
-        val sheetState = rememberModalBottomSheetState()
-        val sheetScope = rememberCoroutineScope()
-        ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = sheetState) {
-            LazyColumn(Modifier.navigationBarsPadding()) {
-                if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
-                    item { SheetHeader(stringResource(R.string.chat_agent)) }
-                    item {
-                        FlowRow(
-                            Modifier.padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            state.agents.forEach { agent ->
-                                Pill(
-                                    label = agent.name,
-                                    selected = agent.name == state.agentName,
-                                    role = Role.RadioButton,
-                                    onClick = { viewModel.chooseAgent(agent.name) },
-                                )
+}
+
+/**
+ * In-window model & agent selector (O13): avoids opening a focus-stealing Dialog window so the
+ * input keeps focus and the soft keyboard stays up while switching models or agents.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun InWindowModelSheet(
+    state: ChatState,
+    viewModel: ChatViewModel,
+    keyboard: KeyboardInset,
+    onDismiss: () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .keyboardPadding(keyboard),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 1.dp,
+        ) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    BottomSheetDefaults.DragHandle()
+                }
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
+                        item { SheetHeader(stringResource(R.string.chat_agent)) }
+                        item {
+                            FlowRow(
+                                Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.agents.forEach { agent ->
+                                    Pill(
+                                        label = agent.name,
+                                        selected = agent.name == state.agentName,
+                                        role = Role.RadioButton,
+                                        onClick = { viewModel.chooseAgent(agent.name) },
+                                    )
+                                }
                             }
                         }
+                        item { SheetHeader(stringResource(R.string.chat_model)) }
                     }
-                    item { SheetHeader(stringResource(R.string.chat_model)) }
-                }
-                state.providers.forEach { provider ->
-                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
-                        val reference = "${provider.name}/${model.name}"
-                        ListItem(
-                            headlineContent = { Text(model.name) },
-                            supportingContent = { Text(provider.name) },
-                            trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
-                            modifier = Modifier.clickable {
-                                viewModel.chooseModel(reference)
-                                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { sheet = null }
-                            },
-                        )
+                    state.providers.forEach { provider ->
+                        items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
+                            val reference = "${provider.name}/${model.name}"
+                            ListItem(
+                                headlineContent = { Text(model.name) },
+                                supportingContent = { Text(provider.name) },
+                                trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
+                                modifier = Modifier.clickable {
+                                    viewModel.chooseModel(reference)
+                                    onDismiss()
+                                },
+                            )
+                        }
                     }
                 }
             }
