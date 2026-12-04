@@ -67,6 +67,11 @@ pub struct SynchronousAdmission {
     pub now_ms: u64,
 }
 
+struct SynchronousWaiter {
+    notify: watch::Sender<()>,
+    execution_id: UuidV4,
+}
+
 pub struct RuntimeCore<P, A, E, C, H> {
     persistence: Arc<P>,
     artifacts: Arc<A>,
@@ -76,7 +81,7 @@ pub struct RuntimeCore<P, A, E, C, H> {
     mutation: Arc<Mutex<()>>,
     leaf_permits: Arc<Semaphore>,
     screen_queue: Option<crate::visual::ScreenQueue>,
-    synchronous_waiters: Arc<StdMutex<BTreeMap<String, watch::Sender<()>>>>,
+    synchronous_waiters: Arc<StdMutex<BTreeMap<String, SynchronousWaiter>>>,
     network_events: NetworkDefaultEventPlane,
     network_event_source: Arc<StdMutex<Option<Arc<dyn NetworkDefaultEventSource>>>>,
     automation_cancellations: Arc<StdMutex<BTreeMap<String, Arc<crate::AutomationCancellation>>>>,
@@ -346,6 +351,7 @@ where
                             .ok_or_else(|| {
                                 public_error(ErrorCode::InternalError, &admission.operation, false)
                             })?
+                            .notify
                             .subscribe();
                         wait_for_terminal = receiver;
                     }
@@ -414,7 +420,13 @@ where
                         self.synchronous_waiters
                             .lock()
                             .expect("synchronous waiter lock")
-                            .insert(admission.request_id.as_str().to_owned(), sender);
+                            .insert(
+                                admission.request_id.as_str().to_owned(),
+                                SynchronousWaiter {
+                                    notify: sender,
+                                    execution_id: admission.execution_id.clone(),
+                                },
+                            );
                         if let Err(error) = self.commit(state) {
                             self.synchronous_waiters
                                 .lock()
@@ -1402,15 +1414,31 @@ where
             .map_err(|error| domain_error(&error, &operation))?;
         self.commit(state)
             .map_err(|error| domain_error(&error, &operation))?;
-        if let Some(sender) = self
+        if let Some(waiter) = self
             .synchronous_waiters
             .lock()
             .expect("synchronous waiter lock")
             .remove(request_id.as_str())
         {
-            let _ = sender.send(());
+            let _ = waiter.notify.send(());
         }
         answer
+    }
+
+    /// Cancels an in-flight synchronous execution by its request id, returning whether it was
+    /// registered and cancellation was delivered.
+    pub(crate) async fn cancel_synchronous(&self, request_id: &RequestId) -> bool {
+        let execution_id = self
+            .synchronous_waiters
+            .lock()
+            .expect("synchronous waiter lock")
+            .get(request_id.as_str())
+            .map(|waiter| waiter.execution_id.clone());
+        let Some(execution_id) = execution_id else {
+            return false;
+        };
+        let _ = self.executions.cancel(&execution_id).await;
+        true
     }
 
     /// Applies one Core-owned state transition under the mutation lock. The transition reports

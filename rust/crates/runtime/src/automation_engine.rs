@@ -12,8 +12,8 @@ use contract::{
     AutomationCompatibleCall, AutomationElementInput, AutomationExecutionSummary, AutomationId,
     AutomationVisualCall, CommandFailureCode, CommandResult, CommandTerminalState, ElementMatch,
     ElementOperation, ErrorCode, ExecutionId, PointTarget, PublicError, PublicResponse,
-    ScalarValue, TaskAccepted, TaskId, TaskSnapshot, TaskState, VisualInteractInput, VisualNode,
-    VisualObserveResult,
+    RequestId, ScalarValue, TaskAccepted, TaskId, TaskSnapshot, TaskState, VisualInteractInput,
+    VisualNode, VisualObserveResult,
 };
 use domain::{AUTOMATION_BUDGET_MS, DomainError};
 use std::{
@@ -360,17 +360,62 @@ where
 
     /// Submits one public request under this execution's clock and returns its result.
     async fn submit(&self, payload: serde_json::Value) -> Result<serde_json::Value, DomainError> {
-        let request = request_bytes(payload)?;
-        let (timestamp, now_ms) = self.clock.wall()?;
-        let response =
-            crate::submit_public(self.core, &request, timestamp, now_ms, true, |_| async {
+        let request_id = crate::command::new_uuid()?;
+        submit_with_id(self.core, self.clock, &request_id, payload).await
+    }
+
+    /// Submits a synchronous call while enforcing `wait_ms` (when `Some`) and cancellation: if
+    /// either triggers first, the in-flight execution claim is cancelled so it stops cleanly.
+    async fn submit_bounded(
+        &mut self,
+        payload: serde_json::Value,
+        wait_limit: Option<u64>,
+    ) -> Result<BoundedSubmit, DomainError> {
+        self.checkpoint()?;
+        let budget = self.remaining_ms()?;
+        let timeout_ms = wait_limit.map_or(budget, |wait| wait.min(budget));
+        let request_id = crate::command::new_uuid()?;
+        let core = self.core;
+        let clock = self.clock;
+        let cancellation = &self.cancellation;
+        let mut submit_fut = std::pin::pin!(submit_with_id(core, clock, &request_id, payload));
+        tokio::select! {
+            biased;
+            result = &mut submit_fut => Ok(BoundedSubmit::Finished(result)),
+            () = cancellation.requested() => {
+                cancel_in_flight(core, &request_id, submit_fut).await;
                 Err(DomainError::new(
-                    ErrorCode::Unsupported,
-                    "an Automation Call has no host-installed dispatch",
+                    ErrorCode::Cancelled,
+                    "AutomationExecution was cancelled",
                 ))
-            })
-            .await;
-        call_result(&response)
+            }
+            sleep = clock.sleep(timeout_ms) => {
+                sleep?;
+                cancel_in_flight(core, &request_id, submit_fut).await;
+                if wait_limit.is_some_and(|wait| wait < budget) {
+                    Ok(BoundedSubmit::WaitExpired)
+                } else {
+                    Err(DomainError::new(
+                        ErrorCode::Timeout,
+                        "Automation execution budget expired",
+                    ))
+                }
+            }
+        }
+    }
+
+    async fn sleep_cancellable(&mut self, wait_ms: u64) -> Result<(), DomainError> {
+        let wait = wait_ms.min(self.remaining_ms()?);
+        tokio::select! {
+            result = self.clock.sleep(wait) => result?,
+            () = self.cancellation.requested() => {
+                return Err(DomainError::new(
+                    ErrorCode::Cancelled,
+                    "AutomationExecution was cancelled",
+                ));
+            }
+        }
+        self.checkpoint()
     }
 
     /// Observes until a node matches, then acts on it through that same observation.
@@ -384,26 +429,41 @@ where
         // the App being launched by the step before this one is exactly that moment. The last
         // reason is what the step fails with once the wait is over.
         let mut absent = DomainError::new(ErrorCode::NotFound, "no element matches");
+        let mut attempt = 0_usize;
         loop {
-            let observation = match self
-                .submit(serde_json::json!({
-                    "tool": "visual",
-                    "action": "observe",
-                    "input": {
-                        "include_image": false,
-                        "include_nodes": true,
-                        "max_nodes": ELEMENT_MAX_NODES,
-                    },
-                }))
-                .await
-                .and_then(|observed| {
+            self.checkpoint()?;
+            let now = self.clock.boot_millis()?;
+            if attempt > 0 && now >= deadline {
+                return Err(absent);
+            }
+            attempt += 1;
+            let wait_limit = (input.wait_ms > 0).then(|| deadline.saturating_sub(now));
+            let observed = match self
+                .submit_bounded(
+                    serde_json::json!({
+                        "tool": "visual",
+                        "action": "observe",
+                        "input": {
+                            "include_image": false,
+                            "include_nodes": true,
+                            "max_nodes": ELEMENT_MAX_NODES,
+                        },
+                    }),
+                    wait_limit,
+                )
+                .await?
+            {
+                BoundedSubmit::Finished(result) => result.and_then(|observed| {
                     serde_json::from_value::<VisualObserveResult>(observed).map_err(|_| {
                         DomainError::new(
                             ErrorCode::InternalError,
                             "visual observe result is invalid",
                         )
                     })
-                }) {
+                }),
+                BoundedSubmit::WaitExpired => return Err(absent),
+            };
+            let observation = match observed {
                 Ok(observation) if observation.nodes.is_some() => observation,
                 Ok(_) => {
                     absent = DomainError::new(
@@ -412,6 +472,9 @@ where
                     );
                     self.wait_for_element(deadline, &absent).await?;
                     continue;
+                }
+                Err(error) if error.code == ErrorCode::Cancelled || error.code == ErrorCode::Timeout => {
+                    return Err(error);
                 }
                 Err(error) => {
                     absent = error;
@@ -424,8 +487,7 @@ where
                 for (index, interaction) in interactions.into_iter().enumerate() {
                     if index > 0 {
                         // The editor a press focused takes a moment to accept text.
-                        self.clock.sleep(FOCUS_SETTLE_MS).await?;
-                        self.checkpoint()?;
+                        self.sleep_cancellable(FOCUS_SETTLE_MS).await?;
                     }
                     let mut input = serde_json::to_value(interaction).map_err(|_| {
                         DomainError::new(
@@ -436,12 +498,27 @@ where
                     if let Some(screen) = screen {
                         input["lease_id"] = serde_json::json!(screen.id());
                     }
-                    self.submit(serde_json::json!({
-                        "tool": "visual",
-                        "action": "interact",
-                        "input": input,
-                    }))
-                    .await?;
+                    match self
+                        .submit_bounded(
+                            serde_json::json!({
+                                "tool": "visual",
+                                "action": "interact",
+                                "input": input,
+                            }),
+                            None,
+                        )
+                        .await?
+                    {
+                        BoundedSubmit::Finished(result) => {
+                            result?;
+                        }
+                        BoundedSubmit::WaitExpired => {
+                            return Err(DomainError::new(
+                                ErrorCode::Timeout,
+                                "Automation execution budget expired",
+                            ));
+                        }
+                    }
                 }
                 return Ok(CallOutcome::default());
             }
@@ -460,15 +537,72 @@ where
         if now >= deadline {
             return Err(absent.clone());
         }
-        let wait = ELEMENT_POLL_MS
-            .min(deadline - now)
-            .min(self.remaining_ms()?);
-        tokio::select! {
-            result = self.clock.sleep(wait) => result?,
-            () = self.cancellation.requested() => {}
+        let wait = ELEMENT_POLL_MS.min(deadline - now);
+        self.sleep_cancellable(wait).await?;
+        if self.clock.boot_millis()? >= deadline {
+            return Err(absent.clone());
         }
         Ok(())
     }
+}
+
+enum BoundedSubmit {
+    Finished(Result<serde_json::Value, DomainError>),
+    WaitExpired,
+}
+
+async fn submit_with_id<P, A, E, C, H, K>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    clock: &K,
+    request_id: &RequestId,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, DomainError>
+where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + Clone + 'static,
+    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+    K: AutomationClock,
+{
+    let request = request_bytes(request_id, payload)?;
+    let (timestamp, now_ms) = clock.wall()?;
+    let response = crate::submit_public(core, &request, timestamp, now_ms, true, |_| async {
+        Err(DomainError::new(
+            ErrorCode::Unsupported,
+            "an Automation Call has no host-installed dispatch",
+        ))
+    })
+    .await;
+    call_result(&response)
+}
+
+async fn cancel_in_flight<P, A, E, C, H>(
+    core: &RuntimeCore<P, A, E, C, H>,
+    request_id: &RequestId,
+    submit_fut: std::pin::Pin<&mut impl std::future::Future<Output = Result<serde_json::Value, DomainError>>>,
+) where
+    P: PersistencePort + 'static,
+    A: ArtifactPort + 'static,
+    E: ExecutionPort + 'static,
+    C: CapabilityPort + 'static,
+    H: HostControlPort + 'static,
+{
+    let settled = AtomicBool::new(false);
+    let _ = tokio::join!(
+        async {
+            let _ = submit_fut.await;
+            settled.store(true, Ordering::Release);
+        },
+        async {
+            while !settled.load(Ordering::Acquire) {
+                if core.cancel_synchronous(request_id).await {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+    );
 }
 
 impl<P, A, E, C, H, K> AutomationEffects for ExecutionEffects<'_, P, A, E, C, H, K>
@@ -600,11 +734,11 @@ fn public_payload(call: &AutomationCompatibleCall) -> Result<serde_json::Value, 
     Ok(payload)
 }
 
-/// One public request under a fresh request identity.
-fn request_bytes(payload: serde_json::Value) -> Result<Vec<u8>, DomainError> {
+/// One public request under the given request identity.
+fn request_bytes(request_id: &RequestId, payload: serde_json::Value) -> Result<Vec<u8>, DomainError> {
     serde_json::to_vec(&serde_json::json!({
         "protocol_version": 1,
-        "request_id": crate::command::new_uuid()?,
+        "request_id": request_id,
         "payload": payload,
     }))
     .map_err(|_| DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed"))

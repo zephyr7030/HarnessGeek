@@ -854,9 +854,9 @@ async fn execute_visual<A, C, P>(
     claim: &LocalExecutionClaim,
 ) -> Result<ExecutionCompletion, ExecutionFailure>
 where
-    A: ArtifactPort,
-    C: CapabilityPort,
-    P: VisualPrimitivePort,
+    A: ArtifactPort + Clone + 'static,
+    C: CapabilityPort + Clone + 'static,
+    P: VisualPrimitivePort + Clone + 'static,
 {
     let envelope = match &execution.payload {
         ExecutionPayload::VisualCall(envelope) => envelope.clone(),
@@ -890,49 +890,15 @@ where
             claim.checkpoint().map_err(verified_failure)?;
         }
     }
-    let result = match &envelope.call {
-        VisualCall::Observe(input) => execute_observe(
-            &artifacts,
-            &primitives,
-            &observations,
-            execution,
-            claim,
-            &current,
-            &envelope,
-            input,
-        )?,
-        VisualCall::View(input) => execute_view(
-            &artifacts,
-            &primitives,
-            &observations,
-            execution,
-            claim,
-            &envelope,
-            input,
-        )?,
-        VisualCall::Interact(input) => {
-            observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .admit_interaction(input.lease_id(), envelope.admitted_at_ms)
-                .map_err(verified_failure)?;
-            execute_interact(
-                &primitives,
-                &observations,
-                execution,
-                claim,
-                &envelope,
-                input,
-            )?
-        }
+    let result = match envelope.call.clone() {
         VisualCall::Lease(input) => {
             let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
             let leased = match input {
                 VisualLeaseInput::Acquire { ttl_ms } => {
-                    cache.acquire_lease(*ttl_ms, envelope.admitted_at_ms)
+                    cache.acquire_lease(ttl_ms, envelope.admitted_at_ms)
                 }
                 VisualLeaseInput::Release { lease_id } => {
-                    cache.release_lease(lease_id, envelope.admitted_at_ms)
+                    cache.release_lease(&lease_id, envelope.admitted_at_ms)
                 }
             }
             .map_err(verified_failure)?;
@@ -942,6 +908,56 @@ where
                     "visual lease encoding failed",
                 ))
             })?
+        }
+        call => {
+            let execution_blocking = execution.clone();
+            let claim_blocking = claim.clone();
+            let observations_blocking = Arc::clone(&observations);
+            tokio::task::spawn_blocking(move || match &call {
+                VisualCall::Observe(input) => execute_observe(
+                    &artifacts,
+                    &primitives,
+                    &observations_blocking,
+                    &execution_blocking,
+                    &claim_blocking,
+                    &current,
+                    &envelope,
+                    input,
+                ),
+                VisualCall::View(input) => execute_view(
+                    &artifacts,
+                    &primitives,
+                    &observations_blocking,
+                    &execution_blocking,
+                    &claim_blocking,
+                    &envelope,
+                    input,
+                ),
+                VisualCall::Interact(input) => {
+                    observations_blocking
+                        .lock()
+                        .map_err(|_| internal_visual_lock())?
+                        .admit_interaction(input.lease_id(), envelope.admitted_at_ms)
+                        .map_err(verified_failure)?;
+                    execute_interact(
+                        &primitives,
+                        &observations_blocking,
+                        &execution_blocking,
+                        &claim_blocking,
+                        &envelope,
+                        input,
+                    )
+                }
+                VisualCall::Lease(_) => unreachable!(),
+            })
+            .await
+            .map_err(|_| {
+                execution_failure(
+                    ErrorCode::InternalError,
+                    "visual blocking task ended unexpectedly",
+                    claim.cleanup_is_verified(),
+                )
+            })??
         }
     };
     let encoded_bytes = serde_json::to_vec(&result)

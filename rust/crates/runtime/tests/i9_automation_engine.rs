@@ -427,3 +427,184 @@ fn i9_g09_boottime_clock_is_only_admitted_on_android_or_linux() {
         );
     }
 }
+
+fn element_call(value: &str, wait_ms: u64) -> Value {
+    json!({
+        "type": "call",
+        "tool": "visual",
+        "action": "element",
+        "args": {
+            "operation": "tap",
+            "by": "text_contains",
+            "value": value,
+            "wait_ms": wait_ms,
+        },
+    })
+}
+
+#[tokio::test]
+async fn b1_element_matches_and_taps_existing_node_without_node_ref() {
+    let (core, _, executions) = make_core();
+    let execution = admitted(&core, element_call("设备名称", 3_000)).await;
+    let observation_id = uuid(0x9001);
+    let observed = json!({
+        "observation_id": observation_id,
+        "observed_at": DUE,
+        "display": {"width": 1080, "height": 2400, "rotation": 0},
+        "interact": {"coordinate": true, "node_unavailable_reason": "NODE_REFS_UNAVAILABLE", "ttl_ms": 300_000},
+        "nodes": [{
+            "class_name": "android.widget.TextView",
+            "text": "设备名称",
+            "bounds": {"left": 100, "top": 200, "right": 300, "bottom": 260},
+            "clickable": true,
+            "enabled": true,
+        }],
+    });
+    executions.push(Ok(ExecutionCompletion {
+        fence: fence(),
+        capability_generation: APP_GENERATION,
+        outcome: ExecutionOutcome::SynchronousCompleted {
+            result: observed,
+            encoded_bytes: 256,
+        },
+        cleanup_verified: true,
+    }));
+    executions.push(Ok(ExecutionCompletion {
+        fence: fence(),
+        capability_generation: APP_GENERATION,
+        outcome: ExecutionOutcome::SynchronousCompleted {
+            result: json!({"delivered": true, "execution_class": "app", "operation": "tap", "target": "coordinate"}),
+            encoded_bytes: 64,
+        },
+        cleanup_verified: true,
+    }));
+
+    let summary = core
+        .run_automation_execution(execution, &FakeClock::at(DUE))
+        .await
+        .unwrap();
+    assert_eq!(summary.state, AutomationExecutionState::Completed);
+
+    let started = executions.started();
+    assert_eq!(started.len(), 2);
+    assert!(matches!(
+        started[0].payload,
+        ExecutionPayload::VisualCall(ref env) if matches!(env.call, contract::VisualCall::Observe(_))
+    ));
+    match &started[1].payload {
+        ExecutionPayload::VisualCall(env) => match &env.call {
+            contract::VisualCall::Interact(contract::VisualInteractInput::Tap {
+                target: contract::PointTarget::Coordinate { x, y, .. },
+                ..
+            }) => {
+                assert_eq!((*x, *y), (200, 230));
+            }
+            other => panic!("expected coordinate tap, got {other:?}"),
+        },
+        other => panic!("expected visual call, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn b1_element_returns_not_found_when_wait_ms_expires_even_if_observe_blocks() {
+    let (core, persistence, executions) = make_core();
+    executions.set_cancel_cleanup_verified(true);
+    let gate = executions.pause_before_effect();
+    let execution = admitted(&core, element_call("WLAN", 3_000)).await;
+    let clock = FakeClock::at(DUE);
+
+    let releaser = {
+        let executions = executions.clone();
+        let gate = Arc::clone(&gate);
+        tokio::spawn(async move {
+            loop {
+                if let Some(child) = executions.started().first()
+                    && executions.cancellation_reached_claim(&child.execution_id)
+                {
+                    gate.add_permits(1);
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    };
+
+    let summary = tokio::time::timeout(
+        Duration::from_secs(5),
+        core.run_automation_execution(execution, &clock),
+    )
+    .await
+    .expect("element returns NOT_FOUND when wait_ms expires")
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), releaser)
+        .await
+        .expect("in-flight observe received cancellation")
+        .unwrap();
+
+    assert_eq!(summary.state, AutomationExecutionState::Failed);
+    assert_eq!(summary.error_code.as_deref(), Some("NOT_FOUND"));
+    assert_eq!(clock.sleeps(), vec![3_000]);
+    assert!(
+        persistence
+            .snapshot()
+            .synchronous_executions
+            .iter()
+            .all(|exec| exec.state.is_terminal())
+    );
+}
+
+#[tokio::test]
+async fn b1_element_cancels_promptly_while_observing() {
+    let (core, persistence, executions) = make_core();
+    executions.set_cancel_cleanup_verified(true);
+    let gate = executions.pause_before_effect();
+    let execution = admitted(&core, element_call("WLAN", 10_000)).await;
+    let task_id = execution.summary.task_id.clone();
+    let clock = Arc::new(FakeClock::at(DUE));
+    *clock.hold.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
+
+    let run = {
+        let core = core.clone();
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move { core.run_automation_execution(execution, &*clock).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while executions.started().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("element starts visual.observe");
+
+    let cancelled = public(
+        &core,
+        2,
+        "task_control",
+        "cancel",
+        json!({"task_id": task_id}),
+    )
+    .await;
+    assert_eq!(cancelled["result"]["cancel_requested"], true, "{cancelled}");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let child = &executions.started()[0];
+        while !executions.cancellation_reached_claim(&child.execution_id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        gate.add_permits(1);
+    })
+    .await
+    .expect("in-flight observe receives cancellation");
+
+    let summary = tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .expect("cancelled element settles promptly")
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.state, AutomationExecutionState::Cancelled);
+    assert_eq!(summary.error_code.as_deref(), Some("CANCELLED"));
+    assert_eq!(
+        persistence.snapshot().task(&task_id).unwrap().state(),
+        TaskState::Cancelled
+    );
+}
