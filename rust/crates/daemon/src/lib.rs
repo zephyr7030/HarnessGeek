@@ -641,3 +641,80 @@ mod b7_tests {
         assert!(validate_working_directory(&std::env::temp_dir()).is_ok());
     }
 }
+
+/// Explains a helper `NOT_FOUND` on `android.launch` by naming the missing package or component.
+pub fn explain_launch_error(
+    input: &contract::AndroidLaunchInput,
+    error: DomainError,
+) -> DomainError {
+    if error.code != ErrorCode::NotFound {
+        return error;
+    }
+    match input {
+        contract::AndroidLaunchInput::Package { package_name } => DomainError {
+            code: ErrorCode::NotFound,
+            reason: "package is not installed or has no launchable activity",
+            os_error: error.os_error,
+            peer_reason: Some(format!("package is not installed: {package_name}")),
+        },
+        contract::AndroidLaunchInput::Component {
+            package_name,
+            class_name,
+        } => DomainError {
+            code: ErrorCode::NotFound,
+            reason: "package or activity is not installed",
+            os_error: error.os_error,
+            peer_reason: Some(format!(
+                "package or activity is not installed: {package_name}/{class_name}"
+            )),
+        },
+    }
+}
+
+#[cfg(test)]
+mod b8_tests {
+    use super::explain_launch_error;
+    use contract::{AndroidLaunchInput, ErrorCode};
+    use domain::DomainError;
+
+    #[test]
+    fn b8_missing_package_launch_reports_uninstalled_and_package_name() {
+        let generic = DomainError::new(ErrorCode::NotFound, "framework helper operation failed");
+        let pkg = explain_launch_error(
+            &AndroidLaunchInput::Package {
+                package_name: "com.example.missing".to_owned(),
+            },
+            generic.clone(),
+        );
+        assert_eq!(pkg.code, ErrorCode::NotFound);
+        assert!(pkg.reason.contains("not installed"), "{}", pkg.reason);
+        assert_eq!(
+            pkg.peer_reason.as_deref(),
+            Some("package is not installed: com.example.missing")
+        );
+
+        let comp = explain_launch_error(
+            &AndroidLaunchInput::Component {
+                package_name: "com.example.missing".to_owned(),
+                class_name: ".MainActivity".to_owned(),
+            },
+            generic,
+        );
+        assert_eq!(comp.code, ErrorCode::NotFound);
+        assert!(
+            comp.peer_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("com.example.missing/.MainActivity")
+        );
+
+        let denied = explain_launch_error(
+            &AndroidLaunchInput::Package {
+                package_name: "com.example.denied".to_owned(),
+            },
+            DomainError::new(ErrorCode::PermissionDenied, "framework helper operation failed"),
+        );
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        assert_eq!(denied.reason, "framework helper operation failed");
+    }
+}

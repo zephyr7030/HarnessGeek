@@ -453,6 +453,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 self.helper
                     .request(HelperFamily::Launch, request)
                     .and_then(require_completed)
+                    .map_err(|error| crate::explain_launch_error(input, error))
                     .map_err(clean)
             }
             _ => Err(stale()),
