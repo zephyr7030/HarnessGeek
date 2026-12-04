@@ -2311,3 +2311,235 @@ fn a_second_live_lease_is_refused_without_blocking_and_a_reboot_is_recognized() 
     drop(rebooted);
     drop(directory);
 }
+
+#[test]
+fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_runtime() {
+    let (directory, store, lease) = initialized_store("pre-r1-migration");
+    let valid_auto_id = id(801);
+    let node_auto_id = id(802);
+    let text_auto_id = id(803);
+    let valid_task_id = id(811);
+    let valid_exec_id = id(812);
+    let valid_req_id = id(813);
+    let legacy_task_id = id(821);
+    let legacy_exec_id = id(822);
+    let legacy_req_id = id(823);
+
+    let legacy_json = serde_json::json!({
+        "schema_version": 1,
+        "store_revision": 42,
+        "request_records": [
+            {
+                "request_id": valid_req_id.as_str(),
+                "payload_sha256": "a".repeat(64),
+                "expires_at_ms": 1_788_912_000_000_u64,
+                "task_id": valid_task_id.as_str()
+            },
+            {
+                "request_id": legacy_req_id.as_str(),
+                "payload_sha256": "b".repeat(64),
+                "expires_at_ms": 1_788_912_000_000_u64,
+                "task_id": legacy_task_id.as_str()
+            }
+        ],
+        "tasks": [
+            {
+                "request_id": valid_req_id.as_str(),
+                "task_id": valid_task_id.as_str(),
+                "execution_id": valid_exec_id.as_str(),
+                "state": "completed",
+                "cancel_requested": false,
+                "tool": "command",
+                "action": "run",
+                "created_at": "2026-09-08T00:00:00.000Z",
+                "started_at": "2026-09-08T00:00:01.000Z",
+                "ended_at": "2026-09-08T00:00:02.000Z",
+                "executor": {
+                    "host": "magisk_backend",
+                    "provider": "magisk_native",
+                    "execution_class": "magisk",
+                    "capability_generation": 1,
+                    "fence": {
+                        "runtime_epoch": id(1).as_str(),
+                        "host_generation": 1,
+                        "runtime_instance_id": id(2).as_str()
+                    }
+                },
+                "route": { "kind": "command", "run_as": "root" },
+                "payload": {
+                    "type": "CommandCall",
+                    "value": { "action": "run", "input": { "command": "true", "run_as": "root" } }
+                },
+                "result": {
+                    "state": "completed",
+                    "exit_code": 0,
+                    "requested_run_as": "root",
+                    "actual_run_as": "root",
+                    "execution_class": "magisk",
+                    "duration_ms": 10,
+                    "stdout": "",
+                    "stdout_truncated": false,
+                    "stderr": "",
+                    "stderr_truncated": false
+                },
+                "reserved_bytes": runtime::RESERVE_FLOOR_BYTES
+            },
+            {
+                "request_id": legacy_req_id.as_str(),
+                "task_id": legacy_task_id.as_str(),
+                "execution_id": legacy_exec_id.as_str(),
+                "state": "completed",
+                "cancel_requested": false,
+                "tool": "filesystem",
+                "action": "inspect",
+                "created_at": "2026-09-08T00:00:00.000Z",
+                "started_at": "2026-09-08T00:00:01.000Z",
+                "ended_at": "2026-09-08T00:00:02.000Z",
+                "executor": {
+                    "host": "apk_runtime",
+                    "provider": "shizuku",
+                    "execution_class": "shizuku",
+                    "capability_generation": 1,
+                    "fence": {
+                        "runtime_epoch": id(1).as_str(),
+                        "host_generation": 1,
+                        "runtime_instance_id": id(2).as_str()
+                    }
+                },
+                "route": {
+                    "kind": "filesystem",
+                    "route": "inspect_or_read",
+                    "target_type": "path",
+                    "app_preflight": "negative",
+                    "shizuku_preflight": "positive"
+                },
+                "reserved_bytes": runtime::RESERVE_FLOOR_BYTES
+            }
+        ],
+        "automations": [
+            {
+                "automation": {
+                    "automation_id": valid_auto_id.as_str(),
+                    "name": "valid-cmd",
+                    "enabled": true,
+                    "trigger": { "type": "interval", "every_ms": 60_000 },
+                    "action": {
+                        "type": "call",
+                        "tool": "command",
+                        "action": "run",
+                        "args": { "command": "true", "run_as": "root" }
+                    },
+                    "state": {},
+                    "revision": 1,
+                    "created_at": "2026-09-08T00:00:00.000Z",
+                    "updated_at": "2026-09-08T00:00:00.000Z"
+                },
+                "deleted": false
+            },
+            {
+                "automation": {
+                    "automation_id": node_auto_id.as_str(),
+                    "name": "disabled-node-legacy",
+                    "enabled": false,
+                    "trigger": { "type": "interval", "every_ms": 60_000 },
+                    "action": {
+                        "type": "sequence",
+                        "children": [{
+                            "type": "call",
+                            "tool": "visual",
+                            "action": "interact",
+                            "args": {
+                                "operation": "tap",
+                                "target": "node",
+                                "node_ref": "dbnode:00000000-0000-4000-8000-000000000001:1"
+                            }
+                        }]
+                    },
+                    "state": {},
+                    "revision": 2,
+                    "created_at": "2026-09-08T00:00:00.000Z",
+                    "updated_at": "2026-09-08T00:00:00.000Z"
+                },
+                "deleted": false
+            },
+            {
+                "automation": {
+                    "automation_id": text_auto_id.as_str(),
+                    "name": "text-node-ref-legacy",
+                    "enabled": false,
+                    "trigger": { "type": "interval", "every_ms": 60_000 },
+                    "action": {
+                        "type": "call",
+                        "tool": "visual",
+                        "action": "interact",
+                        "args": {
+                            "operation": "text",
+                            "text": "hello",
+                            "node_ref": "dbnode:00000000-0000-4000-8000-000000000001:2"
+                        }
+                    },
+                    "state": {},
+                    "revision": 3,
+                    "created_at": "2026-09-08T00:00:00.000Z",
+                    "updated_at": "2026-09-08T00:00:00.000Z"
+                },
+                "deleted": false
+            }
+        ],
+        "automation_executions": [
+            {
+                "automation_id": node_auto_id.as_str(),
+                "summary": {
+                    "execution_id": id(831).as_str(),
+                    "task_id": id(832).as_str(),
+                    "state": "completed",
+                    "triggered_at": "2026-09-08T00:00:00.000Z",
+                    "started_at": "2026-09-08T00:00:01.000Z",
+                    "ended_at": "2026-09-08T00:00:02.000Z"
+                }
+            }
+        ],
+        "artifact_manifest": [],
+        "reservations": []
+    });
+
+    let encoded = serde_json::to_vec(&legacy_json).unwrap();
+    fs::write(directory.path().join("runtime-state.json"), &encoded).unwrap();
+
+    let canonical = store.load(&lease).unwrap();
+    assert_eq!(canonical.automations.len(), 2);
+    assert!(
+        canonical
+            .automations
+            .iter()
+            .any(|item| item.automation.automation_id == valid_auto_id)
+    );
+    assert!(
+        canonical
+            .automations
+            .iter()
+            .any(|item| item.automation.automation_id == text_auto_id)
+    );
+    assert!(canonical.automation_executions.is_empty());
+    assert_eq!(canonical.tasks.len(), 1);
+    assert_eq!(canonical.tasks[0].task_id, valid_task_id);
+    assert_eq!(canonical.request_records.len(), 1);
+    let runtime_state = runtime::RuntimeState::try_from(canonical).unwrap();
+    assert_eq!(runtime_state.automations.len(), 2);
+    assert_eq!(runtime_state.tasks.len(), 1);
+
+    // Unrecognized corruption outside legacy R1 fields still fails loudly.
+    let arbitrary_corrupt = CanonicalState::default();
+    let mut bad_value = serde_json::to_value(&arbitrary_corrupt).unwrap();
+    bad_value
+        .as_object_mut()
+        .unwrap()
+        .insert("unexpected_field".to_owned(), serde_json::json!(true));
+    let bad_bytes = serde_json::to_vec(&bad_value).unwrap();
+    let err = decode_canonical_state(&bad_bytes).unwrap_err();
+    assert_eq!(err.code, ErrorCode::IoError);
+    assert_eq!(err.reason, "canonical JSON is corrupt");
+
+    drop(lease);
+    drop(directory);
+}
