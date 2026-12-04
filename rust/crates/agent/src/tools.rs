@@ -52,10 +52,11 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
         "visual",
         &["observe", "view", "interact"],
         "The screen. observe: UI nodes (text, description, id, bounds) and a screenshot when the \
-         model can see images. view: look at an image file or a region. interact: tap, long \
-         press or swipe using target=\"coordinate\" with bounds center and observation_id from \
-         the latest observation, type text (tap the editor first) or press keys; observe again \
-         afterwards to confirm.",
+         model can see images. view: look at an image file or a region. interact: tap or \
+         long_press using target=\"coordinate\" with bounds center and observation_id from the \
+         latest observation, swipe using from_x, from_y, to_x, to_y and observation_id (no \
+         target field), type text (tap the editor first; include observation_id), or press keys; \
+         observe again afterwards to confirm.",
     ),
     (
         "android",
@@ -1154,6 +1155,13 @@ mod tests {
             COMMAND_TIMEOUT_MS
         );
         assert!(command["$defs"].get("RunAs").is_none());
+        let visual = specs.iter().find(|spec| spec.name == "visual").unwrap();
+        assert!(
+            visual.description.contains("no target field")
+                && visual.description.contains("from_x, from_y, to_x, to_y"),
+            "{}",
+            visual.description
+        );
     }
 
     #[test]
