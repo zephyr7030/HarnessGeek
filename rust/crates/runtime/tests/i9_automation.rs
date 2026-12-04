@@ -142,6 +142,54 @@ fn definition(trigger: Value) -> Value {
 }
 
 #[tokio::test]
+async fn legacy_visual_automation_can_be_read_and_repaired_but_cannot_run() {
+    let (core, persistence) = make_core();
+    let trigger = json!({"type": "interval", "every_ms": 60_000});
+    let normal = definition(trigger.clone());
+    let created = call(&core, 1, "save", normal.clone()).await;
+    let id = result(&created)["automation_id"].clone();
+
+    let legacy = json!({
+        "type": "legacy_visual",
+        "original_action": {
+            "type": "call", "tool": "visual", "action": "interact",
+            "args": {"operation": "text", "text": "sample", "node_ref": "old-node"},
+        },
+    });
+    let mut state = persistence.snapshot();
+    let record = &mut state.automations[0];
+    record.automation.enabled = false;
+    record.automation.action = serde_json::from_value(legacy.clone()).unwrap();
+    record.next_due_at = None;
+    let revision = state.revision;
+    state.revision += 1;
+    runtime::PersistencePort::compare_and_commit(&persistence, revision, state).unwrap();
+
+    let get = call(&core, 2, "get", json!({"automation_id": id})).await;
+    assert_eq!(result(&get)["automation"]["action"], legacy);
+    let run = call(&core, 3, "run", json!({"automation_id": id})).await;
+    assert_eq!(error_code(&run), "UNSUPPORTED");
+    let enable = call(&core, 4, "set_enabled", json!({
+        "automation_id": id, "expected_revision": 1, "enabled": true,
+    })).await;
+    assert_eq!(error_code(&enable), "UNSUPPORTED");
+
+    let mut copy = normal.clone();
+    copy["enabled"] = json!(false);
+    copy["action"] = legacy;
+    let rejected = call(&core, 5, "save", copy).await;
+    assert_eq!(error_code(&rejected), "UNSUPPORTED");
+
+    let mut repair = normal;
+    repair["automation_id"] = id.clone();
+    repair["expected_revision"] = json!(1);
+    let saved = call(&core, 6, "save", repair).await;
+    assert_eq!(result(&saved)["enabled"], true);
+    assert_eq!(result(&saved)["action"]["type"], "delay");
+    assert!(persistence.snapshot().automations[0].next_due_at.is_some());
+}
+
+#[tokio::test]
 async fn i9_g01_save_persists_the_first_due_and_rejects_a_past_at() {
     let (core, persistence) = make_core();
     let saved = call(

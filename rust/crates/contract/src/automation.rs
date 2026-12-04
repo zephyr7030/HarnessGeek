@@ -228,6 +228,9 @@ pub enum AutomationAction {
     },
     #[serde(rename = "set_state")]
     SetState { key: String, value: ScalarValue },
+    /// Returned for stored definitions only. Replace the old node targets before saving or running.
+    #[serde(rename = "legacy_visual")]
+    LegacyVisual { original_action: serde_json::Value },
 }
 
 #[derive(Deserialize)]
@@ -262,6 +265,8 @@ enum AutomationActionWire {
     Delay { duration_ms: u64 },
     #[serde(rename = "set_state")]
     SetState { key: String, value: ScalarValue },
+    #[serde(rename = "legacy_visual")]
+    LegacyVisual { original_action: serde_json::Value },
 }
 
 impl From<AutomationActionWire> for AutomationAction {
@@ -290,6 +295,9 @@ impl From<AutomationActionWire> for AutomationAction {
             },
             AutomationActionWire::Delay { duration_ms } => Self::Delay { duration_ms },
             AutomationActionWire::SetState { key, value } => Self::SetState { key, value },
+            AutomationActionWire::LegacyVisual { original_action } => {
+                Self::LegacyVisual { original_action }
+            }
         }
     }
 }
@@ -312,6 +320,7 @@ impl<'de> Deserialize<'de> for AutomationAction {
             "repeat" => &["type", "count", "action", "delay_ms"],
             "delay" => &["type", "duration_ms"],
             "set_state" => &["type", "key", "value"],
+            "legacy_visual" => &["type", "original_action"],
             _ => return Err(de::Error::custom("unknown Automation action type")),
         };
         if object.keys().any(|key| !allowed.contains(&key.as_str())) {

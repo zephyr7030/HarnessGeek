@@ -508,6 +508,22 @@
                 "key",
                 "value"
               ]
+            },
+            {
+              "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+              "type": "object",
+              "properties": {
+                "original_action": true,
+                "type": {
+                  "type": "string",
+                  "const": "legacy_visual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "original_action"
+              ]
             }
           ]
         },
@@ -2231,6 +2247,22 @@
                 "type",
                 "key",
                 "value"
+              ]
+            },
+            {
+              "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+              "type": "object",
+              "properties": {
+                "original_action": true,
+                "type": {
+                  "type": "string",
+                  "const": "legacy_visual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "original_action"
               ]
             }
           ]
@@ -6064,6 +6096,22 @@
                 "key",
                 "value"
               ]
+            },
+            {
+              "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+              "type": "object",
+              "properties": {
+                "original_action": true,
+                "type": {
+                  "type": "string",
+                  "const": "legacy_visual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "original_action"
+              ]
             }
           ]
         },
@@ -7596,6 +7644,22 @@
                 "key",
                 "value"
               ]
+            },
+            {
+              "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+              "type": "object",
+              "properties": {
+                "original_action": true,
+                "type": {
+                  "type": "string",
+                  "const": "legacy_visual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "original_action"
+              ]
             }
           ]
         },
@@ -8929,6 +8993,22 @@
                 "type",
                 "key",
                 "value"
+              ]
+            },
+            {
+              "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+              "type": "object",
+              "properties": {
+                "original_action": true,
+                "type": {
+                  "type": "string",
+                  "const": "legacy_visual"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "original_action"
               ]
             }
           ]

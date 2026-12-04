@@ -74,6 +74,9 @@ fn visit<'a, F: AutomationEffects>(
     Box::pin(async move {
         effects.checkpoint()?;
         match action {
+            AutomationAction::LegacyVisual { .. } => {
+                domain::require_runnable_automation_action(action)
+            }
             AutomationAction::Call { call, on_failure } => {
                 let (failure, exit_code) = match effects.call(call).await {
                     Ok(outcome) => (

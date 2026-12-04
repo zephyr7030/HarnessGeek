@@ -2365,7 +2365,7 @@ fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_r
     let legacy_exec_id = id(822);
     let legacy_req_id = id(823);
 
-    let legacy_json = serde_json::json!({
+    let mut legacy_json = serde_json::json!({
         "schema_version": 1,
         "store_revision": 42,
         "request_records": [
@@ -2506,7 +2506,7 @@ fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_r
                 "automation": {
                     "automation_id": text_auto_id.as_str(),
                     "name": "text-node-ref-legacy",
-                    "enabled": false,
+                    "enabled": true,
                     "trigger": { "type": "interval", "every_ms": 60_000 },
                     "action": {
                         "type": "call",
@@ -2523,6 +2523,8 @@ fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_r
                     "created_at": "2026-09-08T00:00:00.000Z",
                     "updated_at": "2026-09-08T00:00:00.000Z"
                 },
+                "next_due_at": "2026-09-08T00:01:00.000Z",
+                "run_requested_at": "2026-09-08T00:00:30.000Z",
                 "deleted": false
             }
         ],
@@ -2543,29 +2545,46 @@ fn pre_r1_node_automations_and_legacy_records_migrate_on_load_without_blocking_r
         "reservations": []
     });
 
+    let mut running = serde_json::to_value(recovery_synchronous(840, 841, 842)).unwrap();
+    let executor = &mut running["synchronous_execution"]["executor"];
+    executor["host"] = serde_json::json!("apk_runtime");
+    executor["provider"] = serde_json::json!("shizuku");
+    executor["execution_class"] = serde_json::json!("shizuku");
+    running["synchronous_execution"]["route"]["run_as"] = serde_json::json!("shell");
+    legacy_json["request_records"].as_array_mut().unwrap().push(running);
+    legacy_json["reservations"] = serde_json::json!([{
+        "execution_id": id(841),
+        "request_id": id(840),
+        "reserved_bytes": runtime::RESERVE_FLOOR_BYTES,
+    }]);
     let encoded = serde_json::to_vec(&legacy_json).unwrap();
     fs::write(directory.path().join("runtime-state.json"), &encoded).unwrap();
 
     let canonical = store.load(&lease).unwrap();
-    assert_eq!(canonical.automations.len(), 2);
-    assert!(
-        canonical
-            .automations
-            .iter()
-            .any(|item| item.automation.automation_id == valid_auto_id)
-    );
-    assert!(
-        canonical
-            .automations
-            .iter()
-            .any(|item| item.automation.automation_id == text_auto_id)
-    );
-    assert!(canonical.automation_executions.is_empty());
+    assert_eq!(canonical.automations.len(), 3);
+    assert_eq!(canonical.automations[0].automation.automation_id, valid_auto_id);
+    assert!(canonical.automations[0].automation.enabled);
+    for (index, id) in [(1, node_auto_id), (2, text_auto_id)] {
+        let stored = &canonical.automations[index];
+        assert_eq!(stored.automation.automation_id, id);
+        assert!(!stored.automation.enabled);
+        assert!(stored.next_due_at.is_none());
+        assert!(stored.run_requested_at.is_none());
+        let contract::AutomationAction::LegacyVisual { original_action } = &stored.automation.action
+        else {
+            panic!("the original action must be available for repair");
+        };
+        assert_eq!(original_action, &legacy_json["automations"][index]["automation"]["action"]);
+    }
+    assert_eq!(canonical.automation_executions.len(), 1);
     assert_eq!(canonical.tasks.len(), 1);
     assert_eq!(canonical.tasks[0].task_id, valid_task_id);
     assert_eq!(canonical.request_records.len(), 1);
+    assert!(canonical.reservations.is_empty());
+    let encoded = serde_json::to_vec(&canonical).unwrap();
+    assert_eq!(persistence::decode_canonical_state(&encoded).unwrap(), canonical);
     let runtime_state = runtime::RuntimeState::try_from(canonical).unwrap();
-    assert_eq!(runtime_state.automations.len(), 2);
+    assert_eq!(runtime_state.automations.len(), 3);
     assert_eq!(runtime_state.tasks.len(), 1);
 
     // Unrecognized corruption outside legacy R1 fields still fails loudly.

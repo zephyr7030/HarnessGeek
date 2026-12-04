@@ -275,6 +275,19 @@ fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), D
     }
 }
 
+const LEGACY_VISUAL_AUTOMATION_REASON: &str =
+    "replace legacy visual node targets before running this Automation";
+
+pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), DomainError> {
+    if matches!(action, AutomationAction::LegacyVisual { .. }) {
+        return Err(DomainError::new(
+            contract::ErrorCode::Unsupported,
+            LEGACY_VISUAL_AUTOMATION_REASON,
+        ));
+    }
+    Ok(())
+}
+
 fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
     let leaf = || AutomationMetrics {
         depth: 1,
@@ -282,6 +295,9 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
         expanded_visits: 1,
     };
     let metrics = match action {
+        AutomationAction::LegacyVisual { .. } => {
+            return Err(DomainError::invalid(LEGACY_VISUAL_AUTOMATION_REASON));
+        }
         AutomationAction::Call { call, .. } => {
             validate_call(call)?;
             leaf()
@@ -436,6 +452,19 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
                 }
             }
         }
+    }
+    if let AutomationAction::LegacyVisual { original_action } = &automation.action {
+        if automation.enabled {
+            require_runnable_automation_action(&automation.action)?;
+        }
+        if !original_action.is_object() {
+            return Err(DomainError::invalid("legacy Automation action must be an object"));
+        }
+        return Ok(AutomationMetrics {
+            depth: 1,
+            nodes: 1,
+            expanded_visits: 0,
+        });
     }
     walk(&automation.action)
 }

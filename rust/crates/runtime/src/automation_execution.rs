@@ -380,7 +380,7 @@ fn admit_event(
 fn admission_rejection(error: &DomainError) -> bool {
     matches!(
         error.code,
-        ErrorCode::ResourceLimit | ErrorCode::CapabilityUnavailable
+        ErrorCode::ResourceLimit | ErrorCode::CapabilityUnavailable | ErrorCode::Unsupported
     )
 }
 
@@ -455,6 +455,7 @@ fn create_execution(
         ));
     }
     let automation = state.automations[index].automation.clone();
+    domain::require_runnable_automation_action(&automation.action)?;
     reserve_admission_capacity(state)?;
     let execution_id = crate::command::new_uuid()?;
     let task_id = crate::command::new_uuid()?;

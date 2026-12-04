@@ -14,7 +14,7 @@ use contract::{
     AutomationSaveInput, AutomationSetEnabledInput, AutomationSummary, AutomationTrigger,
     ErrorCode, RequestId, True,
 };
-use domain::{AutomationSlot, DeleteDisposition, DomainError};
+use domain::{AutomationSlot, DeleteDisposition, DomainError, require_runnable_automation_action};
 use std::{collections::BTreeMap, str::FromStr};
 
 /// S-PERSIST-006 definition bound; deletion tombstones count toward it.
@@ -97,6 +97,7 @@ fn request_run(
 ) -> Result<serde_json::Value, DomainError> {
     let index = visible_index(state, &input.automation_id)?;
     let record = &mut state.automations[index];
+    require_runnable_automation_action(&record.automation.action)?;
     if record.active_execution_id.is_some() || record.run_requested_at.is_some() {
         return Err(DomainError::new(
             ErrorCode::AlreadyExists,
@@ -176,6 +177,7 @@ fn save(
 ) -> Result<serde_json::Value, DomainError> {
     match input {
         AutomationSaveInput::Create(input) => {
+            require_runnable_automation_action(&input.action)?;
             if state.automations.len() >= MAX_AUTOMATION_DEFINITIONS {
                 return Err(DomainError::new(
                     ErrorCode::ResourceLimit,
@@ -205,6 +207,7 @@ fn save(
             to_value(&automation)
         }
         AutomationSaveInput::Update(input) => {
+            require_runnable_automation_action(&input.action)?;
             let index = visible_index(state, &input.automation_id)?;
             let mut slot = definition_slot(state, index)?;
             slot.update_definition(

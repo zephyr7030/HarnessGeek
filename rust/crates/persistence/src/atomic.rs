@@ -787,25 +787,14 @@ fn migrate_pre_r1_canonical_value(root: &mut serde_json::Value) -> bool {
         return false;
     };
     let mut migrated = false;
-    let dropped_automations = migrate_pre_r1_automations(obj, &mut migrated);
-    if !dropped_automations.is_empty()
-        && let Some(executions) = obj
-            .get_mut("automation_executions")
-            .and_then(serde_json::Value::as_array_mut)
-    {
-        executions.retain(|entry| {
-            !entry
-                .get("automation_id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| dropped_automations.contains(id))
-        });
-    }
-    let (dropped_tasks, dropped_execs, dropped_reqs) =
-        migrate_pre_r1_tasks(obj, &dropped_automations, &mut migrated);
+    migrate_pre_r1_automations(obj, &mut migrated);
+    let (dropped_tasks, mut dropped_execs, dropped_reqs) =
+        migrate_pre_r1_tasks(obj, &mut migrated);
     migrate_pre_r1_requests(
         obj,
         &dropped_tasks,
         &dropped_reqs,
+        &mut dropped_execs,
         &mut migrated,
     );
     if (!dropped_execs.is_empty() || !dropped_tasks.is_empty())
@@ -831,103 +820,66 @@ fn migrate_pre_r1_canonical_value(root: &mut serde_json::Value) -> bool {
 fn migrate_pre_r1_automations(
     root: &mut serde_json::Map<String, serde_json::Value>,
     migrated: &mut bool,
-) -> HashSet<String> {
-    let mut dropped = HashSet::new();
+) {
     let Some(automations) = root
         .get_mut("automations")
         .and_then(serde_json::Value::as_array_mut)
     else {
-        return dropped;
+        return;
     };
-    automations.retain_mut(|entry| {
-        let Some(action) = entry
-            .get_mut("automation")
-            .and_then(|auto| auto.get_mut("action"))
-        else {
-            return true;
+    for entry in automations {
+        let Some(record) = entry.as_object_mut() else {
+            continue;
         };
-        if step_uses_pre_r1_node_target(action, migrated) {
+        let Some(automation) = record
+            .get_mut("automation")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let Some(action) = automation.get_mut("action") else {
+            continue;
+        };
+        if uses_pre_r1_node_target(action) {
+            *action = serde_json::json!({
+                "type": "legacy_visual",
+                "original_action": action.take(),
+            });
+            automation.insert("enabled".to_owned(), false.into());
+            record.remove("next_due_at");
+            record.remove("run_requested_at");
             *migrated = true;
-            if let Some(id) = entry
-                .get("automation")
-                .and_then(|auto| auto.get("automation_id"))
-                .and_then(serde_json::Value::as_str)
-            {
-                dropped.insert(id.to_owned());
-            }
-            return false;
         }
-        true
-    });
-    dropped
+    }
 }
 
-fn step_uses_pre_r1_node_target(step: &mut serde_json::Value, migrated: &mut bool) -> bool {
-    let Some(obj) = step.as_object_mut() else {
-        return false;
-    };
-    match obj.get("type").and_then(serde_json::Value::as_str) {
+fn uses_pre_r1_node_target(step: &serde_json::Value) -> bool {
+    match step.get("type").and_then(serde_json::Value::as_str) {
         Some("call") => {
-            if obj.get("tool").and_then(serde_json::Value::as_str) == Some("visual")
-                && obj.get("action").and_then(serde_json::Value::as_str) == Some("interact")
-                && let Some(args) = obj
-                    .get_mut("args")
-                    .and_then(serde_json::Value::as_object_mut)
-            {
-                return migrate_visual_interact_args(args, migrated);
-            }
-            false
+            step.get("tool").and_then(serde_json::Value::as_str) == Some("visual")
+                && step.get("action").and_then(serde_json::Value::as_str) == Some("interact")
+                && step.get("args").is_some_and(is_pre_r1_node_target)
         }
-        Some("sequence") => obj
-            .get_mut("children")
-            .and_then(serde_json::Value::as_array_mut)
-            .is_some_and(|children| {
-                let mut drop = false;
-                for child in children.iter_mut() {
-                    if step_uses_pre_r1_node_target(child, migrated) {
-                        drop = true;
-                    }
-                }
-                drop
-            }),
+        Some("sequence") => step
+            .get("children")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|children| children.iter().any(uses_pre_r1_node_target)),
         Some("conditional") => {
-            let then_drop = obj
-                .get_mut("then")
-                .is_some_and(|then_step| step_uses_pre_r1_node_target(then_step, migrated));
-            let else_drop = obj
-                .get_mut("else")
-                .is_some_and(|else_step| step_uses_pre_r1_node_target(else_step, migrated));
-            then_drop || else_drop
+            step.get("then").is_some_and(uses_pre_r1_node_target)
+                || step.get("else").is_some_and(uses_pre_r1_node_target)
         }
-        Some("repeat") => obj
-            .get_mut("action")
-            .is_some_and(|inner| step_uses_pre_r1_node_target(inner, migrated)),
+        Some("repeat") => step.get("action").is_some_and(uses_pre_r1_node_target),
         _ => false,
     }
 }
 
-fn migrate_visual_interact_args(
-    args: &mut serde_json::Map<String, serde_json::Value>,
-    migrated: &mut bool,
-) -> bool {
-    if args.get("operation").and_then(serde_json::Value::as_str) == Some("text")
-        && args.remove("node_ref").is_some()
-    {
-        *migrated = true;
-        return false;
-    }
-    if args.get("target").and_then(serde_json::Value::as_str) == Some("node")
-        || args.contains_key("node_ref")
-    {
-        *migrated = true;
-        return true;
-    }
-    false
+fn is_pre_r1_node_target(args: &serde_json::Value) -> bool {
+    args.get("target").and_then(serde_json::Value::as_str) == Some("node")
+        || args.get("node_ref").is_some()
 }
 
 fn migrate_pre_r1_tasks(
     root: &mut serde_json::Map<String, serde_json::Value>,
-    dropped_automations: &HashSet<String>,
     migrated: &mut bool,
 ) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let mut dropped_tasks = HashSet::new();
@@ -943,12 +895,7 @@ fn migrate_pre_r1_tasks(
         let Some(obj) = task.as_object_mut() else {
             return true;
         };
-        let owned_by_dropped = obj
-            .get("automation_owner")
-            .and_then(|owner| owner.get("automation_id"))
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|id| dropped_automations.contains(id));
-        if owned_by_dropped || clean_or_drop_execution_fields(obj, false, migrated) {
+        if clean_or_drop_execution_fields(obj, false, migrated) {
             *migrated = true;
             if let Some(id) = obj.get("task_id").and_then(serde_json::Value::as_str) {
                 dropped_tasks.insert(id.to_owned());
@@ -970,6 +917,7 @@ fn migrate_pre_r1_requests(
     root: &mut serde_json::Map<String, serde_json::Value>,
     dropped_tasks: &HashSet<String>,
     dropped_reqs: &HashSet<String>,
+    dropped_execs: &mut HashSet<String>,
     migrated: &mut bool,
 ) {
     let Some(records) = root
@@ -999,6 +947,9 @@ fn migrate_pre_r1_requests(
             .and_then(serde_json::Value::as_object_mut)
             && clean_or_drop_execution_fields(sync_exec, true, migrated)
         {
+            if let Some(id) = sync_exec.get("execution_id").and_then(serde_json::Value::as_str) {
+                dropped_execs.insert(id.to_owned());
+            }
             *migrated = true;
             return false;
         }
@@ -1078,15 +1029,9 @@ fn clean_or_drop_execution_fields(
                         *migrated = true;
                         return true;
                     }
-                    if let Some(call) = env
-                        .get_mut("call")
-                        .and_then(serde_json::Value::as_object_mut)
-                        && call.get("action").and_then(serde_json::Value::as_str)
-                            == Some("interact")
-                        && let Some(input) = call
-                            .get_mut("input")
-                            .and_then(serde_json::Value::as_object_mut)
-                        && migrate_visual_interact_args(input, migrated)
+                    if let Some(call) = env.get("call")
+                        && call.get("action").and_then(serde_json::Value::as_str) == Some("interact")
+                        && call.get("input").is_some_and(is_pre_r1_node_target)
                     {
                         return true;
                     }
@@ -1098,10 +1043,7 @@ fn clean_or_drop_execution_fields(
                     .and_then(serde_json::Value::as_object_mut)
                     && call.get("tool").and_then(serde_json::Value::as_str) == Some("visual")
                     && call.get("action").and_then(serde_json::Value::as_str) == Some("interact")
-                    && let Some(args) = call
-                        .get_mut("args")
-                        .and_then(serde_json::Value::as_object_mut)
-                    && migrate_visual_interact_args(args, migrated)
+                    && call.get("args").is_some_and(is_pre_r1_node_target)
                 {
                     return true;
                 }
