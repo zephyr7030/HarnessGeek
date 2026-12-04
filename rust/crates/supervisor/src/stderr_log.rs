@@ -157,12 +157,15 @@ pub fn drain(mut reader: impl Read, directory: &Path) {
                             write_bytes(&mut writable, &prefix);
                             prefix.clear();
                         }
+                        at_line_start = true;
+                        rest = &rest[take..];
                     } else {
+                        prefix.extend_from_slice(&rest[..remaining_cap]);
                         flush_prefix(&mut writable, &mut at_line_start, &mut prefix);
-                        write_bytes(&mut writable, &rest[..take]);
+                        write_bytes(&mut writable, &rest[remaining_cap..take]);
+                        at_line_start = true;
+                        rest = &rest[take..];
                     }
-                    at_line_start = true;
-                    rest = &rest[take..];
                 } else {
                     let need = TIMESTAMP_PREFIX_LEN.saturating_sub(prefix.len());
                     let take = need.min(rest.len());
@@ -377,18 +380,24 @@ mod tests {
     fn b4_drain_prefixes_missing_utc_timestamps_without_duplicating_existing_ones() {
         let directory = working_directory("stderr-timestamps");
         let path = directory.join(LOG_FILE_NAME);
-        let input = b"plain line\n2026-12-04T06:00:00.123Z already timestamped\npartial";
+        let input = b"plain line\nthis single line is well over twenty five bytes long\n2026-12-04T06:00:00.123Z already timestamped\npartial";
 
         drain(Cursor::new(input.to_vec()), &directory);
 
         let contents = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
-        assert_eq!(lines.len(), 3, "{contents}");
+        assert_eq!(lines.len(), 4, "{contents}");
         assert!(has_utc_timestamp_prefix(lines[0].as_bytes()), "{}", lines[0]);
         assert!(lines[0].ends_with(" plain line"), "{}", lines[0]);
-        assert_eq!(lines[1], "2026-12-04T06:00:00.123Z already timestamped");
-        assert!(has_utc_timestamp_prefix(lines[2].as_bytes()), "{}", lines[2]);
-        assert!(lines[2].ends_with(" partial"), "{}", lines[2]);
+        assert!(has_utc_timestamp_prefix(lines[1].as_bytes()), "{}", lines[1]);
+        assert!(
+            lines[1].ends_with(" this single line is well over twenty five bytes long"),
+            "{}",
+            lines[1]
+        );
+        assert_eq!(lines[2], "2026-12-04T06:00:00.123Z already timestamped");
+        assert!(has_utc_timestamp_prefix(lines[3].as_bytes()), "{}", lines[3]);
+        assert!(lines[3].ends_with(" partial"), "{}", lines[3]);
 
         fs::remove_dir_all(directory).unwrap();
     }
