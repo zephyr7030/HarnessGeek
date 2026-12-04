@@ -1205,6 +1205,40 @@ pub(crate) const fn build_identity() -> ModuleIdentity {
     ModuleIdentity::stable()
 }
 
+type RuntimeIdleActivity = Result<(Option<u64>, Vec<&'static str>), DomainError>;
+
+fn resolve_lifecycle_activity(
+    app_visible: bool,
+    frontend_revision: u64,
+    mut reasons: Vec<&'static str>,
+    runtime: Option<RuntimeIdleActivity>,
+) -> (Option<(u64, u64)>, LifecycleSnapshot) {
+    let runtime_revision = match runtime {
+        None => None,
+        Some(Ok((revision, runtime_reasons))) => {
+            reasons.extend(runtime_reasons);
+            revision
+        }
+        Some(Err(error)) => {
+            eprintln!(
+                "harnessgeekd: cannot check background activity: {}",
+                error.reason
+            );
+            None
+        }
+    };
+    let working = !reasons.is_empty();
+    let revision = runtime_revision
+        .filter(|_| !working && !app_visible)
+        .map(|runtime_revision| (frontend_revision, runtime_revision));
+    let snapshot = LifecycleSnapshot {
+        state: if working { "working" } else { "standby" },
+        reasons,
+        app_visible,
+    };
+    (revision, snapshot)
+}
+
 #[cfg(test)]
 mod idle_tests {
     use super::*;
@@ -1325,36 +1359,4 @@ mod idle_tests {
             Some(7_200_000)
         );
     }
-}
-
-fn resolve_lifecycle_activity(
-    app_visible: bool,
-    frontend_revision: u64,
-    mut reasons: Vec<&'static str>,
-    runtime: Option<Result<(Option<u64>, Vec<&'static str>), DomainError>>,
-) -> (Option<(u64, u64)>, LifecycleSnapshot) {
-    let runtime_revision = match runtime {
-        None => None,
-        Some(Ok((revision, runtime_reasons))) => {
-            reasons.extend(runtime_reasons);
-            revision
-        }
-        Some(Err(error)) => {
-            eprintln!(
-                "harnessgeekd: cannot check background activity: {}",
-                error.reason
-            );
-            None
-        }
-    };
-    let working = !reasons.is_empty();
-    let revision = runtime_revision
-        .filter(|_| !working && !app_visible)
-        .map(|runtime_revision| (frontend_revision, runtime_revision));
-    let snapshot = LifecycleSnapshot {
-        state: if working { "working" } else { "standby" },
-        reasons,
-        app_visible,
-    };
-    (revision, snapshot)
 }

@@ -266,12 +266,17 @@ pub mod process {
         }
         loop {
             if let Some(status) = child.try_wait()? {
-                if let Some(pipe) = &mut stdout {
-                    while matches!(
-                        read_pipe(pipe, |bytes| handoff.push(bytes))?,
-                        PipeRead::Bytes
-                    ) {}
-                }
+                let stdout_result = if let Some(pipe) = &mut stdout {
+                    (|| -> io::Result<()> {
+                        while matches!(
+                            read_pipe(pipe, |bytes| handoff.push(bytes))?,
+                            PipeRead::Bytes
+                        ) {}
+                        Ok(())
+                    })()
+                } else {
+                    Ok(())
+                };
                 if let Some(pipe) = &mut stderr {
                     while matches!(
                         read_pipe(pipe, |bytes| {
@@ -281,6 +286,7 @@ pub mod process {
                         PipeRead::Bytes
                     ) {}
                 }
+                stdout_result?;
                 return Ok((status, handoff));
             }
             let signal = if awaiting_ready {

@@ -159,7 +159,7 @@ impl Stream {
                             flush_prefix(writable, at_line_start, prefix);
                         } else {
                             // Keep a bare empty line as `\n`.
-                            write_bytes(writable, &prefix);
+                            write_bytes(writable, prefix);
                             prefix.clear();
                         }
                         *at_line_start = true;

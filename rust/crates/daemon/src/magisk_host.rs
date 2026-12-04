@@ -563,11 +563,13 @@ impl MagiskHost {
     /// released with the last reference.
     pub(crate) fn shutdown(self) {
         let Self {
+            helper,
             submitter,
             lease,
             async_runtime,
             ..
         } = self;
+        helper.stop();
         drop(submitter);
         async_runtime.shutdown_timeout(Duration::from_secs(5));
         drop(lease);
@@ -1064,7 +1066,8 @@ impl FrameworkProvider {
         let mut state = self.state();
         state.permitted = permitted;
         if state.active.as_mut().is_some_and(|active| {
-            !active.helper.is_alive()
+            (!permitted && active.uses.in_flight == 0)
+                || !active.helper.is_alive()
                 || active
                     .uses
                     .deadline()
@@ -1073,19 +1076,27 @@ impl FrameworkProvider {
             state.active = None;
         }
     }
+
+    fn stop(&self) {
+        let mut state = self.state();
+        state.permitted = false;
+        state.active = None;
+    }
 }
 
 impl FrameworkUse {
     fn probe(&self, family: HelperFamily) -> Result<(), DomainError> {
-        let mut state = self.provider.state();
-        let active = Self::active(&mut state, self.generation).ok_or_else(|| {
-            DomainError::new(
-                ErrorCode::StaleAuthority,
-                "framework helper generation has ended",
-            )
-        })?;
-        if active.probes[family.index()] {
-            return Ok(());
+        {
+            let mut state = self.provider.state();
+            let active = Self::active(&mut state, self.generation).ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::StaleAuthority,
+                    "framework helper generation has ended",
+                )
+            })?;
+            if active.probes[family.index()] {
+                return Ok(());
+            }
         }
         match family {
             HelperFamily::Launch => self
@@ -1098,7 +1109,10 @@ impl FrameworkUse {
                 run_clipboard_child(&self.jar, "probe", &serde_json::json!({}), None)?
             }
         };
-        active.probes[family.index()] = true;
+        let mut state = self.provider.state();
+        if let Some(active) = Self::active(&mut state, self.generation) {
+            active.probes[family.index()] = true;
+        }
         Ok(())
     }
 
