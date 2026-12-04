@@ -592,7 +592,13 @@ async fn b1_element_cancels_promptly_while_observing() {
 #[tokio::test]
 async fn b1_element_cancel_does_not_wait_for_executor_ignoring_cancellation() {
     let (core, persistence, executions) = make_core();
+    executions.set_cancel_cleanup_verified(true);
     let gate = executions.pause_before_effect();
+    let queue = runtime::NativeVisualExecutionSurface::new(
+        FakeArtifacts::default(),
+        FakeCapabilities::new(capability()),
+    ).screen_queue();
+    let core = core.with_screen_queue(queue.clone());
     let execution = admitted(&core, element_call("WLAN", 10_000)).await;
     let task_id = execution.summary.task_id.clone();
     let clock = Arc::new(FakeClock::at(DUE));
@@ -621,8 +627,7 @@ async fn b1_element_cancel_does_not_wait_for_executor_ignoring_cancellation() {
     .await;
     assert_eq!(cancelled["result"]["cancel_requested"], true, "{cancelled}");
 
-    // Do NOT release `gate`: even when the underlying executor ignores cancel, element cancellation
-    // finishes well inside 1 second and leaves synchronous executions terminal.
+    // The parent may return while the executor still owns its record and screen permit.
     let summary = tokio::time::timeout(Duration::from_millis(900), run)
         .await
         .expect("cancelled element returned inside 1s despite blocked executor")
@@ -634,19 +639,20 @@ async fn b1_element_cancel_does_not_wait_for_executor_ignoring_cancellation() {
         persistence.snapshot().task(&task_id).unwrap().state(),
         TaskState::Cancelled
     );
-    assert!(
-        persistence
-            .snapshot()
-            .synchronous_executions
-            .iter()
-            .all(|exec| exec.state.is_terminal())
-    );
+    assert!(core.committed_activity_reasons().contains(&"runtime_sync_executions"));
+    assert_eq!(core.idle_revision().await.unwrap(), None);
+    assert!(tokio::time::timeout(Duration::from_millis(30), queue.acquire()).await.is_err());
     gate.add_permits(1);
+    let _permit = tokio::time::timeout(Duration::from_secs(1), queue.acquire())
+        .await.unwrap().unwrap();
+    assert!(persistence.snapshot().synchronous_executions[0].state.is_terminal());
+    assert!(executions.effects().is_empty());
 }
 
 #[tokio::test]
 async fn b1_element_interact_respects_step_wait_ms_when_executor_blocks() {
     let (core, persistence, executions) = make_core();
+    executions.set_cancel_cleanup_verified(true);
     let gate = executions.pause_before_effect();
     // Permit the initial observe to succeed immediately; block only the subsequent interact.
     gate.add_permits(1);
@@ -686,12 +692,9 @@ async fn b1_element_interact_respects_step_wait_ms_when_executor_blocks() {
     assert_eq!(summary.state, AutomationExecutionState::Failed);
     assert_eq!(summary.error_code.as_deref(), Some("TIMEOUT"));
     assert_eq!(clock.sleeps(), vec![1_500, 1_500]);
-    assert!(
-        persistence
-            .snapshot()
-            .synchronous_executions
-            .iter()
-            .all(|exec| exec.state.is_terminal())
-    );
+    let records = persistence.snapshot().synchronous_executions;
+    assert!(records[0].state.is_terminal());
+    assert!(!records[1].state.is_terminal());
+    assert!(core.committed_activity_reasons().contains(&"runtime_sync_executions"));
     gate.add_permits(1);
 }

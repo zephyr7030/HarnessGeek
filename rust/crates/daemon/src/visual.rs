@@ -361,6 +361,7 @@ where
                 }
             }
         };
+        claim.checkpoint().map_err(clean_failure)?;
         self.root
             .run_visual(&execution.execution_id, primitive, None, claim)
     }

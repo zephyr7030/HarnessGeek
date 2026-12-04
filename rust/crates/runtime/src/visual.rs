@@ -525,7 +525,10 @@ pub struct ScreenQueue {
     observations: Arc<Mutex<VisualObservationCache>>,
 }
 
-pub struct ScreenPermit {
+#[derive(Clone)]
+pub struct ScreenPermit(Arc<ScreenLeaseGuard>);
+
+struct ScreenLeaseGuard {
     _turn: tokio::sync::OwnedMutexGuard<()>,
     observations: Arc<Mutex<VisualObservationCache>>,
     id: UuidV4,
@@ -559,11 +562,11 @@ impl ScreenQueue {
             };
             match result {
                 Ok(lease) => {
-                    return Ok(ScreenPermit {
+                    return Ok(ScreenPermit(Arc::new(ScreenLeaseGuard {
                         _turn: turn,
                         observations: Arc::clone(&self.observations),
                         id: lease.lease_id,
-                    });
+                    })));
                 }
                 Err(error) if error.code == ErrorCode::AlreadyExists => {
                     tokio::time::sleep(INPUT_SETTLE).await
@@ -576,11 +579,11 @@ impl ScreenQueue {
 
 impl ScreenPermit {
     pub fn id(&self) -> &UuidV4 {
-        &self.id
+        &self.0.id
     }
 }
 
-impl Drop for ScreenPermit {
+impl Drop for ScreenLeaseGuard {
     fn drop(&mut self) {
         let mut cache = self
             .observations

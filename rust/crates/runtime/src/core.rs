@@ -70,8 +70,12 @@ pub struct SynchronousAdmission {
 
 struct SynchronousWaiter {
     notify: watch::Sender<()>,
-    execution_id: UuidV4,
-    cancel: watch::Sender<bool>,
+    cancel: watch::Sender<Option<SynchronousCancellation>>,
+}
+
+struct SynchronousCancellation {
+    // The cancelled automation releases its own permit before the executor may be done.
+    _screen: Option<crate::visual::ScreenPermit>,
 }
 
 pub struct RuntimeCore<P, A, E, C, H> {
@@ -88,6 +92,8 @@ pub struct RuntimeCore<P, A, E, C, H> {
     network_event_source: Arc<StdMutex<Option<Arc<dyn NetworkDefaultEventSource>>>>,
     automation_cancellations: Arc<StdMutex<BTreeMap<String, Arc<crate::AutomationCancellation>>>>,
     canonical_changes: Arc<Notify>,
+    // Projection of the last committed state in this Runtime instance, for lifecycle logging.
+    activity_reasons: watch::Sender<Vec<&'static str>>,
     /// The last canonical write failed and none has succeeded since.
     store_failed: Arc<AtomicBool>,
 }
@@ -108,6 +114,7 @@ impl<P, A, E, C, H> Clone for RuntimeCore<P, A, E, C, H> {
             network_event_source: Arc::clone(&self.network_event_source),
             automation_cancellations: Arc::clone(&self.automation_cancellations),
             canonical_changes: Arc::clone(&self.canonical_changes),
+            activity_reasons: self.activity_reasons.clone(),
             store_failed: Arc::clone(&self.store_failed),
         }
     }
@@ -162,6 +169,7 @@ where
             network_event_source: Arc::new(StdMutex::new(None)),
             automation_cancellations: Arc::new(StdMutex::new(BTreeMap::new())),
             canonical_changes: Arc::new(Notify::new()),
+            activity_reasons: watch::Sender::new(Vec::new()),
             store_failed: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -431,7 +439,7 @@ where
                                 terminal_bytes: 0,
                             });
                         let (sender, _) = watch::channel(());
-                        let (cancel_tx, cancel_rx) = watch::channel(false);
+                        let (cancel_tx, cancel_rx) = watch::channel(None);
                         self.synchronous_waiters
                             .lock()
                             .expect("synchronous waiter lock")
@@ -439,7 +447,6 @@ where
                                 admission.request_id.as_str().to_owned(),
                                 SynchronousWaiter {
                                     notify: sender,
-                                    execution_id: admission.execution_id.clone(),
                                     cancel: cancel_tx,
                                 },
                             );
@@ -511,9 +518,9 @@ where
             let execution = execution.clone();
             let request_id = admission.request_id.clone();
             let operation = admission.operation.clone();
-            let ended_at = ended_at.clone();
+            let worker_cancel = wait_for_cancel.clone();
             async move {
-                let completion = core.executions.claim_and_start(execution.clone()).await;
+                let completion = core.execute_synchronous(&execution, worker_cancel).await;
                 drop(permit);
                 core.finish_synchronous_execution(
                     &request_id,
@@ -532,26 +539,55 @@ where
                 return joined
                     .map_err(|_| public_error(ErrorCode::InternalError, &admission.operation, false))?;
             }
-            _ = wait_for_cancel.wait_for(|cancelled| *cancelled) => {}
+            _ = wait_for_cancel.wait_for(Option::is_some) => {}
         }
         match tokio::time::timeout(SYNCHRONOUS_CANCEL_DETACH_GRACE, &mut worker).await {
             Ok(joined) => joined
                 .map_err(|_| public_error(ErrorCode::InternalError, &admission.operation, false))?,
-            Err(_) => {
-                drop(worker);
-                self.settle_synchronous(
-                    &admission.request_id,
-                    ExecutionOutcome::Cancelled {
-                        error: public_error(ErrorCode::Cancelled, &admission.operation, false),
-                        encoded_bytes: RESERVE_FLOOR_BYTES,
-                    },
-                    true,
-                    ended_at,
-                    terminal_at_ms,
-                )
-                .await
+            // The worker still owns the live record and the cleanup outcome.
+            Err(_) => Err(public_error(ErrorCode::Cancelled, &admission.operation, false)),
+        }
+    }
+
+    async fn execute_synchronous(
+        &self,
+        execution: &AdmittedExecution,
+        mut cancel: watch::Receiver<Option<SynchronousCancellation>>,
+    ) -> Result<crate::ExecutionCompletion, crate::ExecutionFailure> {
+        if cancel.borrow().is_some() {
+            return Err(crate::ExecutionFailure {
+                error: DomainError::new(ErrorCode::Cancelled, "execution cancelled before start"),
+                cleanup_verified: true,
+            });
+        }
+        let mut running = self.executions.claim_and_start(execution.clone());
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(Option::is_some) => {}
+            completion = &mut running => return completion,
+        }
+        let mut request = self.executions.cancel(&execution.execution_id);
+        let cancel_error = tokio::select! {
+            biased;
+            result = &mut request => result.err(),
+            completion = &mut running => return completion,
+        };
+        if let Some(error) = cancel_error {
+            eprintln!(
+                "harnessgeek runtime: synchronous cancellation failed: {:?} {}",
+                error.code, error.reason
+            );
+            if let Err(error) = self.host_control.cleanup_unverified(
+                &crate::command::execution_fence(execution),
+                &execution.execution_id,
+            ) {
+                eprintln!(
+                    "harnessgeek runtime: cannot recover unverified cancellation: {:?} {}",
+                    error.code, error.reason
+                );
             }
         }
+        running.await
     }
 
     async fn finish_synchronous_execution(
@@ -1357,19 +1393,6 @@ where
             .state
             .is_terminal()
         {
-            if !cleanup_verified {
-                let record = &state.synchronous_executions[record_index];
-                self.host_control
-                    .cleanup_unverified(
-                        &domain::AdmissionFence {
-                            runtime_epoch: record.executor.fence.runtime_epoch.clone(),
-                            host_generation: record.executor.fence.host_generation,
-                            runtime_instance_id: record.executor.fence.runtime_instance_id.clone(),
-                        },
-                        &record.execution_id,
-                    )
-                    .map_err(|error| domain_error(&error, &record.operation))?;
-            }
             return synchronous_result(&state.synchronous_executions[record_index]);
         }
         if !cleanup_verified {
@@ -1482,34 +1505,28 @@ where
         answer
     }
 
-    /// Cancels an in-flight synchronous execution by its request id, returning whether it was
-    /// registered and cancellation was delivered.
-    pub(crate) async fn cancel_synchronous(&self, request_id: &RequestId) -> bool {
-        let (execution_id, cancel) = {
-            let waiters = self
-                .synchronous_waiters
-                .lock()
-                .expect("synchronous waiter lock");
-            match waiters.get(request_id.as_str()) {
-                Some(waiter) => (
-                    Some(waiter.execution_id.clone()),
-                    Some(waiter.cancel.clone()),
-                ),
-                None => (None, None),
-            }
-        };
-        let Some(execution_id) = execution_id else {
+    /// Signals the owner of an admitted request. A caller can drop an unadmitted request.
+    pub(crate) fn cancel_synchronous(
+        &self,
+        request_id: &RequestId,
+        screen: Option<&crate::visual::ScreenPermit>,
+    ) -> bool {
+        let waiters = self
+            .synchronous_waiters
+            .lock()
+            .expect("synchronous waiter lock");
+        let Some(waiter) = waiters.get(request_id.as_str()) else {
             return false;
         };
-        let executions = Arc::clone(&self.executions);
-        let mut cancel_task = tokio::spawn(async move { executions.cancel(&execution_id).await });
-        // Let the spawned cancel run until its first yield so `cancel_requested` is visible
-        // immediately, then wait at most the grace window before detaching.
-        tokio::task::yield_now().await;
-        if let Some(cancel) = cancel {
-            let _ = cancel.send(true);
-        }
-        let _ = tokio::time::timeout(SYNCHRONOUS_CANCEL_DETACH_GRACE, &mut cancel_task).await;
+        waiter.cancel.send_if_modified(|cancellation| {
+            if cancellation.is_some() {
+                return false;
+            }
+            *cancellation = Some(SynchronousCancellation {
+                _screen: screen.cloned(),
+            });
+            true
+        });
         true
     }
 
@@ -1538,6 +1555,19 @@ where
     pub async fn idle_revision(&self) -> Result<Option<u64>, DomainError> {
         self.read_state(|state| Ok(state.can_idle().then_some(state.revision)))
             .await
+    }
+
+    /// Seeds the reason projection after recovery, before admitting any requests.
+    pub async fn initialize_activity_reasons(&self) -> Result<(), DomainError> {
+        self.read_state(|state| {
+            self.activity_reasons.send_replace(state.activity_reasons());
+            Ok(())
+        })
+        .await
+    }
+
+    pub fn committed_activity_reasons(&self) -> Vec<&'static str> {
+        self.activity_reasons.borrow().clone()
     }
 
     /// Returns the idle revision alongside the exact Runtime reasons keeping it active, if any.
@@ -1659,6 +1689,7 @@ where
             DomainError::new(ErrorCode::ResourceLimit, "store revision exhausted")
         })?;
         let canonical_revision = state.revision;
+        let activity_reasons = state.activity_reasons();
         if let Err(error) = self.persistence.compare_and_commit(expected, state) {
             // A conflict or a stale lease is another writer's turn; an I/O failure is this store's.
             if error.code == ErrorCode::IoError {
@@ -1676,6 +1707,7 @@ where
         if self.store_failed.swap(false, Ordering::AcqRel) {
             self.host_control.store_write_recovered();
         }
+        self.activity_reasons.send_replace(activity_reasons);
         self.host_control
             .task_activity_changed(active_tasks, canonical_revision);
         self.canonical_changes.notify_one();

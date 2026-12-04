@@ -458,6 +458,7 @@ impl MagiskHost {
             vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
         }
         let automation_fault = Arc::new(StdMutex::new(None));
+        async_runtime.block_on(core.initialize_activity_reasons())?;
         let next_due = Arc::new(AtomicI64::new(0));
         spawn_automation_scheduler(
             &async_runtime,

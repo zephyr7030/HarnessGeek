@@ -369,6 +369,7 @@ where
         &mut self,
         payload: serde_json::Value,
         wait_limit: Option<u64>,
+        screen: Option<&crate::visual::ScreenPermit>,
     ) -> Result<BoundedSubmit, DomainError> {
         self.checkpoint()?;
         let budget = self.remaining_ms()?;
@@ -382,7 +383,9 @@ where
             biased;
             result = &mut submit_fut => Ok(BoundedSubmit::Finished(result)),
             () = cancellation.requested() => {
-                cancel_in_flight(core, &request_id, submit_fut).await;
+                if core.cancel_synchronous(&request_id, screen) {
+                    let _ = submit_fut.await;
+                }
                 Err(DomainError::new(
                     ErrorCode::Cancelled,
                     "AutomationExecution was cancelled",
@@ -390,7 +393,9 @@ where
             }
             sleep = clock.sleep(timeout_ms) => {
                 sleep?;
-                cancel_in_flight(core, &request_id, submit_fut).await;
+                if core.cancel_synchronous(&request_id, screen) {
+                    let _ = submit_fut.await;
+                }
                 if wait_limit.is_some_and(|wait| wait < budget) {
                     Ok(BoundedSubmit::WaitExpired)
                 } else {
@@ -449,6 +454,7 @@ where
                         },
                     }),
                     wait_limit,
+                    screen,
                 )
                 .await?
             {
@@ -510,6 +516,7 @@ where
                                 "input": args,
                             }),
                             wait_limit,
+                            screen,
                         )
                         .await?
                     {
@@ -597,34 +604,6 @@ where
     })
     .await;
     call_result(&response)
-}
-
-async fn cancel_in_flight<P, A, E, C, H>(
-    core: &RuntimeCore<P, A, E, C, H>,
-    request_id: &RequestId,
-    submit_fut: std::pin::Pin<&mut impl std::future::Future<Output = Result<serde_json::Value, DomainError>>>,
-) where
-    P: PersistencePort + 'static,
-    A: ArtifactPort + 'static,
-    E: ExecutionPort + 'static,
-    C: CapabilityPort + 'static,
-    H: HostControlPort + 'static,
-{
-    let settled = AtomicBool::new(false);
-    let _ = tokio::join!(
-        async {
-            let _ = submit_fut.await;
-            settled.store(true, Ordering::Release);
-        },
-        async {
-            while !settled.load(Ordering::Acquire) {
-                if core.cancel_synchronous(request_id).await {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        }
-    );
 }
 
 impl<P, A, E, C, H, K> AutomationEffects for ExecutionEffects<'_, P, A, E, C, H, K>
