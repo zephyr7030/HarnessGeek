@@ -1,12 +1,9 @@
-//! I8-CMD: the two host Command surfaces over one shared semantic handler.
+//! I8-CMD: the root host Command surface over the shared semantic handler.
 //!
-//! Every test here drives `NativeCommandExecutionSurface` exactly as the APK and daemon
-//! hosts do, with a scripted process primitive standing in for the App guard runner, the
-//! typed Shizuku process primitive and the daemon root runner. That isolates the shared
-//! handler's public meaning from the three transport mechanics, which is what the node's
-//! handoff gate claims: one result/error projection, exact requested/actual identity,
-//! Shizuku only as the APK surface's `shell` primitive provider, and one owner for
-//! timeout, cancellation, reap and output.
+//! Every test here drives `NativeCommandExecutionSurface` as the daemon host does, with a
+//! scripted process primitive standing in for the daemon root runner. That isolates the shared
+//! handler's public meaning from transport mechanics: result/error projection, exact
+//! requested/actual root identity, and one owner for timeout, cancellation, reap and output.
 
 use contract::{
     Availability, CapabilityState, CommandCall, CommandFailureCode, CommandRunInput,
@@ -34,11 +31,8 @@ use std::{
     time::Duration as StdDuration,
 };
 
-/// The APK surface owns `app` and `shell`; the root edition's Magisk surface owns `root` alone.
-static APK_IDENTITIES: [RunAs; 2] = [RunAs::App, RunAs::Shell];
 static MAGISK_IDENTITIES: [RunAs; 1] = [RunAs::Root];
 
-const APK_INSTANCE: u64 = 0x11;
 const MAGISK_INSTANCE: u64 = 0x22;
 
 fn uuid(prefix: u32, value: u64) -> UuidV4 {
@@ -56,11 +50,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
     GrantFacts {
         android_local_network: availability(state),
         android_notifications: availability(state),
-        android_notification_listener: availability(state),
-        automation_exact_alarm: availability(state),
-        visual_accessibility: availability(state),
-        visual_media_projection_session: availability(state),
-        shizuku_shell: availability(state),
         magisk_module: availability(state),
         magisk_root: availability(state),
         magisk_framework: availability(state),
@@ -68,50 +57,22 @@ fn grants(state: CapabilityState) -> GrantFacts {
         magisk_clipboard: availability(state),
         magisk_notifications: availability(state),
         magisk_wake_alarm: availability(state),
-        execution_app_guard: availability(state),
-        execution_shell_guard: availability(state),
         execution_root_guard: availability(state),
     }
 }
 
-/// The provider facts one host sees. `app_execution_surface` is the authenticated APK
-/// surface's reachability, which is what S-AUTH-002 makes `command.app` depend on.
 #[derive(Clone, Copy)]
 struct Facts {
-    host: RuntimeHost,
-    app_native: CapabilityState,
-    shizuku: CapabilityState,
     magisk_native: CapabilityState,
-    app_execution_surface: CapabilityState,
     host_generation: u64,
-    shizuku_generation: u64,
     magisk_generation: u64,
     instance: u64,
 }
 
-fn apk_facts(instance: u64) -> Facts {
-    Facts {
-        host: RuntimeHost::ApkRuntime,
-        app_native: CapabilityState::Available,
-        shizuku: CapabilityState::Available,
-        magisk_native: CapabilityState::Available,
-        app_execution_surface: CapabilityState::Available,
-        host_generation: 4,
-        shizuku_generation: 9_001,
-        magisk_generation: 9_002,
-        instance,
-    }
-}
-
 fn magisk_facts(instance: u64) -> Facts {
     Facts {
-        host: RuntimeHost::MagiskBackend,
-        app_native: CapabilityState::Available,
-        shizuku: CapabilityState::Available,
         magisk_native: CapabilityState::Available,
-        app_execution_surface: CapabilityState::Available,
         host_generation: 7,
-        shizuku_generation: 9_001,
         magisk_generation: 9_002,
         instance,
     }
@@ -122,31 +83,18 @@ fn capability(facts: Facts) -> CapabilitySnapshot {
         grants: grants(CapabilityState::Available),
         context: CapabilityContext {
             sdk_int: 37,
-            host: facts.host,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: facts.app_execution_surface,
         },
         resolver_facts: ResolverFacts {
-            app_native: facts.app_native,
-            app_framework: facts.app_execution_surface,
-            shizuku: facts.shizuku,
             magisk_native: facts.magisk_native,
             magisk_framework: CapabilityState::Available,
             magisk_launch: CapabilityState::Available,
             magisk_clipboard: CapabilityState::Available,
             magisk_notifications: CapabilityState::Available,
-            accessibility: CapabilityState::Available,
-            media_projection: CapabilityState::Available,
-            notification_listener: CapabilityState::Available,
             generations: ProviderGenerations {
-                app_native: facts.host_generation,
-                app_framework: facts.host_generation,
-                shizuku: facts.shizuku_generation,
                 magisk_native: facts.magisk_generation,
                 magisk_framework: facts.host_generation,
-                accessibility: facts.host_generation,
-                media_projection: facts.host_generation,
-                notification_listener: facts.host_generation,
             },
         },
         fence: AdmissionFence {
@@ -159,20 +107,13 @@ fn capability(facts: Facts) -> CapabilitySnapshot {
 
 fn provider_generation(facts: Facts, provider: ProviderToken) -> u64 {
     match provider {
-        ProviderToken::AppNative => facts.host_generation,
-        ProviderToken::Shizuku => facts.shizuku_generation,
         ProviderToken::MagiskNative => facts.magisk_generation,
         other => panic!("no generation fixture for {other:?}"),
     }
 }
 
-/// The identity each host runs as itself, which the shared semantics are compared through.
-fn native_identity(facts: Facts) -> RunAs {
-    if facts.host == RuntimeHost::MagiskBackend {
-        RunAs::Root
-    } else {
-        RunAs::App
-    }
+fn native_identity(_facts: Facts) -> RunAs {
+    RunAs::Root
 }
 
 fn run_call(run_as: RunAs, as_task: bool) -> CommandCall {
@@ -187,23 +128,15 @@ fn run_call(run_as: RunAs, as_task: bool) -> CommandCall {
     })
 }
 
-fn call_run_as(call: &CommandCall) -> RunAs {
-    let CommandCall::Run(input) = call;
-    input.run_as
-}
-
 /// Admits one Command exactly as `RuntimeCore` does, so the executor record carries the
 /// provider, class and generation the handler later re-checks.
 fn admitted(facts: Facts, call: &CommandCall, instance: u64) -> AdmittedExecution {
     let capability = capability(facts);
     let CommandCall::Run(input) = call;
-    let mut resolver_facts = capability.resolver_facts;
-    resolver_facts.app_native = capability.context.app_execution_surface;
-    resolver_facts.generations.app_native = capability.fence.host_generation;
     let executor = domain::resolve_executor(
         capability.context.host,
         capability.fence.clone(),
-        resolver_facts,
+        capability.resolver_facts,
         ExecutorRequest::Command(input.run_as),
     )
     .expect("the fixture admits the requested identity");
@@ -357,10 +290,6 @@ async fn start(
     surface.claim_and_start(execution).await
 }
 
-fn apk_capabilities() -> FakeCapabilities {
-    FakeCapabilities::new(capability(apk_facts(APK_INSTANCE)))
-}
-
 fn magisk_capabilities() -> FakeCapabilities {
     FakeCapabilities::new(capability(magisk_facts(MAGISK_INSTANCE)))
 }
@@ -369,11 +298,8 @@ fn capabilities_of(facts: Facts) -> FakeCapabilities {
     FakeCapabilities::new(capability(facts))
 }
 
-fn identities_of(facts: Facts) -> &'static [RunAs] {
-    match facts.host {
-        RuntimeHost::ApkRuntime => &APK_IDENTITIES,
-        _ => &MAGISK_IDENTITIES,
-    }
+fn identities_of(_facts: Facts) -> &'static [RunAs] {
+    &MAGISK_IDENTITIES
 }
 
 /// The synchronous public result of one admitted Command, or a failure for anything that
@@ -385,68 +311,31 @@ fn public_result(completion: &ExecutionCompletion) -> &serde_json::Value {
     }
 }
 
-/// `duration_ms` is the measured wall clock of the run, so it is the one field the two
-/// surfaces cannot share; every other field is public meaning.
-fn comparable(value: &serde_json::Value) -> serde_json::Value {
-    let mut value = value.clone();
-    value
-        .as_object_mut()
-        .expect("command result is an object")
-        .remove("duration_ms");
-    value
-}
-
-/// The result without the identity fields, which differ by host while every other field must not.
-fn without_identity(mut value: serde_json::Value) -> serde_json::Value {
-    let object = value.as_object_mut().expect("command result is an object");
-    for key in ["requested_run_as", "actual_run_as", "execution_class"] {
-        object.remove(key);
-    }
-    value
-}
-
-/// Gate 01: both host Command surfaces project one public result and error semantics.
 #[tokio::test]
-async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semantics() {
-    let apk = apk_facts(APK_INSTANCE);
+async fn i8_cmd_g01_root_surface_projects_public_result_and_error_semantics() {
     let magisk = magisk_facts(MAGISK_INSTANCE);
 
     let scripted_cases = [
-        (RunAs::App, exited(0)),
-        (RunAs::Shell, exited(0)),
-        (RunAs::App, exited(7)),
-        (
-            RunAs::Shell,
-            CommandProcessSettlement {
-                outcome: outcome(CommandProcessCause::Timeout, None),
-                cleanup_verified: true,
-            },
-        ),
+        exited(0),
+        exited(7),
+        CommandProcessSettlement {
+            outcome: outcome(CommandProcessCause::Timeout, None),
+            cleanup_verified: true,
+        },
     ];
-    for (run_as, scripted) in scripted_cases {
-        let apk_port = ScriptedPort::new();
-        apk_port.script(run_as, Ok(scripted.clone()));
+    for scripted in scripted_cases {
         let magisk_port = ScriptedPort::new();
         magisk_port.script(RunAs::Root, Ok(scripted.clone()));
 
-        let call = run_call(run_as, false);
         let root_call = run_call(RunAs::Root, false);
-        let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, apk_port.clone());
         let magisk_surface = surface(
             magisk_capabilities(),
             &MAGISK_IDENTITIES,
             magisk_port.clone(),
         );
-
-        let from_apk = start(&apk_surface, admitted(apk, &call, 1)).await.unwrap();
         let from_magisk = start(&magisk_surface, admitted(magisk, &root_call, 2))
             .await
             .unwrap();
-        assert_eq!(
-            without_identity(comparable(public_result(&from_apk))),
-            without_identity(comparable(public_result(&from_magisk))),
-            "the two host surfaces diverged on the public result for {run_as:?}"
-        );
 
         let expected = match scripted.outcome.cause {
             CommandProcessCause::Exited if scripted.outcome.exit_code == Some(0) => {
@@ -456,7 +345,7 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
             CommandProcessCause::Timeout => ("failed", Some("TIMEOUT"), None),
             other => panic!("unsupported scripted cause {other:?}"),
         };
-        let result = public_result(&from_apk);
+        let result = public_result(&from_magisk);
         assert_eq!(result["state"], expected.0);
         assert_eq!(
             result.get("failure_code").and_then(|value| value.as_str()),
@@ -472,97 +361,69 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
         assert_eq!(result["stderr_truncated"], false);
         assert!(result.get("stdout_ref").is_none());
         assert!(result.get("stderr_ref").is_none());
-        assert_eq!(
-            result["requested_run_as"],
-            format!("{run_as:?}").to_lowercase()
-        );
-        assert_eq!(result["actual_run_as"], result["requested_run_as"]);
+        assert_eq!(result["requested_run_as"], "root");
+        assert_eq!(result["actual_run_as"], "root");
 
-        // The program, the argv and every remaining bound are fixed by the shared handler
-        // on both surfaces, so neither host can reinterpret the shell text.
-        for (port, identity) in [(apk_port, run_as), (magisk_port, RunAs::Root)] {
-            let requests = port.requests();
-            assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].run_as, identity);
-            assert_eq!(requests[0].program, "/system/bin/sh");
-            assert_eq!(requests[0].arguments, vec!["-c", "printf 'hello'"]);
-            assert_eq!(requests[0].cwd.as_deref(), Some("/data/local/tmp"));
-            assert_eq!(requests[0].timeout_ms, 30_000);
-            assert_eq!(requests[0].max_output_bytes, 65_536);
-            assert_eq!(requests[0].stdin, None);
-        }
+        let requests = magisk_port.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].run_as, RunAs::Root);
+        assert_eq!(requests[0].program, "/system/bin/sh");
+        assert_eq!(requests[0].arguments, vec!["-c", "printf 'hello'"]);
+        assert_eq!(requests[0].cwd.as_deref(), Some("/data/local/tmp"));
+        assert_eq!(requests[0].timeout_ms, 30_000);
+        assert_eq!(requests[0].max_output_bytes, 65_536);
+        assert_eq!(requests[0].stdin, None);
     }
 
-    // An unverified cleanup, and an owner lost before verified cleanup, are the same
-    // structured failure on both surfaces and never a terminal command result.
-    for run_as in [RunAs::App, RunAs::Shell] {
-        let call = run_call(run_as, false);
-        let root_call = run_call(RunAs::Root, false);
-        let unverified_causes = [CommandProcessCause::Exited, CommandProcessCause::OwnerLost];
-        for cause in unverified_causes {
-            let unverified = CommandProcessSettlement {
-                outcome: outcome(cause, (cause == CommandProcessCause::Exited).then_some(0)),
-                cleanup_verified: false,
-            };
-            let apk_port = ScriptedPort::new();
-            apk_port.script(run_as, Ok(unverified.clone()));
-            let magisk_port = ScriptedPort::new();
-            magisk_port.script(RunAs::Root, Ok(unverified));
-            let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, apk_port);
-            let magisk_surface = surface(magisk_capabilities(), &MAGISK_IDENTITIES, magisk_port);
-            let from_apk = start(&apk_surface, admitted(apk, &call, 3))
-                .await
-                .unwrap_err();
-            let from_magisk = start(&magisk_surface, admitted(magisk, &root_call, 4))
-                .await
-                .unwrap_err();
-            assert_eq!(from_apk.error.code, ErrorCode::IoError);
-            assert_eq!(from_magisk.error.code, from_apk.error.code);
-            assert!(!from_apk.cleanup_verified);
-            assert_eq!(from_magisk.cleanup_verified, from_apk.cleanup_verified);
-        }
-
-        // A cancelled process is the one non-terminal settlement: both surfaces report the
-        // same cancellation and carry the same cleanup uncertainty with it.
+    // Unverified cleanup and lost owner are structured failures, never terminal results.
+    let root_call = run_call(RunAs::Root, false);
+    for cause in [CommandProcessCause::Exited, CommandProcessCause::OwnerLost] {
         let unverified = CommandProcessSettlement {
-            outcome: outcome(CommandProcessCause::Cancelled, None),
+            outcome: outcome(cause, (cause == CommandProcessCause::Exited).then_some(0)),
             cleanup_verified: false,
         };
-        let apk_port = ScriptedPort::new();
-        apk_port.script(run_as, Ok(unverified.clone()));
         let magisk_port = ScriptedPort::new();
         magisk_port.script(RunAs::Root, Ok(unverified));
-        let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, apk_port);
         let magisk_surface = surface(magisk_capabilities(), &MAGISK_IDENTITIES, magisk_port);
-        let from_apk = start(&apk_surface, admitted(apk, &call, 7)).await.unwrap();
-        let from_magisk = start(&magisk_surface, admitted(magisk, &root_call, 8))
+        let err = start(&magisk_surface, admitted(magisk, &root_call, 4))
             .await
-            .unwrap();
-        for completion in [&from_apk, &from_magisk] {
-            assert!(!completion.cleanup_verified);
-            match &completion.outcome {
-                ExecutionOutcome::Cancelled { error, .. } => {
-                    assert_eq!(error.code, ErrorCode::Cancelled);
-                    assert_eq!(error.operation, "command.run");
-                }
-                other => panic!("expected a cancellation, found {other:?}"),
-            }
-        }
+            .unwrap_err();
+        assert_eq!(err.error.code, ErrorCode::IoError);
+        assert!(!err.cleanup_verified);
     }
 
-    // An out-of-range request is INVALID_ARGUMENT before either surface reaches a process
-    // primitive.
-    let mut invalid = run_call(RunAs::App, false);
+    // A cancelled process reports cancellation and carries cleanup uncertainty.
+    let unverified = CommandProcessSettlement {
+        outcome: outcome(CommandProcessCause::Cancelled, None),
+        cleanup_verified: false,
+    };
+    let magisk_port = ScriptedPort::new();
+    magisk_port.script(RunAs::Root, Ok(unverified));
+    let magisk_surface = surface(magisk_capabilities(), &MAGISK_IDENTITIES, magisk_port);
+    let completion = start(&magisk_surface, admitted(magisk, &root_call, 8))
+        .await
+        .unwrap();
+    assert!(!completion.cleanup_verified);
+    match &completion.outcome {
+        ExecutionOutcome::Cancelled { error, .. } => {
+            assert_eq!(error.code, ErrorCode::Cancelled);
+            assert_eq!(error.operation, "command.run");
+        }
+        other => panic!("expected a cancellation, found {other:?}"),
+    }
+
+    // Out-of-range request is INVALID_ARGUMENT before reaching the process primitive.
+    let mut invalid = run_call(RunAs::Root, false);
     let CommandCall::Run(input) = &mut invalid;
-    input.timeout_ms = 1_000_000;
+    input.timeout_ms = 3_600_001;
     assert_eq!(
         validate_command_input(&invalid).unwrap_err().code,
         ErrorCode::InvalidArgument
     );
     let probing = ScriptedPort::new();
-    probing.script(RunAs::App, Ok(exited(0)));
-    let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, probing.clone());
-    let failure = start(&apk_surface, admitted(apk, &invalid, 5))
+    probing.script(RunAs::Root, Ok(exited(0)));
+    let magisk_surface = surface(magisk_capabilities(), &MAGISK_IDENTITIES, probing.clone());
+    let failure = start(&magisk_surface, admitted(magisk, &invalid, 5))
         .await
         .unwrap_err();
     assert_eq!(failure.error.code, ErrorCode::InvalidArgument);
@@ -571,12 +432,12 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
 
     // `as_task=true` keeps the complete R-CMD-006 result inside the Task terminal shape.
     let port = ScriptedPort::new();
-    port.script(RunAs::App, Ok(exited(3)));
-    let task_call = run_call(RunAs::App, true);
-    let apk_surface = surface(apk_capabilities(), &APK_IDENTITIES, port);
-    let mut execution = admitted(apk, &task_call, 6);
+    port.script(RunAs::Root, Ok(exited(3)));
+    let task_call = run_call(RunAs::Root, true);
+    let magisk_surface = surface(magisk_capabilities(), &MAGISK_IDENTITIES, port);
+    let mut execution = admitted(magisk, &task_call, 6);
     execution.task_id = Some(uuid(0x8600_0000, 6));
-    let completion = start(&apk_surface, execution).await.unwrap();
+    let completion = start(&magisk_surface, execution).await.unwrap();
     match &completion.outcome {
         ExecutionOutcome::Completed { result, .. } => match result {
             TaskTerminalResult::Command(result) => {
@@ -586,9 +447,9 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
                     Some(CommandFailureCode::ExecutionFailed)
                 );
                 assert_eq!(result.exit_code, Some(3));
-                assert_eq!(result.requested_run_as, RunAs::App);
-                assert_eq!(result.actual_run_as, RunAs::App);
-                assert_eq!(result.execution_class, ExecutionClass::App);
+                assert_eq!(result.requested_run_as, RunAs::Root);
+                assert_eq!(result.actual_run_as, RunAs::Root);
+                assert_eq!(result.execution_class, ExecutionClass::Magisk);
                 assert_eq!(result.stdout.as_deref(), Some("hello\n"));
             }
             other => panic!("expected a Command task result, found {other:?}"),
@@ -597,40 +458,26 @@ async fn i8_cmd_g01_both_host_surfaces_share_one_public_result_and_error_semanti
     }
 }
 
-/// Gate 02: the reported requested and actual identity is exactly the admitted one.
+/// Gate 02: the reported requested and actual identity is exactly the admitted root identity.
 #[tokio::test]
-async fn i8_cmd_g02_requested_and_actual_identity_are_exact_on_each_surface() {
-    let apk = apk_facts(APK_INSTANCE);
+async fn i8_cmd_g02_requested_and_actual_identity_are_exact() {
     let magisk = magisk_facts(MAGISK_INSTANCE);
+    let call = run_call(RunAs::Root, false);
+    let execution = admitted(magisk, &call, 10);
+    assert_eq!(execution.executor.provider, ProviderToken::MagiskNative);
+    assert_eq!(
+        execution.executor.capability_generation,
+        provider_generation(magisk, ProviderToken::MagiskNative)
+    );
+    let port = ScriptedPort::new();
+    port.script(RunAs::Root, Ok(exited(0)));
+    let runner = surface(capabilities_of(magisk), identities_of(magisk), port.clone());
+    let result = public_result(&start(&runner, execution).await.unwrap()).clone();
+    assert_eq!(result["requested_run_as"], "root");
+    assert_eq!(result["actual_run_as"], "root");
+    assert_eq!(port.requests()[0].run_as, RunAs::Root);
 
-    let cases: [(Facts, RunAs, &str, ProviderToken); 3] = [
-        (apk, RunAs::App, "app", ProviderToken::AppNative),
-        (apk, RunAs::Shell, "shell", ProviderToken::Shizuku),
-        (magisk, RunAs::Root, "root", ProviderToken::MagiskNative),
-    ];
-    for (facts, run_as, identity, provider) in cases {
-        let call = run_call(run_as, false);
-        let execution = admitted(facts, &call, 10);
-        assert_eq!(
-            execution.executor.provider, provider,
-            "{run_as:?} resolved to the wrong provider on {:?}",
-            facts.host
-        );
-        assert_eq!(
-            execution.executor.capability_generation,
-            provider_generation(facts, provider)
-        );
-        let port = ScriptedPort::new();
-        port.script(run_as, Ok(exited(0)));
-        let runner = surface(capabilities_of(facts), identities_of(facts), port.clone());
-        let result = public_result(&start(&runner, execution).await.unwrap()).clone();
-        assert_eq!(result["requested_run_as"], identity);
-        assert_eq!(result["actual_run_as"], identity);
-        assert_eq!(port.requests()[0].run_as, run_as);
-    }
-
-    // `app` and `shell` are unavailable on the root edition's Magisk surface, refused rather
-    // than run as root.
+    // `app` and `shell` are unavailable on the root host, refused rather than run as root.
     for run_as in [RunAs::App, RunAs::Shell] {
         assert_eq!(
             command_executor_request(&capability(magisk), &run_call(run_as, false))
@@ -640,60 +487,20 @@ async fn i8_cmd_g02_requested_and_actual_identity_are_exact_on_each_surface() {
         );
     }
 
-    // `root` is unavailable on the APK surface, and it is refused rather than falling
-    // through to another identity.
-    let apk_port = ScriptedPort::new();
-    apk_port.script(RunAs::Root, Ok(exited(0)));
-    let root_call = run_call(RunAs::Root, false);
-    assert_eq!(
-        command_executor_request(&capability(apk), &root_call)
-            .unwrap_err()
-            .code,
-        ErrorCode::RunAsUnavailable
-    );
-    let mut root_execution = admitted(apk, &run_call(RunAs::App, false), 12);
-    root_execution.payload = ExecutionPayload::CommandCall(root_call);
-    let runner = surface(apk_capabilities(), &APK_IDENTITIES, apk_port.clone());
-    let failure = start(&runner, root_execution).await.unwrap_err();
-    assert_eq!(failure.error.code, ErrorCode::StaleAuthority);
-    assert!(failure.cleanup_verified);
-    assert!(apk_port.requests().is_empty());
-
-    // An already-admitted execution whose record names a different provider than the
-    // requested identity is stale authority, not an identity fallback.
-    let mismatches = [
-        (apk, run_call(RunAs::App, false), ProviderToken::Shizuku, 13),
+    // Already-admitted execution whose payload or provider disagrees with root admission is stale.
+    let mismatch_cases = [
+        (run_call(RunAs::App, false), ProviderToken::MagiskNative, 13),
         (
-            apk,
-            run_call(RunAs::App, false),
-            ProviderToken::MagiskNative,
+            run_call(RunAs::Root, false),
+            ProviderToken::MagiskFramework,
             14,
         ),
-        (
-            magisk,
-            run_call(RunAs::Root, false),
-            ProviderToken::Shizuku,
-            15,
-        ),
-        (
-            apk,
-            run_call(RunAs::Shell, false),
-            ProviderToken::MagiskNative,
-            16,
-        ),
-        (
-            magisk,
-            run_call(RunAs::Root, false),
-            ProviderToken::AppNative,
-            17,
-        ),
     ];
-    for (facts, call, provider, instance) in mismatches {
+    for (bad_call, provider, instance) in mismatch_cases {
         let port = ScriptedPort::new();
-        port.script(call_run_as(&call), Ok(exited(0)));
         port.script(RunAs::Root, Ok(exited(0)));
-        let runner = surface(capabilities_of(facts), identities_of(facts), port.clone());
-        let execution = mismatched(facts, &call, provider, instance);
+        let runner = surface(capabilities_of(magisk), identities_of(magisk), port.clone());
+        let execution = mismatched(magisk, &bad_call, provider, instance);
         let failure = start(&runner, execution).await.unwrap_err();
         assert_eq!(failure.error.code, ErrorCode::StaleAuthority);
         assert!(failure.cleanup_verified);
@@ -701,90 +508,28 @@ async fn i8_cmd_g02_requested_and_actual_identity_are_exact_on_each_surface() {
     }
 }
 
-/// Gate 03: Shizuku stays the APK surface's `shell` process primitive, so it never
-/// becomes a third Command implementation and no host falls back to another identity.
+/// Gate 03: root command execution requires `magisk.root` and checks its generation fence.
 #[tokio::test]
-async fn i8_cmd_g03_shizuku_is_only_the_apk_surfaces_shell_primitive_provider() {
-    let apk = apk_facts(APK_INSTANCE);
+async fn i8_cmd_g03_root_authority_and_generation_are_enforced() {
     let magisk = magisk_facts(MAGISK_INSTANCE);
-
-    // `run_as=shell` admits the Shizuku provider on the APK host, and nothing else.
-    let execution = admitted(apk, &run_call(RunAs::Shell, false), 20);
-    assert_eq!(execution.executor.provider, ProviderToken::Shizuku);
-    assert_eq!(execution.executor.execution_class, ExecutionClass::Shizuku);
-    assert_eq!(
-        execution.executor.capability_generation,
-        provider_generation(apk, ProviderToken::Shizuku)
-    );
-
-    // Without `shizuku.shell`, `run_as=shell` is unavailable on the APK host.
-    let without_shizuku = Facts {
-        shizuku: CapabilityState::Unavailable,
-        ..apk
+    let without_root = Facts {
+        magisk_native: CapabilityState::Unavailable,
+        ..magisk
     };
     assert_eq!(
-        command_executor_request(&capability(without_shizuku), &run_call(RunAs::Shell, false))
+        command_executor_request(&capability(without_root), &run_call(RunAs::Root, false))
             .unwrap_err()
             .code,
         ErrorCode::CapabilityUnavailable
     );
-
-    // The root host never impersonates the shell identity, even with Shizuku facts present.
-    assert_eq!(
-        command_executor_request(&capability(magisk), &run_call(RunAs::Shell, false))
-            .unwrap_err()
-            .code,
-        ErrorCode::RunAsUnavailable
-    );
     assert!(command_executor_request(&capability(magisk), &run_call(RunAs::Root, false)).is_ok());
 
-    // No host surface realizes `Shizuku` for a non-shell identity, and the APK surface
-    // realizes neither `root` nor a Shizuku identity it was not admitted for.
-    let wrong_identities = [
-        (
-            magisk,
-            run_call(RunAs::Root, false),
-            ProviderToken::Shizuku,
-            22,
-        ),
-        (
-            apk,
-            run_call(RunAs::Root, false),
-            ProviderToken::MagiskNative,
-            23,
-        ),
-        (
-            apk,
-            run_call(RunAs::Shell, false),
-            ProviderToken::AppNative,
-            24,
-        ),
-        (
-            magisk,
-            run_call(RunAs::Root, false),
-            ProviderToken::AppNative,
-            25,
-        ),
-    ];
-    for (facts, call, provider, instance) in wrong_identities {
-        let port = ScriptedPort::new();
-        port.script(RunAs::Root, Ok(exited(0)));
-        port.script(RunAs::Shell, Ok(exited(0)));
-        let runner = surface(capabilities_of(facts), identities_of(facts), port.clone());
-        let execution = mismatched(facts, &call, provider, instance);
-        let failure = start(&runner, execution).await.unwrap_err();
-        assert_eq!(failure.error.code, ErrorCode::StaleAuthority);
-        assert!(port.requests().is_empty());
-    }
-
-    // The Shizuku provider's generation is the one the resolver published for it, so a
-    // stale `shizuku.shell` generation is stale authority rather than a fresh primitive.
     let port = ScriptedPort::new();
-    port.script(RunAs::Shell, Ok(exited(0)));
-    let mut stale = capability(apk);
-    stale.resolver_facts.generations.shizuku += 1;
-    let runner = surface(FakeCapabilities::new(stale), &APK_IDENTITIES, port.clone());
-    let failure = start(&runner, admitted(apk, &run_call(RunAs::Shell, false), 26))
+    port.script(RunAs::Root, Ok(exited(0)));
+    let mut stale = capability(magisk);
+    stale.resolver_facts.generations.magisk_native += 1;
+    let runner = surface(FakeCapabilities::new(stale), &MAGISK_IDENTITIES, port.clone());
+    let failure = start(&runner, admitted(magisk, &run_call(RunAs::Root, false), 26))
         .await
         .unwrap_err();
     assert_eq!(failure.error.code, ErrorCode::StaleAuthority);
@@ -795,10 +540,9 @@ async fn i8_cmd_g03_shizuku_is_only_the_apk_surfaces_shell_primitive_provider() 
 /// the cancelled execution emits no competing command result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i8_cmd_g04_cancellation_reaches_the_runner_and_emits_no_competing_result() {
-    let apk = apk_facts(APK_INSTANCE);
     let magisk = magisk_facts(MAGISK_INSTANCE);
 
-    for facts in [apk, magisk] {
+    for facts in [magisk] {
         let port = ScriptedPort::new();
         port.hold();
         let call = run_call(native_identity(facts), false);
@@ -825,8 +569,7 @@ async fn i8_cmd_g04_cancellation_reaches_the_runner_and_emits_no_competing_resul
             ExecutionCancelOutcome::Cancelled {
                 cleanup_verified: true
             },
-            "cancellation must be the claim's outcome on {:?}",
-            facts.host
+            "cancellation must be the claim's outcome on MagiskBackend"
         );
         let ExecutionCompletion {
             outcome,
@@ -901,12 +644,11 @@ async fn i8_cmd_g04_request_cancel_trips_the_same_claim_the_runner_polls() {
 /// the settlement the two surfaces exchange keeps every terminal cause distinct.
 #[tokio::test]
 async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bound() {
-    let apk = apk_facts(APK_INSTANCE);
     let magisk = magisk_facts(MAGISK_INSTANCE);
     let long_stdout = vec![b'a'; 70_000];
     let long_stderr = vec![b'b'; 70_000];
 
-    for facts in [apk, magisk] {
+    for facts in [magisk] {
         let artifacts = FakeArtifacts::default();
         let port = ScriptedPort::new();
         port.script(
@@ -991,7 +733,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
     assert_eq!(command_settlement_bound_bytes(), 262_144);
     assert_eq!(RESERVE_FLOOR_BYTES, 16_384);
     let exact_process_request = CommandProcessRequest {
-        run_as: RunAs::Shell,
+        run_as: RunAs::Root,
         program: "/system/bin/sh".to_owned(),
         arguments: vec!["-c".to_owned(), "id".to_owned()],
         cwd: Some("/".to_owned()),
@@ -999,7 +741,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
         timeout_ms: 1_000,
         max_output_bytes: 1_024,
     };
-    assert!(validate_command_process_request(&exact_process_request, RunAs::Shell).is_ok());
+    assert!(validate_command_process_request(&exact_process_request, RunAs::Root).is_ok());
     for invalid in [
         CommandProcessRequest {
             run_as: RunAs::App,
@@ -1018,7 +760,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
             ..exact_process_request.clone()
         },
         CommandProcessRequest {
-            timeout_ms: 150_001,
+            timeout_ms: 3_600_001,
             ..exact_process_request.clone()
         },
         CommandProcessRequest {
@@ -1027,7 +769,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
         },
     ] {
         assert_eq!(
-            validate_command_process_request(&invalid, RunAs::Shell)
+            validate_command_process_request(&invalid, RunAs::Root)
                 .unwrap_err()
                 .code,
             ErrorCode::InvalidArgument
@@ -1049,7 +791,7 @@ async fn i8_cmd_g04_retained_output_has_one_artifact_owner_beyond_the_inline_bou
 
 #[tokio::test]
 async fn i8_cmd_g04_cleanup_uncertainty_is_explicit_for_sync_and_task_results() {
-    let facts = apk_facts(APK_INSTANCE);
+    let facts = magisk_facts(MAGISK_INSTANCE);
     let make_core = || {
         let capabilities = capabilities_of(facts);
         let executions = FakeExecutions::default();
@@ -1085,8 +827,8 @@ async fn i8_cmd_g04_cleanup_uncertainty_is_explicit_for_sync_and_task_results() 
                 payload_sha256: "11".repeat(32),
                 execution_id: uuid(0x8700_0000, 2),
                 operation: "command.run".to_owned(),
-                route: ExecutorRequest::Command(RunAs::App),
-                payload: ExecutionPayload::CommandCall(run_call(RunAs::App, false)),
+                route: ExecutorRequest::Command(RunAs::Root),
+                payload: ExecutionPayload::CommandCall(run_call(RunAs::Root, false)),
                 settlement_bound_bytes: RESERVE_FLOOR_BYTES,
                 now_ms: 1,
             },
@@ -1110,8 +852,8 @@ async fn i8_cmd_g04_cleanup_uncertainty_is_explicit_for_sync_and_task_results() 
         execution_id: uuid(0x8700_0000, 5),
         tool: contract::MotherTool::Command,
         action: "run".to_owned(),
-        route: ExecutorRequest::Command(RunAs::App),
-        payload: ExecutionPayload::CommandCall(run_call(RunAs::App, true)),
+        route: ExecutorRequest::Command(RunAs::Root),
+        payload: ExecutionPayload::CommandCall(run_call(RunAs::Root, true)),
         created_at: "2026-09-13T00:00:00.000Z".to_owned(),
         settlement_bound_bytes: RESERVE_FLOOR_BYTES,
         now_ms: 2,
@@ -1146,7 +888,7 @@ async fn i8_cmd_g04_cleanup_uncertainty_is_explicit_for_sync_and_task_results() 
 /// own error, and unprovable cleanup keeps them beside its own marker.
 #[tokio::test]
 async fn i8_cmd_g04_failures_carry_their_step_and_system_error() {
-    let facts = apk_facts(APK_INSTANCE);
+    let facts = magisk_facts(MAGISK_INSTANCE);
     let os_error = std::io::Error::from_raw_os_error(2).to_string();
     for (cleanup_verified, code) in [
         (true, ErrorCode::ExecutionFailed),
@@ -1180,8 +922,8 @@ async fn i8_cmd_g04_failures_carry_their_step_and_system_error() {
                     payload_sha256: "33".repeat(32),
                     execution_id: uuid(0x8710_0000, 2),
                     operation: "command.run".to_owned(),
-                    route: ExecutorRequest::Command(RunAs::App),
-                    payload: ExecutionPayload::CommandCall(run_call(RunAs::App, false)),
+                    route: ExecutorRequest::Command(RunAs::Root),
+                    payload: ExecutionPayload::CommandCall(run_call(RunAs::Root, false)),
                     settlement_bound_bytes: RESERVE_FLOOR_BYTES,
                     now_ms: 1,
                 },

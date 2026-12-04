@@ -84,7 +84,7 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
     let metadata = contract_metadata();
     assert_eq!(metadata["schema_version"], 1);
     assert_eq!(metadata["error_codes"].as_array().unwrap().len(), 23);
-    assert_eq!(metadata["grants"].as_array().unwrap().len(), 17);
+    assert_eq!(metadata["grants"].as_array().unwrap().len(), 10);
     assert_eq!(
         metadata["effective_capabilities"].as_array().unwrap().len(),
         16
@@ -235,14 +235,14 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
 
     let automation_call = json!({
         "type":"call","tool":"visual","action":"interact","args":{
-            "operation":"tap","target":"node","node_ref":"node-1"
+            "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
         }
     });
     serde_json::from_value::<AutomationAction>(automation_call).unwrap();
     assert!(
         serde_json::from_value::<AutomationAction>(json!({
             "type":"call","tool":"visual","action":"interact","args":{
-                "operation":"tap","target":"node","node_ref":"node-1"
+                "operation":"tap","target":"coordinate","observation_id":REQUEST_ID,"x":10,"y":20
             },"extra":true
         }))
         .is_err()
@@ -278,7 +278,7 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
         assert!(required.contains(&&json!("operation")));
         if let Some(target) = target {
             assert!(matches!(operation, "tap" | "long_press"));
-            assert!(matches!(target, "node" | "coordinate"));
+            assert_eq!(target, "coordinate");
             assert!(required.contains(&&json!("target")));
         }
         assert!(
@@ -286,7 +286,7 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
             "{operation}/{target:?} repeats"
         );
     }
-    assert_eq!(keys.len(), 7);
+    assert_eq!(keys.len(), 5);
 }
 
 #[test]

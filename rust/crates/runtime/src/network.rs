@@ -6,9 +6,8 @@
 //! primitive; the handler itself never selects an executor.
 
 use crate::{
-    AdmittedExecution, AndroidExecutionDispatch, AndroidPrimitiveResult, ArtifactPort,
-    CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome, ExecutionCompletion,
-    ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord,
+    AdmittedExecution, ArtifactPort, CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome,
+    ExecutionCompletion, ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort,
     HostControlPort, LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture,
     ProviderToken, RESERVE_FLOOR_BYTES, RuntimeCore, SynchronousAdmission, TaskAdmission,
     TaskAdmissionResult, UI_ENVELOPE_LIMIT_BYTES,
@@ -17,16 +16,16 @@ use crate::{
 use contract::{
     Availability, CapabilityState, CaptureId, CaptureReadResult, CaptureReadSource, CaptureResult,
     CaptureResultOperation, CaptureStartOperation, CaptureStartResult, DiagnosticOutcome, DnsEntry,
-    DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, ExecutionClass, FileTarget,
-    IcmpHeader, InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild, NetworkCall,
+    DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, FileTarget, IcmpHeader,
+    InterfaceEntry, Ipv4Header, Ipv6Header, MotherTool, NetworkBuild, NetworkCall,
     NetworkCaptureInput, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkFamilyAvailability,
     NetworkFamilyTruncated, NetworkInspectInput, NetworkInspectResult, NetworkPacketInput,
     NetworkScope, PacketBuildResult, PacketDecodeResult, PacketDecodeSource, PacketInjectResult,
     PacketProtocol, PacketSource, PacketSummary, RequestId, RouteEntry, SocketEntry, TaskSnapshot,
     TaskState, TaskTerminalResult, TcpHeader, TransportBuild, UdpHeader, UuidV4,
 };
-use domain::{DomainError, ExecutorRequest, NetworkRoute, Provider, derive_capabilities};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use domain::{DomainError, ExecutorRequest, NetworkRoute};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -93,15 +92,11 @@ pub enum NetworkFamily {
     Sockets = 3,
 }
 
-/// The provider S-NET-001 fixes for one field family on one host.
+/// The provider S-NET-001 fixes for one field family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NetworkFamilySource {
     /// The independent Magisk daemon's native providers.
     Daemon,
-    /// The authenticated APK companion's App/Android-framework facts.
-    AppFramework,
-    /// The read-only Shizuku `UID2000` procfs supplement.
-    ShizukuSupplement,
 }
 
 /// The S-NET-001 assignment of one field family, fixed before any side effect.
@@ -118,16 +113,9 @@ pub struct NetworkSourcePlan {
     routes: NetworkFamilyPlan,
     dns: NetworkFamilyPlan,
     sockets: NetworkFamilyPlan,
-    supplement_generation: Option<u64>,
 }
 
 impl NetworkSourcePlan {
-    /// The Shizuku executor generation the read-only supplement was resolved at, so its reads
-    /// reach that session and never the executor that admitted the network request.
-    pub const fn supplement_generation(&self) -> Option<u64> {
-        self.supplement_generation
-    }
-
     pub const fn family(&self, family: NetworkFamily) -> NetworkFamilyPlan {
         match family {
             NetworkFamily::Interfaces => self.interfaces,
@@ -154,49 +142,16 @@ pub const fn scope_families(scope: NetworkScope) -> &'static [NetworkFamily] {
     }
 }
 
-/// S-NET-001 fixes each field family's provider from the already-projected capability
-/// facts and the executor S-AUTH-NET-001 selected, so the assignment cannot drift after a
-/// failed query. Magisk owns every family on the Magisk host; the APK path never consults
-/// Shizuku for a family Magisk owns, and never claims an owner it cannot reach.
+/// Fixes each field family's provider from the projected capability facts: Magisk owns every family.
 pub fn network_source_plan(
-    capability: &CapabilitySnapshot,
-    provider: ProviderToken,
+    _capability: &CapabilitySnapshot,
+    _provider: ProviderToken,
 ) -> NetworkSourcePlan {
-    if provider == ProviderToken::MagiskNative {
-        return NetworkSourcePlan {
-            interfaces: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
-            routes: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
-            dns: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
-            sockets: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
-            supplement_generation: None,
-        };
-    }
-    let companion = capability.context.app_execution_surface == CapabilityState::Available;
-    let supplement = crate::resolve_execution(
-        capability,
-        ExecutorRequest::Network(NetworkRoute::ReadOnlyRouteSupplement),
-    )
-    .ok()
-    .map(|executor| executor.capability_generation());
-    let app_family = if companion {
-        NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework)
-    } else {
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    };
-    let supplement_family = if supplement.is_some() {
-        NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement)
-    } else {
-        NetworkFamilyPlan::Unavailable("SHIZUKU_UNAVAILABLE")
-    };
     NetworkSourcePlan {
-        interfaces: app_family,
-        routes: match supplement_family {
-            NetworkFamilyPlan::Source(_) => supplement_family,
-            NetworkFamilyPlan::Unavailable(_) => app_family,
-        },
-        dns: app_family,
-        sockets: supplement_family,
-        supplement_generation: supplement,
+        interfaces: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
+        routes: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
+        dns: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
+        sockets: NetworkFamilyPlan::Source(NetworkFamilySource::Daemon),
     }
 }
 
@@ -264,162 +219,6 @@ pub trait NetworkDefaultEventSource: Send + Sync {
     ) -> Result<(), DomainError>;
 
     fn stop(&self, registration: &NetworkDefaultSourceRegistration) -> Result<(), DomainError>;
-}
-
-/// The shared source-control implementation for an Android framework callback, used by
-/// both the APK Runtime and the Magisk Runtime's authenticated companion path.
-pub struct AndroidNetworkDefaultEventSource<D, C> {
-    dispatch: D,
-    capabilities: C,
-}
-
-impl<D: Clone, C: Clone> Clone for AndroidNetworkDefaultEventSource<D, C> {
-    fn clone(&self) -> Self {
-        Self {
-            dispatch: self.dispatch.clone(),
-            capabilities: self.capabilities.clone(),
-        }
-    }
-}
-
-impl<D, C> AndroidNetworkDefaultEventSource<D, C> {
-    pub const fn new(dispatch: D, capabilities: C) -> Self {
-        Self {
-            dispatch,
-            capabilities,
-        }
-    }
-}
-
-impl<D, C> NetworkDefaultEventSource for AndroidNetworkDefaultEventSource<D, C>
-where
-    D: AndroidExecutionDispatch,
-    C: CapabilityPort,
-{
-    fn start(
-        &self,
-        registration: &NetworkDefaultSourceRegistration,
-        _ingress: NetworkDefaultEventIngress,
-    ) -> Result<(), DomainError> {
-        let result = self.dispatch_control("NetworkDefaultSubscribe", registration)?;
-        let reply: NetworkDefaultSubscribeReply = decode_network_control_reply(&result.payload)?;
-        if !reply.subscribed {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "network subscribe result is invalid",
-            ));
-        }
-        Ok(())
-    }
-
-    fn stop(&self, registration: &NetworkDefaultSourceRegistration) -> Result<(), DomainError> {
-        let result = self.dispatch_control("NetworkDefaultUnsubscribe", registration)?;
-        let reply: NetworkDefaultUnsubscribeReply = decode_network_control_reply(&result.payload)?;
-        if !reply.unsubscribed {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "network unsubscribe result is invalid",
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl<D, C> AndroidNetworkDefaultEventSource<D, C>
-where
-    D: AndroidExecutionDispatch,
-    C: CapabilityPort,
-{
-    fn dispatch_control(
-        &self,
-        primitive: &str,
-        registration: &NetworkDefaultSourceRegistration,
-    ) -> Result<AndroidPrimitiveResult, DomainError> {
-        let capability = self.capabilities.current()?;
-        if capability.fence != registration.fence {
-            return Err(DomainError::new(
-                ErrorCode::StaleAuthority,
-                "network event source fence is stale",
-            ));
-        }
-        if capability.context.app_execution_surface != CapabilityState::Available {
-            return Err(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "Android network callback source is unavailable",
-            ));
-        }
-        let capability_generation = capability.resolver_facts.generations.app_framework;
-        if capability_generation == 0 {
-            return Err(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "Android network callback generation is unavailable",
-            ));
-        }
-        let execution = AdmittedExecution {
-            execution_id: new_uuid()?,
-            task_id: None,
-            executor: ExecutorRecord {
-                host: capability.context.host,
-                provider: ProviderToken::AppFramework,
-                execution_class: ExecutionClass::AndroidFramework,
-                capability_generation,
-                fence: contract::Fence {
-                    runtime_epoch: registration.fence.runtime_epoch.clone(),
-                    host_generation: registration.fence.host_generation,
-                    runtime_instance_id: registration.fence.runtime_instance_id.clone(),
-                },
-            },
-            payload: ExecutionPayload::OpaqueOperation("network.default_changed".to_owned()),
-        };
-        let payload = serde_json::to_vec(&NetworkDefaultControlRequest {
-            subscription_generation: registration.subscription_generation,
-            source_generation: registration.source_generation,
-        })
-        .map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "network source request encoding failed",
-            )
-        })?;
-        let result = self.dispatch.dispatch(primitive, &payload, &execution)?;
-        if !result.descriptors.is_empty() {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "network source control returned descriptors",
-            ));
-        }
-        Ok(result)
-    }
-}
-
-#[derive(serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct NetworkDefaultControlRequest {
-    subscription_generation: u64,
-    source_generation: u64,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NetworkDefaultSubscribeReply {
-    subscribed: bool,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NetworkDefaultUnsubscribeReply {
-    unsubscribed: bool,
-}
-
-fn decode_network_control_reply<T: serde::de::DeserializeOwned>(
-    bytes: &[u8],
-) -> Result<T, DomainError> {
-    serde_json::from_slice(bytes).map_err(|_| {
-        DomainError::new(
-            ErrorCode::IoError,
-            "network source control result is invalid",
-        )
-    })
 }
 
 /// Observable result of one source callback. This is source-lifecycle evidence only; the
@@ -990,7 +789,6 @@ where
     }
     let capability = core.capability_snapshot()?;
     let route = network_executor_request(&capability, &call)?;
-    require_local_network_authority(&capability, route, &call)?;
     let execution_id = new_uuid()?;
     let payload = ExecutionPayload::NetworkCall(call.clone());
     if is_network_task(&call) {
@@ -1470,58 +1268,6 @@ pub fn network_executor_request(
     Ok(request)
 }
 
-/// R-NET-011: an APK-served operation whose stated target is a LAN address needs the local
-/// network authority on Android 17/API37 before its side effect. A Magisk-served operation
-/// is never subject to the App grant, and neither same-device loopback nor public-Internet
-/// access is a LAN feature. This is the single site for that rule: it runs on one capability
-/// observation before task admission and before any primitive, so no admitted execution can
-/// bypass it.
-fn require_local_network_authority(
-    capability: &CapabilitySnapshot,
-    route: ExecutorRequest,
-    call: &NetworkCall,
-) -> Result<(), DomainError> {
-    if crate::resolve_execution(capability, route)?.provider() != Provider::AppNative
-        || !targets_local_network(call)
-    {
-        return Ok(());
-    }
-    if derive_capabilities(&capability.grants, capability.context)?
-        .network_local
-        .state
-        == CapabilityState::Available
-    {
-        return Ok(());
-    }
-    Err(DomainError::new(
-        ErrorCode::CapabilityUnavailable,
-        "Android 17 local-network access is not available to the App executor",
-    ))
-}
-
-/// Only a literal LAN target address is API37 LAN access. Loopback is the same-device MCP
-/// listener, a hostname is resolved by the provider, and `connectivity`/`dns` name no target
-/// at all.
-fn targets_local_network(call: &NetworkCall) -> bool {
-    let target = match call {
-        NetworkCall::Diagnose(NetworkDiagnoseInput::Tcp { host, .. })
-        | NetworkCall::Diagnose(NetworkDiagnoseInput::Tls { host, .. }) => host,
-        NetworkCall::Diagnose(NetworkDiagnoseInput::Route { destination_ip }) => destination_ip,
-        _ => return false,
-    };
-    target.parse::<IpAddr>().is_ok_and(is_lan_address)
-}
-
-fn is_lan_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ipv4) => ipv4.is_private() || ipv4.is_link_local(),
-        IpAddr::V6(ipv6) => {
-            let segments = ipv6.segments();
-            segments[0] & 0xffc0 == 0xfe80 || segments[0] & 0xfe00 == 0xfc00
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct NativeNetworkExecutionSurface<A, C, P> {
     artifacts: A,
@@ -1971,23 +1717,13 @@ fn network_executor_is_current(
         return false;
     }
     match provider {
-        ProviderToken::AppNative => {
-            current.context.app_execution_surface == CapabilityState::Available
-                && current.resolver_facts.app_native == CapabilityState::Available
-                && execution.executor.capability_generation == current.fence.host_generation
-        }
-        ProviderToken::Shizuku => {
-            current.resolver_facts.shizuku == CapabilityState::Available
-                && execution.executor.capability_generation
-                    == current.resolver_facts.generations.shizuku
-        }
         ProviderToken::MagiskNative => {
             current.context.host == contract::RuntimeHost::MagiskBackend
                 && current.resolver_facts.magisk_native == CapabilityState::Available
                 && execution.executor.capability_generation
                     == current.resolver_facts.generations.magisk_native
         }
-        _ => false,
+        ProviderToken::MagiskFramework => false,
     }
 }
 

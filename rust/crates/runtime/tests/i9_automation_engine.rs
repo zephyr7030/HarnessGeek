@@ -54,11 +54,6 @@ fn capability() -> CapabilitySnapshot {
         grants: GrantFacts {
             android_local_network: available(),
             android_notifications: available(),
-            android_notification_listener: available(),
-            automation_exact_alarm: available(),
-            visual_accessibility: available(),
-            visual_media_projection_session: available(),
-            shizuku_shell: available(),
             magisk_module: available(),
             magisk_root: available(),
             magisk_framework: available(),
@@ -66,37 +61,22 @@ fn capability() -> CapabilitySnapshot {
             magisk_clipboard: available(),
             magisk_notifications: available(),
             magisk_wake_alarm: available(),
-            execution_app_guard: available(),
-            execution_shell_guard: available(),
             execution_root_guard: available(),
         },
         context: CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: state,
         },
         resolver_facts: ResolverFacts {
-            app_native: state,
-            app_framework: state,
-            shizuku: state,
             magisk_native: state,
             magisk_framework: state,
             magisk_launch: state,
             magisk_clipboard: state,
             magisk_notifications: state,
-            accessibility: state,
-            media_projection: state,
-            notification_listener: state,
             generations: ProviderGenerations {
-                app_native: APP_GENERATION,
-                app_framework: 1,
-                shizuku: 1,
-                magisk_native: 1,
+                magisk_native: APP_GENERATION,
                 magisk_framework: 1,
-                accessibility: 1,
-                media_projection: 1,
-                notification_listener: 1,
             },
         },
         fence: fence(),
@@ -240,7 +220,7 @@ fn command_call(as_task: bool) -> Value {
     json!({
         "type": "call", "tool": "command", "action": "run",
         "args": {
-            "command": "true", "run_as": "app", "timeout_ms": 1_000,
+            "command": "true", "run_as": "root", "timeout_ms": 1_000,
             "max_output_bytes": 1_024, "as_task": as_task,
         },
     })
@@ -281,7 +261,7 @@ async fn i9_g05_calls_run_through_the_ordinary_public_resolver() {
         started[0].payload,
         ExecutionPayload::CommandCall(_)
     ));
-    assert_eq!(started[0].executor.execution_class, ExecutionClass::App);
+    assert_eq!(started[0].executor.execution_class, ExecutionClass::Magisk);
     assert!(started[0].task_id.is_none());
     let stored = persistence.snapshot();
     assert_eq!(stored.synchronous_executions.len(), 1);
@@ -451,7 +431,7 @@ async fn b1_element_matches_and_taps_existing_node_without_node_ref() {
         "observation_id": observation_id,
         "observed_at": DUE,
         "display": {"width": 1080, "height": 2400, "rotation": 0},
-        "interact": {"coordinate": true, "node_unavailable_reason": "NODE_REFS_UNAVAILABLE", "ttl_ms": 300_000},
+        "interact": {"coordinate": true, "ttl_ms": 300_000},
         "nodes": [{
             "class_name": "android.widget.TextView",
             "text": "设备名称",
@@ -473,7 +453,7 @@ async fn b1_element_matches_and_taps_existing_node_without_node_ref() {
         fence: fence(),
         capability_generation: APP_GENERATION,
         outcome: ExecutionOutcome::SynchronousCompleted {
-            result: json!({"delivered": true, "execution_class": "app", "operation": "tap", "target": "coordinate"}),
+            result: json!({"delivered": true, "execution_class": "magisk", "operation": "tap", "target": "coordinate"}),
             encoded_bytes: 64,
         },
         cleanup_verified: true,

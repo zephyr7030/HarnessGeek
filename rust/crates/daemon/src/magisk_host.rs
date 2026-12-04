@@ -21,8 +21,7 @@ use crate::{
 };
 use chrono::{SecondsFormat, Utc};
 use contract::{
-    Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, RuntimeHost,
-    UuidV4,
+    Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, UuidV4,
 };
 use domain::DomainError;
 use persistence::{
@@ -30,10 +29,11 @@ use persistence::{
     await_guard_recovery_plan,
 };
 use runtime::{
-    ApkCapabilityPort, ApkRuntimeVertical, AutomationScheduler, BoottimeClock, CapabilityPort,
-    CompositeExecutionSurface, FaultReport, HostControlPort, NativeAndroidExecutionSurface,
-    NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
-    NativeVisualExecutionSurface, ProviderToken, RecoveryProof, RuntimeCore, VerticalEnvironment,
+    AutomationScheduler, BoottimeClock, CapabilityPort, CompositeExecutionSurface, FaultReport,
+    HostControlPort, NativeAndroidExecutionSurface, NativeCommandExecutionSurface,
+    NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface, NativeVisualExecutionSurface,
+    ProviderToken, RecoveryProof, RuntimeCapabilityPort, RuntimeCore, RuntimeVertical,
+    VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -58,7 +58,7 @@ pub(crate) struct MagiskHost {
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     instance_id: UuidV4,
-    vertical: ApkRuntimeVertical,
+    vertical: RuntimeVertical,
     helper: Option<FrameworkHelper>,
     helper_port: HelperPort,
     family_probes: [bool; 3],
@@ -82,7 +82,7 @@ pub(crate) struct MagiskHost {
 #[derive(Clone)]
 pub(crate) struct HostSubmitter {
     core: MagiskCore,
-    vertical: ApkRuntimeVertical,
+    vertical: RuntimeVertical,
     admission_open: Arc<AtomicBool>,
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
@@ -161,12 +161,15 @@ type MagiskCore = RuntimeCore<
     JsonPersistencePort,
     RuntimeArtifactPort,
     MagiskExecutionSurface,
-    ApkCapabilityPort,
+    RuntimeCapabilityPort,
     MagiskHostControl,
 >;
 
-type MagiskFilesystemSurface =
-    NativeFilesystemExecutionSurface<RuntimeArtifactPort, ApkCapabilityPort, RootContentPort>;
+type MagiskFilesystemSurface = NativeFilesystemExecutionSurface<
+    RuntimeArtifactPort,
+    RuntimeCapabilityPort,
+    RootContentPort,
+>;
 
 /// The root edition runs commands as root only.
 const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
@@ -179,19 +182,24 @@ type MagiskNetworkPort =
     NativeNetworkPort<MagiskNetworkSource, MagiskCaptureBackend, RuntimeArtifactPort>;
 
 type MagiskNetworkSurface =
-    NativeNetworkExecutionSurface<RuntimeArtifactPort, ApkCapabilityPort, MagiskNetworkPort>;
+    NativeNetworkExecutionSurface<RuntimeArtifactPort, RuntimeCapabilityPort, MagiskNetworkPort>;
 
 type MagiskVisualSurface = NativeVisualExecutionSurface<
     RuntimeArtifactPort,
-    ApkCapabilityPort,
-    MagiskVisualPort<ApkCapabilityPort>,
+    RuntimeCapabilityPort,
+    MagiskVisualPort<RuntimeCapabilityPort>,
 >;
 
-type MagiskAndroidSurface = NativeAndroidExecutionSurface<ApkCapabilityPort, MagiskAndroidPort>;
+type MagiskAndroidSurface =
+    NativeAndroidExecutionSurface<RuntimeCapabilityPort, MagiskAndroidPort>;
 
 type MagiskExecutionSurface = CompositeExecutionSurface<
     MagiskFilesystemSurface,
-    NativeCommandExecutionSurface<RuntimeArtifactPort, ApkCapabilityPort, MagiskCommandProcessPort>,
+    NativeCommandExecutionSurface<
+        RuntimeArtifactPort,
+        RuntimeCapabilityPort,
+        MagiskCommandProcessPort,
+    >,
     MagiskNetworkSurface,
     MagiskVisualSurface,
     MagiskAndroidSurface,
@@ -252,7 +260,7 @@ impl MagiskHost {
             runtime_epoch: owner.runtime_epoch.clone(),
             host_generation: owner.host_generation,
         };
-        let vertical = ApkRuntimeVertical::new_for_host(environment, RuntimeHost::MagiskBackend)?;
+        let vertical = RuntimeVertical::new(environment)?;
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
                 canonical_base,
@@ -760,7 +768,7 @@ fn framework_boot_completed() -> bool {
 
 /// Names the device after its Settings name once the framework answers, which the helper's start
 /// proves; until then, and when it has none, the model stands.
-fn name_device(vertical: &ApkRuntimeVertical) {
+fn name_device(vertical: &RuntimeVertical) {
     if let Some(name) = device_name()
         && let Err(failed) = vertical.set_device_name(name)
     {
@@ -1118,7 +1126,7 @@ struct MagiskHostControl {
     lease: Arc<LifetimeLease>,
     recovery_proof: RecoveryProof,
     cleanup_watch: CleanupWatch,
-    capabilities: ApkCapabilityPort,
+    capabilities: RuntimeCapabilityPort,
 }
 
 impl HostControlPort for MagiskHostControl {
@@ -1206,7 +1214,7 @@ impl HostControlPort for MagiskHostControl {
 }
 
 fn register(
-    vertical: &ApkRuntimeVertical,
+    vertical: &RuntimeVertical,
     key: &str,
     state: CapabilityState,
     reason: Option<&str>,

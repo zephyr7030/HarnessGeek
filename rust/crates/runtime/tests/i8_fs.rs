@@ -5,31 +5,21 @@ use contract::{
     FilesystemWriteInput, GrantFacts, ManageOperation, ReadSource, Replacement, RuntimeHost,
     RuntimeReadiness, UuidV4,
 };
-use domain::{
-    AdmissionFence, CapabilityContext, Preflight, Provider, ProviderGenerations, ResolverFacts,
-};
+use domain::{AdmissionFence, CapabilityContext, Provider, ProviderGenerations, ResolverFacts};
 use runtime::{
     AdmittedExecution, CapabilitySnapshot, CompositeExecutionSurface, ExecutionOutcome,
-    ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemCandidate, FilesystemFrameworkPort,
-    FilesystemFrameworkSource, FilesystemKernel, FilesystemPreflightPort,
-    FilesystemPrimitiveMetadata, FilesystemPrimitivePort, NativeFilesystemExecutionSurface,
-    ProviderToken, RecoveryProof, RuntimeCore,
+    ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemFrameworkPort,
+    FilesystemFrameworkSource, FilesystemKernel, NativeFilesystemExecutionSurface, ProviderToken,
+    RecoveryProof, RuntimeCore,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
-    filesystem_preflight, resolve_filesystem_executor,
+    resolve_filesystem_executor,
 };
 use sha2::Digest as _;
-#[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
-    cell::RefCell,
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     thread,
 };
 
@@ -102,12 +92,12 @@ async fn i8_fs_g01_canonical_ingress_dispatches_content_read_to_the_framework_ha
     let source = fixture.root.join("content.txt");
     fs::write(&source, b"content-bridge").unwrap();
     let artifacts = FakeArtifacts::default();
-    let capabilities = FakeCapabilities::new(capability(RuntimeHost::ApkRuntime));
+    let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
     let filesystem = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
         artifacts.clone(),
         capabilities.clone(),
-        ProviderToken::AppNative,
+        ProviderToken::MagiskNative,
     )
     .with_framework(FixtureFrameworkPort { source });
     let core = RuntimeCore::new(
@@ -154,12 +144,12 @@ async fn i8_fs_g01_canonical_ingress_dispatches_content_read_to_the_framework_ha
 async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_data_ref_semantics() {
     let fixture = Fixture::new("canonical-path");
     let artifacts = FakeArtifacts::default();
-    let capabilities = FakeCapabilities::new(capability(RuntimeHost::ApkRuntime));
+    let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
     let filesystem = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
         artifacts.clone(),
         capabilities.clone(),
-        ProviderToken::AppNative,
+        ProviderToken::MagiskNative,
     );
     let core = RuntimeCore::new(
         FakePersistence::default(),
@@ -318,7 +308,7 @@ async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_data_ref_semant
 
 #[test]
 fn i8_fs_g03_i5_proof_only_filesystem_vertical_is_absent() {
-    let vertical = runtime::ApkRuntimeVertical::new(runtime::VerticalEnvironment {
+    let vertical = runtime::RuntimeVertical::new(runtime::VerticalEnvironment {
         sdk_int: 35,
         abi: "arm64-v8a".to_owned(),
         timezone: "UTC".to_owned(),
@@ -355,64 +345,53 @@ fn i8_fs_g03_i5_proof_only_filesystem_vertical_is_absent() {
 }
 
 #[tokio::test]
-async fn i8_fs_g04_apk_and_magisk_hosts_execute_one_filesystem_semantics_without_fallback() {
-    for (host, provider) in [
-        (RuntimeHost::ApkRuntime, ProviderToken::AppNative),
-        (RuntimeHost::MagiskBackend, ProviderToken::MagiskNative),
-    ] {
-        let fixture = Fixture::new(match host {
-            RuntimeHost::ApkRuntime => "single-app-handler",
-            RuntimeHost::MagiskBackend => "single-magisk-handler",
-        });
-        let source = fixture.root.join("source.txt");
-        fs::write(&source, b"same-semantics").unwrap();
-        let artifacts = FakeArtifacts::default();
-        let capabilities = FakeCapabilities::new(capability(host));
-        let filesystem = NativeFilesystemExecutionSurface::new(
-            fixture.root.clone(),
-            artifacts.clone(),
-            capabilities.clone(),
-            provider,
-        );
-        let core = RuntimeCore::new(
-            FakePersistence::default(),
-            artifacts,
-            CompositeExecutionSurface::new(filesystem),
-            capabilities,
-            FakeHostControl::new(RecoveryProof::Clean),
-        );
-        let request = serde_json::json!({
-            "protocol_version": 1,
-            "request_id": match host {
-                RuntimeHost::ApkRuntime => "10000000-0000-4000-8000-000000000041",
-                RuntimeHost::MagiskBackend => "10000000-0000-4000-8000-000000000042",
-            },
-            "payload": {
-                "tool": "filesystem",
-                "action": "read",
-                "input": {
-                    "target": {"type": "path", "value": source.to_string_lossy()},
-                    "offset": 0,
-                    "max_bytes": 64,
-                    "encoding": "utf8"
-                }
+async fn i8_fs_g04_magisk_host_executes_one_filesystem_semantics_without_fallback() {
+    let fixture = Fixture::new("single-magisk-handler");
+    let source = fixture.root.join("source.txt");
+    fs::write(&source, b"same-semantics").unwrap();
+    let artifacts = FakeArtifacts::default();
+    let capabilities = FakeCapabilities::new(capability(RuntimeHost::MagiskBackend));
+    let filesystem = NativeFilesystemExecutionSurface::new(
+        fixture.root.clone(),
+        artifacts.clone(),
+        capabilities.clone(),
+        ProviderToken::MagiskNative,
+    );
+    let core = RuntimeCore::new(
+        FakePersistence::default(),
+        artifacts,
+        CompositeExecutionSurface::new(filesystem),
+        capabilities,
+        FakeHostControl::new(RecoveryProof::Clean),
+    );
+    let request = serde_json::json!({
+        "protocol_version": 1,
+        "request_id": "10000000-0000-4000-8000-000000000042",
+        "payload": {
+            "tool": "filesystem",
+            "action": "read",
+            "input": {
+                "target": {"type": "path", "value": source.to_string_lossy()},
+                "offset": 0,
+                "max_bytes": 64,
+                "encoding": "utf8"
             }
-        });
-        let response: serde_json::Value = serde_json::from_slice(
-            &runtime::submit_public(
-                &core,
-                &serde_json::to_vec(&request).unwrap(),
-                "2026-09-12T00:00:00.000Z".to_owned(),
-                1_789_171_200_000,
-                true,
-                |_| async { panic!("filesystem escaped its canonical ingress handler") },
-            )
-            .await,
+        }
+    });
+    let response: serde_json::Value = serde_json::from_slice(
+        &runtime::submit_public(
+            &core,
+            &serde_json::to_vec(&request).unwrap(),
+            "2026-09-12T00:00:00.000Z".to_owned(),
+            1_789_171_200_000,
+            true,
+            |_| async { panic!("filesystem escaped its canonical ingress handler") },
         )
-        .unwrap();
-        assert_eq!(response["outcome"], "success");
-        assert_eq!(response["result"]["data"], "same-semantics");
-    }
+        .await,
+    )
+    .unwrap();
+    assert_eq!(response["outcome"], "success");
+    assert_eq!(response["result"]["data"], "same-semantics");
 }
 
 #[cfg(windows)]
@@ -436,423 +415,27 @@ fn i8_fs_g06_architecture_gate_rejects_both_forbidden_filesystem_boundaries() {
     assert!(status.success());
 }
 
-#[derive(Clone, Copy)]
-struct FixturePrimitivePort;
-
-impl FilesystemPrimitivePort for FixturePrimitivePort {
-    fn lstat(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &std::path::Path,
-    ) -> Result<FilesystemPrimitiveMetadata, domain::DomainError> {
-        let metadata = fs::symlink_metadata(path).map_err(fixture_fs_error)?;
-        #[cfg(unix)]
-        let mode = metadata.mode();
-        #[cfg(not(unix))]
-        let mode = if metadata.is_dir() {
-            0o040000
-        } else {
-            0o100000
-        };
-        Ok(FilesystemPrimitiveMetadata {
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(not(unix))]
-            device: 0,
-            #[cfg(unix)]
-            inode: metadata.ino(),
-            #[cfg(not(unix))]
-            inode: 0,
-            mode,
-            #[cfg(unix)]
-            uid: metadata.uid(),
-            #[cfg(not(unix))]
-            uid: 0,
-            #[cfg(unix)]
-            gid: metadata.gid(),
-            #[cfg(not(unix))]
-            gid: 0,
-            size: metadata.len(),
-            modified_at_epoch_seconds: 0,
-            selinux_context: fixture_selinux_context(path)?,
-        })
-    }
-
-    fn open_read(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &std::path::Path,
-    ) -> Result<fs::File, domain::DomainError> {
-        #[cfg(windows)]
-        if path.is_dir() {
-            use std::os::windows::fs::OpenOptionsExt;
-            return OpenOptions::new()
-                .read(true)
-                .custom_flags(0x0200_0000)
-                .open(path)
-                .map_err(fixture_fs_error);
-        }
-        fs::File::open(path).map_err(fixture_fs_error)
-    }
-
-    fn read_directory(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-        cookie: u64,
-        limit: usize,
-    ) -> Result<runtime::FilesystemPrimitiveDirectoryPage, domain::DomainError> {
-        if path.to_string_lossy().ends_with(std::path::MAIN_SEPARATOR) {
-            return Err(domain::DomainError::new(
-                contract::ErrorCode::InvalidArgument,
-                "fixture directory path has a trailing separator",
-            ));
-        }
-        let mut names = fs::read_dir(path)
-            .map_err(fixture_fs_error)?
-            .map(|entry| {
-                entry
-                    .map(|entry| entry.file_name())
-                    .map_err(fixture_fs_error)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        names.sort();
-        let start = usize::try_from(cookie).map_err(|_| {
-            domain::DomainError::new(
-                contract::ErrorCode::InvalidArgument,
-                "fixture directory cookie is invalid",
-            )
-        })?;
-        if start > names.len() || limit == 0 {
-            return Err(domain::DomainError::new(
-                contract::ErrorCode::InvalidArgument,
-                "fixture directory page is invalid",
-            ));
-        }
-        let end = start.saturating_add(limit).min(names.len());
-        Ok(runtime::FilesystemPrimitiveDirectoryPage {
-            names: names[start..end].to_vec(),
-            next_cookie: (end < names.len()).then_some(end as u64),
-        })
-    }
-
-    fn access_write_search(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        if path.is_dir() {
-            Ok(())
-        } else {
-            Err(domain::DomainError::new(
-                contract::ErrorCode::PermissionDenied,
-                "fixture directory is not writable",
-            ))
-        }
-    }
-
-    fn create_exclusive(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-        _mode: u32,
-    ) -> Result<fs::File, domain::DomainError> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(fixture_fs_error)
-    }
-
-    fn apply_metadata(
-        &self,
-        _execution: &AdmittedExecution,
-        file: &fs::File,
-        metadata: &FilesystemPrimitiveMetadata,
-    ) -> Result<(), domain::DomainError> {
-        #[cfg(unix)]
-        file.set_permissions(fs::Permissions::from_mode(metadata.mode & 0o7777))
-            .map_err(fixture_fs_error)?;
-        #[cfg(not(unix))]
-        let _ = (file, metadata);
-        Ok(())
-    }
-
-    fn rename_atomic(
-        &self,
-        _execution: &AdmittedExecution,
-        source: &Path,
-        destination: &Path,
-        exchange: bool,
-    ) -> Result<(), domain::DomainError> {
-        if !exchange {
-            return fs::rename(source, destination).map_err(fixture_fs_error);
-        }
-        let swap = source.with_file_name(".fixture-exchange");
-        fs::rename(source, &swap).map_err(fixture_fs_error)?;
-        if let Err(error) = fs::rename(destination, source) {
-            let _ = fs::rename(&swap, source);
-            return Err(fixture_fs_error(error));
-        }
-        if let Err(error) = fs::rename(&swap, destination) {
-            let _ = fs::rename(source, destination);
-            let _ = fs::rename(&swap, source);
-            return Err(fixture_fs_error(error));
-        }
-        Ok(())
-    }
-
-    fn fsync_directory(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        #[cfg(windows)]
-        {
-            let _ = (execution, path);
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        self.open_read(execution, path)?
-            .sync_all()
-            .map_err(fixture_fs_error)
-    }
-
-    fn mkdir(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-        _mode: u32,
-    ) -> Result<(), domain::DomainError> {
-        fs::create_dir(path).map_err(fixture_fs_error)
-    }
-
-    fn unlink(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        let metadata = fs::symlink_metadata(path).map_err(fixture_fs_error)?;
-        if metadata.is_dir() {
-            fs::remove_dir(path).map_err(fixture_fs_error)
-        } else {
-            fs::remove_file(path).map_err(fixture_fs_error)
-        }
-    }
-
-    fn readlink(
-        &self,
-        _execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<PathBuf, domain::DomainError> {
-        fs::read_link(path).map_err(fixture_fs_error)
-    }
-
-    fn symlink(
-        &self,
-        _execution: &AdmittedExecution,
-        target: &Path,
-        destination: &Path,
-    ) -> Result<(), domain::DomainError> {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, destination).map_err(fixture_fs_error)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (target, destination);
-            Err(domain::DomainError::new(
-                contract::ErrorCode::Unsupported,
-                "fixture symlink is unsupported",
-            ))
-        }
-    }
-}
-
-#[cfg(any(target_os = "android", target_os = "linux"))]
-fn fixture_selinux_context(path: &Path) -> Result<Option<Vec<u8>>, domain::DomainError> {
-    use rustix::{fs::lgetxattr, io::Errno};
-    let mut value = vec![0_u8; 4_096];
-    let length = match lgetxattr(path, "security.selinux", &mut value) {
-        Ok(length) => length,
-        Err(Errno::NODATA | Errno::NOTSUP) => return Ok(None),
-        Err(error) => {
-            return Err(fixture_fs_error(std::io::Error::from_raw_os_error(
-                error.raw_os_error(),
-            )));
-        }
-    };
-    value.truncate(length);
-    Ok(Some(value))
-}
-
-#[cfg(not(any(target_os = "android", target_os = "linux")))]
-fn fixture_selinux_context(_path: &Path) -> Result<Option<Vec<u8>>, domain::DomainError> {
-    Ok(None)
-}
-
-fn fixture_fs_error(error: std::io::Error) -> domain::DomainError {
-    let code = match error.kind() {
-        std::io::ErrorKind::NotFound => contract::ErrorCode::NotFound,
-        std::io::ErrorKind::AlreadyExists => contract::ErrorCode::AlreadyExists,
-        std::io::ErrorKind::PermissionDenied => contract::ErrorCode::PermissionDenied,
-        std::io::ErrorKind::DirectoryNotEmpty => contract::ErrorCode::NotEmpty,
-        _ => contract::ErrorCode::IoError,
-    };
-    domain::DomainError::new(code, "fixture filesystem failure")
-}
-
-#[derive(Clone, Copy)]
-struct CleanupFailurePrimitivePort;
-
-impl FilesystemPrimitivePort for CleanupFailurePrimitivePort {
-    fn lstat(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<FilesystemPrimitiveMetadata, domain::DomainError> {
-        FixturePrimitivePort.lstat(execution, path)
-    }
-
-    fn open_read(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<fs::File, domain::DomainError> {
-        FixturePrimitivePort.open_read(execution, path)
-    }
-
-    fn read_directory(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-        cookie: u64,
-        limit: usize,
-    ) -> Result<runtime::FilesystemPrimitiveDirectoryPage, domain::DomainError> {
-        FixturePrimitivePort.read_directory(execution, path, cookie, limit)
-    }
-
-    fn access_write_search(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        FixturePrimitivePort.access_write_search(execution, path)
-    }
-
-    fn create_exclusive(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-        mode: u32,
-    ) -> Result<fs::File, domain::DomainError> {
-        FixturePrimitivePort.create_exclusive(execution, path, mode)
-    }
-
-    fn rename_atomic(
-        &self,
-        _execution: &AdmittedExecution,
-        _source: &Path,
-        _destination: &Path,
-        _exchange: bool,
-    ) -> Result<(), domain::DomainError> {
-        Err(domain::DomainError::new(
-            contract::ErrorCode::IoError,
-            "fixture publication failed",
-        ))
-    }
-
-    fn unlink(
-        &self,
-        _execution: &AdmittedExecution,
-        _path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        Err(domain::DomainError::new(
-            contract::ErrorCode::PermissionDenied,
-            "fixture cleanup failed",
-        ))
-    }
-}
-
-#[derive(Clone)]
-struct DestinationRacePrimitivePort {
-    raced: Arc<AtomicBool>,
-}
-
-impl FilesystemPrimitivePort for DestinationRacePrimitivePort {
-    fn lstat(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<FilesystemPrimitiveMetadata, domain::DomainError> {
-        let mut metadata = FixturePrimitivePort.lstat(execution, path)?;
-        if path
-            .file_name()
-            .is_some_and(|name| name == "race-source.txt")
-            && fs::read(path).is_ok_and(|bytes| bytes == b"intruder")
-        {
-            // The race left a foreign object where the destination was. Its identity has to differ
-            // from the destination identity the operation captured, but a filesystem may hand the
-            // replacement the captured inode back (Windows reuses file ids, and a nearby inode
-            // collides with a +1 perturbation), which would make the replacement indistinguishable
-            // from an unchanged destination. Report an identity no filesystem hands out instead.
-            metadata.inode = u64::MAX;
-        }
-        Ok(metadata)
-    }
-
-    fn open_read(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<fs::File, domain::DomainError> {
-        FixturePrimitivePort.open_read(execution, path)
-    }
-
-    fn rename_atomic(
-        &self,
-        execution: &AdmittedExecution,
-        source: &Path,
-        destination: &Path,
-        exchange: bool,
-    ) -> Result<(), domain::DomainError> {
-        if exchange && !self.raced.swap(true, Ordering::SeqCst) {
-            fs::remove_file(destination).map_err(fixture_fs_error)?;
-            fs::write(destination, b"intruder").map_err(fixture_fs_error)?;
-        }
-        FixturePrimitivePort.rename_atomic(execution, source, destination, exchange)
-    }
-
-    fn fsync_directory(
-        &self,
-        execution: &AdmittedExecution,
-        path: &Path,
-    ) -> Result<(), domain::DomainError> {
-        FixturePrimitivePort.fsync_directory(execution, path)
-    }
-}
-
 #[tokio::test]
-async fn i8_fs_g02_app_framework_reuses_the_rust_read_kernel_under_the_admission_fence() {
+async fn i8_fs_g02_framework_adapter_reuses_the_rust_read_kernel_under_the_admission_fence() {
     let fixture = Fixture::new("framework-surface");
     let source = fixture.root.join("provider-bytes");
     fs::write(&source, b"abcdef").unwrap();
-    let snapshot = capability(RuntimeHost::ApkRuntime);
+    let snapshot = capability(RuntimeHost::MagiskBackend);
     let surface = NativeFilesystemExecutionSurface::new(
         fixture.root.clone(),
         FakeArtifacts::default(),
         FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
+        ProviderToken::MagiskNative,
     )
     .with_framework(FixtureFrameworkPort { source });
     let execution = AdmittedExecution {
         execution_id: uuid(80),
         task_id: None,
         executor: ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::AppFramework,
-            execution_class: contract::ExecutionClass::AndroidFramework,
-            capability_generation: snapshot.resolver_facts.generations.app_framework,
+            host: RuntimeHost::MagiskBackend,
+            provider: ProviderToken::MagiskNative,
+            execution_class: contract::ExecutionClass::Magisk,
+            capability_generation: snapshot.resolver_facts.generations.magisk_native,
             fence: contract::Fence {
                 runtime_epoch: snapshot.fence.runtime_epoch,
                 host_generation: snapshot.fence.host_generation,
@@ -911,163 +494,6 @@ fn i8_fs_g01_unknown_provider_size_still_reports_a_bounded_read_as_truncated() {
     assert_eq!(result.total_size, None);
     assert!(result.truncated);
     assert_eq!(result.sha256, None);
-}
-
-#[tokio::test]
-async fn i8_fs_g01_shizuku_primitive_read_reuses_the_admitted_rust_kernel() {
-    let fixture = Fixture::new("shizuku-surface");
-    let source = fixture.root.join("shell-readable");
-    fs::write(&source, b"shell-bytes").unwrap();
-    let snapshot = capability(RuntimeHost::ApkRuntime);
-    let surface = NativeFilesystemExecutionSurface::new(
-        fixture.root.clone(),
-        FakeArtifacts::default(),
-        FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
-    )
-    .with_primitives(FixturePrimitivePort);
-    let call = FilesystemCall::Read(FilesystemReadInput {
-        source: ReadSource::Target {
-            target: FileTarget {
-                target_type: FileTargetType::Path,
-                value: source.to_string_lossy().into_owned(),
-            },
-        },
-        offset: 6,
-        max_bytes: 5,
-        encoding: DataEncoding::Utf8,
-    });
-    assert_eq!(
-        surface
-            .preflight(FilesystemCandidate::Shizuku, &call)
-            .unwrap(),
-        Preflight::Positive
-    );
-    let execution = AdmittedExecution {
-        execution_id: uuid(81),
-        task_id: None,
-        executor: ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::Shizuku,
-            execution_class: contract::ExecutionClass::Shizuku,
-            capability_generation: snapshot.resolver_facts.generations.shizuku,
-            fence: contract::Fence {
-                runtime_epoch: snapshot.fence.runtime_epoch,
-                host_generation: snapshot.fence.host_generation,
-                runtime_instance_id: snapshot.fence.runtime_instance_id,
-            },
-        },
-        payload: ExecutionPayload::FilesystemCall(call),
-    };
-
-    let completion = surface.claim_and_start(execution).await.unwrap();
-    let ExecutionOutcome::SynchronousCompleted { result, .. } = completion.outcome else {
-        panic!("Shizuku read did not complete synchronously")
-    };
-    let result: contract::FilesystemReadResult = serde_json::from_value(result).unwrap();
-    assert_eq!(result.data.as_deref(), Some("bytes"));
-    assert_eq!(result.total_size, Some(11));
-}
-
-#[tokio::test]
-async fn i8_fs_g01_shizuku_write_uses_exclusive_temp_and_atomic_publication() {
-    let fixture = Fixture::new("shizuku-write");
-    let snapshot = capability(RuntimeHost::ApkRuntime);
-    let surface = NativeFilesystemExecutionSurface::new(
-        fixture.root.clone(),
-        FakeArtifacts::default(),
-        FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
-    )
-    .with_primitives(FixturePrimitivePort);
-    let target = fixture.target("published.txt");
-    let create = FilesystemCall::Write(FilesystemWriteInput::Create {
-        target: target.clone(),
-        content: "first".to_owned(),
-        encoding: DataEncoding::Utf8,
-    });
-    assert_eq!(
-        surface
-            .preflight(FilesystemCandidate::Shizuku, &create)
-            .unwrap(),
-        Preflight::Positive
-    );
-    let completion = surface
-        .claim_and_start(shizuku_execution(&snapshot, 82, None, create.clone()))
-        .await
-        .unwrap();
-    assert!(completion.cleanup_verified);
-    assert!(matches!(
-        completion.outcome,
-        ExecutionOutcome::SynchronousCompleted { .. }
-    ));
-    assert_eq!(
-        fs::read(fixture.root.join("published.txt")).unwrap(),
-        b"first"
-    );
-
-    let replace = FilesystemCall::Write(FilesystemWriteInput::Replace {
-        target: target.clone(),
-        content: "second".to_owned(),
-        encoding: DataEncoding::Utf8,
-    });
-    let completion = surface
-        .claim_and_start(shizuku_execution(&snapshot, 83, None, replace))
-        .await
-        .unwrap();
-    assert!(completion.cleanup_verified);
-    assert_eq!(
-        fs::read(fixture.root.join("published.txt")).unwrap(),
-        b"second"
-    );
-
-    let collision = surface
-        .claim_and_start(shizuku_execution(&snapshot, 84, None, create))
-        .await
-        .unwrap_err();
-    assert_eq!(collision.error.code, contract::ErrorCode::AlreadyExists);
-    assert!(collision.cleanup_verified);
-    assert_eq!(
-        fs::read(fixture.root.join("published.txt")).unwrap(),
-        b"second"
-    );
-    assert!(fs::read_dir(&fixture.root).unwrap().all(|entry| {
-        !entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .contains("harnessgeek")
-    }));
-}
-
-#[test]
-fn i8_fs_g05_preflight_keeps_an_observed_conflict_on_its_identity_without_mutation() {
-    let fixture = Fixture::new("preflight-destination");
-    fs::write(fixture.root.join("existing"), b"keep").unwrap();
-
-    let calls = [
-        FilesystemCall::Write(FilesystemWriteInput::Create {
-            target: fixture.target("existing"),
-            content: "replacement".to_owned(),
-            encoding: DataEncoding::Utf8,
-        }),
-        FilesystemCall::Manage(FilesystemManageInput::Mkdir {
-            target: fixture.target("existing"),
-            parents: false,
-        }),
-        FilesystemCall::Download(FilesystemDownloadInput {
-            url: "https://example.invalid/value".to_owned(),
-            destination: fixture.target("existing"),
-            overwrite: false,
-            timeout_ms: 5_000,
-        }),
-    ];
-
-    // The App sees the conflict, so it stays the executor and the operation reports it.
-    for call in calls {
-        assert_eq!(filesystem_preflight(&call).unwrap(), Preflight::Positive);
-        assert_eq!(fs::read(fixture.root.join("existing")).unwrap(), b"keep");
-    }
 }
 
 fn http_response(
@@ -1235,30 +661,6 @@ fn uuid(value: u64) -> UuidV4 {
     UuidV4::parse(format!("10000000-0000-4000-8000-{value:012x}")).unwrap()
 }
 
-fn shizuku_execution(
-    snapshot: &CapabilitySnapshot,
-    id: u64,
-    task_id: Option<UuidV4>,
-    call: FilesystemCall,
-) -> AdmittedExecution {
-    AdmittedExecution {
-        execution_id: uuid(id),
-        task_id,
-        executor: ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::Shizuku,
-            execution_class: contract::ExecutionClass::Shizuku,
-            capability_generation: snapshot.resolver_facts.generations.shizuku,
-            fence: contract::Fence {
-                runtime_epoch: snapshot.fence.runtime_epoch.clone(),
-                host_generation: snapshot.fence.host_generation,
-                runtime_instance_id: snapshot.fence.runtime_instance_id.clone(),
-            },
-        },
-        payload: ExecutionPayload::FilesystemCall(call),
-    }
-}
-
 fn available() -> Availability {
     Availability {
         state: CapabilityState::Available,
@@ -1272,11 +674,6 @@ fn capability(host: RuntimeHost) -> CapabilitySnapshot {
         grants: GrantFacts {
             android_local_network: grant.clone(),
             android_notifications: grant.clone(),
-            android_notification_listener: grant.clone(),
-            automation_exact_alarm: grant.clone(),
-            visual_accessibility: grant.clone(),
-            visual_media_projection_session: grant.clone(),
-            shizuku_shell: grant.clone(),
             magisk_module: grant.clone(),
             magisk_root: grant.clone(),
             magisk_framework: grant.clone(),
@@ -1284,37 +681,22 @@ fn capability(host: RuntimeHost) -> CapabilitySnapshot {
             magisk_clipboard: grant.clone(),
             magisk_notifications: grant.clone(),
             magisk_wake_alarm: grant.clone(),
-            execution_app_guard: grant.clone(),
-            execution_shell_guard: grant.clone(),
             execution_root_guard: grant,
         },
         context: CapabilityContext {
             sdk_int: 37,
             host,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: CapabilityState::Available,
         },
         resolver_facts: ResolverFacts {
-            app_native: CapabilityState::Available,
-            app_framework: CapabilityState::Available,
-            shizuku: CapabilityState::Available,
             magisk_native: CapabilityState::Available,
             magisk_framework: CapabilityState::Available,
             magisk_launch: CapabilityState::Available,
             magisk_clipboard: CapabilityState::Available,
             magisk_notifications: CapabilityState::Available,
-            accessibility: CapabilityState::Available,
-            media_projection: CapabilityState::Available,
-            notification_listener: CapabilityState::Available,
             generations: ProviderGenerations {
-                app_native: 11,
-                app_framework: 12,
-                shizuku: 13,
                 magisk_native: 14,
                 magisk_framework: 15,
-                accessibility: 16,
-                media_projection: 17,
-                notification_listener: 18,
             },
         },
         fence: AdmissionFence {
@@ -1322,26 +704,6 @@ fn capability(host: RuntimeHost) -> CapabilitySnapshot {
             host_generation: 2,
             runtime_instance_id: uuid(2),
         },
-    }
-}
-
-struct RecordingPreflight {
-    app: Preflight,
-    shizuku: Preflight,
-    calls: RefCell<Vec<FilesystemCandidate>>,
-}
-
-impl FilesystemPreflightPort for RecordingPreflight {
-    fn preflight(
-        &self,
-        candidate: FilesystemCandidate,
-        _call: &FilesystemCall,
-    ) -> Result<Preflight, domain::DomainError> {
-        self.calls.borrow_mut().push(candidate);
-        Ok(match candidate {
-            FilesystemCandidate::App => self.app,
-            FilesystemCandidate::Shizuku => self.shizuku,
-        })
     }
 }
 
@@ -1392,54 +754,15 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
     ];
 
     for call in &path_calls {
-        let preflight = RecordingPreflight {
-            app: Preflight::Negative,
-            shizuku: Preflight::Positive,
-            calls: RefCell::new(Vec::new()),
-        };
         let executor =
-            resolve_filesystem_executor(&capability(RuntimeHost::ApkRuntime), &preflight, call)
-                .unwrap()
-                .unwrap();
-        assert_eq!(executor.provider(), Provider::Shizuku);
-        assert_eq!(
-            preflight.calls.into_inner(),
-            [FilesystemCandidate::App, FilesystemCandidate::Shizuku]
-        );
-
-        let preflight = RecordingPreflight {
-            app: Preflight::Positive,
-            shizuku: Preflight::Positive,
-            calls: RefCell::new(Vec::new()),
-        };
-        let executor =
-            resolve_filesystem_executor(&capability(RuntimeHost::ApkRuntime), &preflight, call)
-                .unwrap()
-                .unwrap();
-        assert_eq!(executor.provider(), Provider::AppNative);
-        assert_eq!(preflight.calls.into_inner(), [FilesystemCandidate::App]);
-
-        let preflight = RecordingPreflight {
-            app: Preflight::Unknown,
-            shizuku: Preflight::Unknown,
-            calls: RefCell::new(Vec::new()),
-        };
-        let executor =
-            resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &preflight, call)
+            resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), call)
                 .unwrap()
                 .unwrap();
         assert_eq!(executor.provider(), Provider::MagiskNative);
-        assert!(preflight.calls.into_inner().is_empty());
     }
 
-    let preflight = RecordingPreflight {
-        app: Preflight::Positive,
-        shizuku: Preflight::Positive,
-        calls: RefCell::new(Vec::new()),
-    };
     let content_executor = resolve_filesystem_executor(
         &capability(RuntimeHost::MagiskBackend),
-        &preflight,
         &FilesystemCall::Inspect(FilesystemInspectInput {
             target: content.clone(),
             recursive: false,
@@ -1450,15 +773,9 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
     .unwrap()
     .unwrap();
     assert_eq!(content_executor.provider(), Provider::MagiskNative);
-    assert!(preflight.calls.into_inner().is_empty());
 
     let unsupported = resolve_filesystem_executor(
-        &capability(RuntimeHost::ApkRuntime),
-        &RecordingPreflight {
-            app: Preflight::Positive,
-            shizuku: Preflight::Positive,
-            calls: RefCell::new(Vec::new()),
-        },
+        &capability(RuntimeHost::MagiskBackend),
         &FilesystemCall::Write(FilesystemWriteInput::Create {
             target: content,
             content: "value".to_owned(),
@@ -1476,21 +793,11 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
         max_bytes: 64,
         encoding: DataEncoding::Utf8,
     });
-    let no_preflight = RecordingPreflight {
-        app: Preflight::Positive,
-        shizuku: Preflight::Positive,
-        calls: RefCell::new(Vec::new()),
-    };
     assert!(
-        resolve_filesystem_executor(
-            &capability(RuntimeHost::ApkRuntime),
-            &no_preflight,
-            &data_ref,
-        )
-        .unwrap()
-        .is_none()
+        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &data_ref)
+            .unwrap()
+            .is_none()
     );
-    assert!(no_preflight.calls.into_inner().is_empty());
 
     let shared = FilesystemCall::Inspect(FilesystemInspectInput {
         target: FileTarget {
@@ -1501,34 +808,11 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
         max_depth: 1,
         max_entries: 200,
     });
-    let shared_preflight = RecordingPreflight {
-        app: Preflight::Negative,
-        shizuku: Preflight::Negative,
-        calls: RefCell::new(Vec::new()),
-    };
-    let shared_executor = resolve_filesystem_executor(
-        &capability(RuntimeHost::ApkRuntime),
-        &shared_preflight,
-        &shared,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(shared_executor.provider(), Provider::Shizuku);
-    assert!(shared_preflight.calls.into_inner().is_empty());
-
-    let mut scoped_capability = capability(RuntimeHost::ApkRuntime);
-    scoped_capability.resolver_facts.shizuku = CapabilityState::Unavailable;
-    let scoped_preflight = RecordingPreflight {
-        app: Preflight::Negative,
-        shizuku: Preflight::Negative,
-        calls: RefCell::new(Vec::new()),
-    };
-    let scoped_executor =
-        resolve_filesystem_executor(&scoped_capability, &scoped_preflight, &shared)
+    let shared_executor =
+        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &shared)
             .unwrap()
             .unwrap();
-    assert_eq!(scoped_executor.provider(), Provider::AppNative);
-    assert!(scoped_preflight.calls.into_inner().is_empty());
+    assert_eq!(shared_executor.provider(), Provider::MagiskNative);
 
     let crossing = FilesystemCall::Manage(FilesystemManageInput::Copy {
         source: FileTarget {
@@ -1543,18 +827,11 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
         overwrite: false,
     });
     assert_eq!(
-        resolve_filesystem_executor(
-            &capability(RuntimeHost::ApkRuntime),
-            &RecordingPreflight {
-                app: Preflight::Positive,
-                shizuku: Preflight::Positive,
-                calls: RefCell::new(Vec::new()),
-            },
-            &crossing,
-        )
-        .unwrap_err()
-        .code,
-        contract::ErrorCode::Unsupported,
+        resolve_filesystem_executor(&capability(RuntimeHost::MagiskBackend), &crossing)
+            .unwrap()
+            .unwrap()
+            .provider(),
+        Provider::MagiskNative
     );
 }
 
@@ -1889,43 +1166,6 @@ fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication()
     );
 }
 
-#[tokio::test]
-async fn i8_fs_g01_shizuku_cleanup_failure_is_not_reported_as_verified() {
-    let fixture = Fixture::new("shizuku-cleanup-failure");
-    let snapshot = capability(RuntimeHost::ApkRuntime);
-    let surface = NativeFilesystemExecutionSurface::new(
-        fixture.root.clone(),
-        FakeArtifacts::default(),
-        FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
-    )
-    .with_primitives(CleanupFailurePrimitivePort);
-    let failure = surface
-        .claim_and_start(shizuku_execution(
-            &snapshot,
-            85,
-            None,
-            FilesystemCall::Write(FilesystemWriteInput::Create {
-                target: fixture.target("unpublished.txt"),
-                content: "value".to_owned(),
-                encoding: DataEncoding::Utf8,
-            }),
-        ))
-        .await
-        .unwrap_err();
-
-    assert_eq!(failure.error.code, contract::ErrorCode::IoError);
-    assert!(!failure.cleanup_verified);
-    assert!(!fixture.root.join("unpublished.txt").exists());
-    assert!(fs::read_dir(&fixture.root).unwrap().any(|entry| {
-        entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .contains("harnessgeek")
-    }));
-}
-
 #[test]
 fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
     let fixture = Fixture::new("self-descendant");
@@ -1961,87 +1201,6 @@ fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
         fs::read(fixture.root.join("tree/moved/keep.txt")).unwrap(),
         b"keep"
     );
-}
-
-#[tokio::test]
-async fn i8_fs_g01_shizuku_move_cannot_replace_a_directory_without_recursive_delete_authority() {
-    let fixture = Fixture::new("shizuku-move-directory-replacement");
-    let source = fixture.root.join("source.txt");
-    let destination = fixture.root.join("destination");
-    fs::write(&source, b"source").unwrap();
-    fs::create_dir(&destination).unwrap();
-    fs::write(destination.join("keep.txt"), b"keep").unwrap();
-    let snapshot = capability(RuntimeHost::ApkRuntime);
-    let surface = NativeFilesystemExecutionSurface::new(
-        fixture.root.clone(),
-        FakeArtifacts::default(),
-        FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
-    )
-    .with_primitives(FixturePrimitivePort);
-
-    let failure = surface
-        .claim_and_start(shizuku_execution(
-            &snapshot,
-            86,
-            None,
-            FilesystemCall::Manage(FilesystemManageInput::Move {
-                source: fixture.target("source.txt"),
-                destination: fixture.target("destination"),
-                recursive: false,
-                overwrite: true,
-            }),
-        ))
-        .await
-        .unwrap_err();
-
-    assert_eq!(failure.error.code, contract::ErrorCode::Unsupported);
-    assert_eq!(fs::read(source).unwrap(), b"source");
-    assert_eq!(fs::read(destination.join("keep.txt")).unwrap(), b"keep");
-}
-
-#[tokio::test]
-async fn i8_fs_g01_shizuku_replacement_rolls_back_when_destination_identity_changes() {
-    let fixture = Fixture::new("shizuku-replacement-race");
-    let source = fixture.root.join("race-source.txt");
-    let destination = fixture.root.join("race-destination.txt");
-    fs::write(&source, b"source").unwrap();
-    fs::write(&destination, b"destination").unwrap();
-    let snapshot = capability(RuntimeHost::ApkRuntime);
-    let surface = NativeFilesystemExecutionSurface::new(
-        fixture.root.clone(),
-        FakeArtifacts::default(),
-        FakeCapabilities::new(snapshot.clone()),
-        ProviderToken::AppNative,
-    )
-    .with_primitives(DestinationRacePrimitivePort {
-        raced: Arc::new(AtomicBool::new(false)),
-    });
-
-    let failure = surface
-        .claim_and_start(shizuku_execution(
-            &snapshot,
-            87,
-            None,
-            FilesystemCall::Manage(FilesystemManageInput::Move {
-                source: fixture.target("race-source.txt"),
-                destination: fixture.target("race-destination.txt"),
-                recursive: false,
-                overwrite: true,
-            }),
-        ))
-        .await
-        .unwrap_err();
-
-    assert_eq!(
-        failure.error.code,
-        contract::ErrorCode::IoError,
-        "identity-change rollback reported: {}",
-        failure.error.reason
-    );
-    assert!(failure.cleanup_verified);
-    assert_eq!(fs::read(source).unwrap(), b"source");
-    assert_eq!(fs::read(destination).unwrap(), b"intruder");
 }
 
 #[test]
@@ -2103,9 +1262,9 @@ fn framework_execution(
         task_id: None,
         executor: ExecutorRecord {
             host: snapshot.context.host,
-            provider: ProviderToken::AppFramework,
-            execution_class: contract::ExecutionClass::AndroidFramework,
-            capability_generation: snapshot.resolver_facts.generations.app_framework,
+            provider: ProviderToken::MagiskNative,
+            execution_class: contract::ExecutionClass::Magisk,
+            capability_generation: snapshot.resolver_facts.generations.magisk_native,
             fence: contract::Fence {
                 runtime_epoch: snapshot.fence.runtime_epoch.clone(),
                 host_generation: snapshot.fence.host_generation,
@@ -2127,13 +1286,8 @@ fn i8_fs_g02_magisk_content_route_follows_the_root_provider() {
         max_depth: 1,
         max_entries: 200,
     });
-    let preflight = || RecordingPreflight {
-        app: Preflight::Unknown,
-        shizuku: Preflight::Unknown,
-        calls: RefCell::new(Vec::new()),
-    };
     let rooted = capability(RuntimeHost::MagiskBackend);
-    let executor = resolve_filesystem_executor(&rooted, &preflight(), &call)
+    let executor = resolve_filesystem_executor(&rooted, &call)
         .unwrap()
         .unwrap();
     assert_eq!(executor.provider(), Provider::MagiskNative);
@@ -2142,22 +1296,10 @@ fn i8_fs_g02_magisk_content_route_follows_the_root_provider() {
         rooted.resolver_facts.generations.magisk_native
     );
 
-    // The App surface plays no part on the root host, so its absence changes nothing and the
-    // root provider's absence is the only loss.
-    let mut without_app = rooted.clone();
-    without_app.context.app_execution_surface = CapabilityState::Unavailable;
-    without_app.resolver_facts.app_framework = CapabilityState::Unavailable;
-    assert_eq!(
-        resolve_filesystem_executor(&without_app, &preflight(), &call)
-            .unwrap()
-            .unwrap()
-            .provider(),
-        Provider::MagiskNative
-    );
     let mut without_root = rooted;
     without_root.resolver_facts.magisk_native = CapabilityState::Unavailable;
     assert_eq!(
-        resolve_filesystem_executor(&without_root, &preflight(), &call)
+        resolve_filesystem_executor(&without_root, &call)
             .unwrap_err()
             .code,
         contract::ErrorCode::CapabilityUnavailable

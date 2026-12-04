@@ -42,7 +42,7 @@ try {
     Write-Fixture 'rust/crates/runtime/src/ingress.rs' 'pub fn submit_public() {}'
     Write-Fixture 'rust/crates/runtime/src/execution.rs' 'pub struct CompositeExecutionSurface;'
     Write-Fixture 'rust/crates/runtime/src/vertical.rs' 'pub fn runtime_vertical_probe() {}'
-    Write-Fixture 'rust/crates/runtime/src/filesystem.rs' 'pub fn filesystem_preflight() {}'
+    Write-Fixture 'rust/crates/runtime/src/filesystem.rs' 'pub fn filesystem_executor_request() {}'
     Write-Fixture 'rust/crates/runtime/src/command.rs' $commandRuntime
     Write-Fixture 'rust/crates/persistence/src/recovery.rs' 'pub struct GuardRecoveryPlan; pub struct CleanGuardRecord;'
     Write-Fixture 'rust/crates/contract/src/common.rs' 'pub enum ErrorCode { InternalError }'

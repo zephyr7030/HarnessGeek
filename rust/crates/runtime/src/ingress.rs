@@ -1,6 +1,5 @@
 use crate::{
-    ArtifactPort, CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
-    PersistencePort, RuntimeCore,
+    ArtifactPort, CapabilityPort, ExecutionPort, HostControlPort, PersistencePort, RuntimeCore,
 };
 use contract::{ACTION_SPECS, ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId};
 use domain::DomainError;
@@ -31,7 +30,7 @@ pub async fn submit_public<P, A, E, C, H, F, Fut>(
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
     F: FnOnce(PublicRequest) -> Fut,

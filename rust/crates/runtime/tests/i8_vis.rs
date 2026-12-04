@@ -4,15 +4,13 @@ use contract::{
     Availability, CapabilityState, DisplayGeometry, ErrorCode, ForegroundFact, GrantFacts,
     ImageFormat, NodeBounds, RuntimeHost, RuntimeReadiness, UuidV4, VisualNode,
 };
-use domain::{
-    AdmissionFence, CapabilityContext, DomainError, Preflight, ProviderGenerations, ResolverFacts,
-};
+use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
     AdmittedExecution, ArtifactPort, CompositeExecutionSurface, ExecutionCancelOutcome,
-    ExecutionFailure, ExecutionPort, FilesystemCandidate, FilesystemPreflightPort,
-    LocalExecutionClaim, NativeVisualExecutionSurface, PortFuture, RecoveryProof, RuntimeCore,
-    VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot, VisualInteractionRequest,
-    VisualPrimitivePort, VisualSceneProof, VisualTarget, VisualTransformSource,
+    ExecutionFailure, ExecutionPort, LocalExecutionClaim, NativeVisualExecutionSurface, PortFuture,
+    RecoveryProof, RuntimeCore, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
+    VisualInteractionRequest, VisualPrimitivePort, VisualSceneProof, VisualTarget,
+    VisualTransformSource,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
     parse_privileged_hierarchy,
 };
@@ -33,55 +31,35 @@ const fn availability(state: CapabilityState) -> Availability {
     }
 }
 
-fn capability(shizuku: CapabilityState, accessibility: CapabilityState) -> CapabilitySnapshot {
+fn capability() -> CapabilitySnapshot {
     let available = CapabilityState::Available;
     CapabilitySnapshot {
         grants: GrantFacts {
             android_local_network: availability(available),
             android_notifications: availability(available),
-            android_notification_listener: availability(available),
-            automation_exact_alarm: availability(available),
-            visual_accessibility: availability(accessibility),
-            visual_media_projection_session: availability(available),
-            shizuku_shell: availability(shizuku),
-            magisk_module: availability(CapabilityState::Unavailable),
-            magisk_root: availability(CapabilityState::Unavailable),
-            magisk_framework: availability(CapabilityState::Unavailable),
-            magisk_launch: availability(CapabilityState::Unavailable),
-            magisk_clipboard: availability(CapabilityState::Unavailable),
-            magisk_notifications: availability(CapabilityState::Unavailable),
-            magisk_wake_alarm: availability(CapabilityState::Unavailable),
-            execution_app_guard: availability(available),
-            execution_shell_guard: availability(available),
-            execution_root_guard: availability(CapabilityState::Unavailable),
+            magisk_module: availability(available),
+            magisk_root: availability(available),
+            magisk_framework: availability(available),
+            magisk_launch: availability(available),
+            magisk_clipboard: availability(available),
+            magisk_notifications: availability(available),
+            magisk_wake_alarm: availability(available),
+            execution_root_guard: availability(available),
         },
         context: CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: available,
         },
         resolver_facts: ResolverFacts {
-            app_native: available,
-            app_framework: available,
-            shizuku,
-            magisk_native: CapabilityState::Unavailable,
-            magisk_framework: CapabilityState::Unavailable,
-            magisk_launch: CapabilityState::Unavailable,
-            magisk_clipboard: CapabilityState::Unavailable,
-            magisk_notifications: CapabilityState::Unavailable,
-            accessibility,
-            media_projection: available,
-            notification_listener: available,
+            magisk_native: available,
+            magisk_framework: available,
+            magisk_launch: available,
+            magisk_clipboard: available,
+            magisk_notifications: available,
             generations: ProviderGenerations {
-                app_native: 4,
-                app_framework: 4,
-                shizuku: 9,
-                magisk_native: 0,
-                magisk_framework: 0,
-                accessibility: 11,
-                media_projection: 12,
-                notification_listener: 13,
+                magisk_native: 14,
+                magisk_framework: 15,
             },
         },
         fence: AdmissionFence {
@@ -96,19 +74,6 @@ use runtime::CapabilitySnapshot;
 
 #[derive(Clone, Default)]
 struct NoFilesystem;
-
-impl FilesystemPreflightPort for NoFilesystem {
-    fn preflight(
-        &self,
-        candidate: FilesystemCandidate,
-        _call: &contract::FilesystemCall,
-    ) -> Result<Preflight, DomainError> {
-        Ok(match candidate {
-            FilesystemCandidate::App => Preflight::Positive,
-            FilesystemCandidate::Shizuku => Preflight::Unknown,
-        })
-    }
-}
 
 impl ExecutionPort for NoFilesystem {
     fn claim_and_start<'a>(
@@ -175,10 +140,6 @@ impl FixtureVisualPort {
         self.state.lock().unwrap().part_display_generation = 8;
     }
 
-    fn fail_scene_proof(&self) {
-        self.state.lock().unwrap().stale_interaction = true;
-    }
-
     fn change_scene(&self) {
         self.state.lock().unwrap().stale_interaction = true;
     }
@@ -204,9 +165,8 @@ fn png() -> Vec<u8> {
     b"\x89PNG\r\n\x1a\nfixture".to_vec()
 }
 
-fn node(node_ref: Option<String>) -> VisualNode {
+fn node() -> VisualNode {
     VisualNode {
-        node_ref,
         text: Some("Settings".to_owned()),
         content_description: None,
         resource_id: Some("android:id/title".to_owned()),
@@ -264,7 +224,7 @@ impl VisualPrimitivePort for FixtureVisualPort {
         &self,
         execution: &AdmittedExecution,
         _admitted: &VisualDisplaySnapshot,
-        observation_id: &UuidV4,
+        _observation_id: &UuidV4,
         _max_nodes: u32,
         _claim: &LocalExecutionClaim,
     ) -> Result<VisualHierarchySnapshot, ExecutionFailure> {
@@ -276,28 +236,16 @@ impl VisualPrimitivePort for FixtureVisualPort {
                 cleanup_verified: false,
             });
         }
-        let accessibility = execution.executor.provider == runtime::ProviderToken::Accessibility;
         Ok(VisualHierarchySnapshot {
             display: display(state.part_display_generation),
             foreground: Some(ForegroundFact {
                 package: Some("com.android.settings".to_owned()),
                 activity: None,
             }),
-            nodes: vec![node(
-                accessibility.then(|| format!("dbnode:{}:1", observation_id.as_str())),
-            )],
+            nodes: vec![node()],
             truncated: false,
-            proof: if accessibility {
-                VisualSceneProof::Accessibility {
-                    component_generation: 3,
-                    window_id: 9,
-                    scene_revision: 4,
-                    hierarchy_sha256: "a".repeat(64),
-                }
-            } else {
-                VisualSceneProof::Privileged {
-                    hierarchy_sha256: "b".repeat(64),
-                }
+            proof: VisualSceneProof::Privileged {
+                hierarchy_sha256: "b".repeat(64),
             },
         })
     }
@@ -353,9 +301,9 @@ type TestSurface = CompositeExecutionSurface<
 type TestCore =
     RuntimeCore<FakePersistence, FakeArtifacts, TestSurface, FakeCapabilities, FakeHostControl>;
 
-fn core(shizuku: CapabilityState, accessibility: CapabilityState) -> (TestCore, FixtureVisualPort) {
+fn core() -> (TestCore, FixtureVisualPort) {
     let artifacts = FakeArtifacts::default();
-    let capabilities = FakeCapabilities::new(capability(shizuku, accessibility));
+    let capabilities = FakeCapabilities::new(capability());
     let primitive = FixtureVisualPort::default();
     let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
         .with_primitives(primitive.clone());
@@ -369,12 +317,8 @@ fn core(shizuku: CapabilityState, accessibility: CapabilityState) -> (TestCore, 
     (core, primitive)
 }
 
-fn core_with_artifacts(
-    shizuku: CapabilityState,
-    accessibility: CapabilityState,
-    artifacts: FakeArtifacts,
-) -> (TestCore, FixtureVisualPort) {
-    let capabilities = FakeCapabilities::new(capability(shizuku, accessibility));
+fn core_with_artifacts(artifacts: FakeArtifacts) -> (TestCore, FixtureVisualPort) {
+    let capabilities = FakeCapabilities::new(capability());
     let primitive = FixtureVisualPort::default();
     let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
         .with_primitives(primitive.clone());
@@ -423,25 +367,25 @@ fn observe_payload() -> serde_json::Value {
 
 #[tokio::test]
 async fn i8_vis_g01_observe_freezes_display_and_each_selected_source_before_side_effects() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let response = submit(&core, 1, observe_payload(), NOW_MS).await;
     assert_eq!(response["outcome"], "success", "{response}");
     assert_eq!(response["result"]["display"]["width"], 1080);
     assert_eq!(response["result"]["image_format"], "png");
-    assert!(response["result"]["nodes"][0].get("node_ref").is_some());
+    assert!(response["result"]["nodes"][0].get("node_ref").is_none());
     assert_eq!(
         primitive.providers(),
         vec![
-            runtime::ProviderToken::AppFramework,
-            runtime::ProviderToken::Shizuku,
-            runtime::ProviderToken::Accessibility,
+            runtime::ProviderToken::MagiskNative,
+            runtime::ProviderToken::MagiskNative,
+            runtime::ProviderToken::MagiskNative,
         ],
     );
 }
 
 #[tokio::test]
 async fn i8_vis_g06_changed_display_discards_parts_without_recapture_or_mixed_publication() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     primitive.change_part_display();
     let response = submit(&core, 2, observe_payload(), NOW_MS).await;
     assert_eq!(response["outcome"], "success", "{response}");
@@ -460,7 +404,7 @@ async fn i8_vis_g06_changed_display_discards_parts_without_recapture_or_mixed_pu
 
 #[tokio::test]
 async fn i8_vis_g08_privileged_xml_reports_nodes_without_identity_and_validates_scene_proof() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Unavailable);
+    let (core, primitive) = core();
     let observed = submit(&core, 3, observe_payload(), NOW_MS).await;
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
     assert!(observed["result"]["nodes"][0].get("node_ref").is_none());
@@ -482,7 +426,7 @@ async fn i8_vis_g08_privileged_xml_reports_nodes_without_identity_and_validates_
 
 #[tokio::test]
 async fn i8_vis_an_observation_right_after_input_lets_the_screen_start_answering_it() {
-    let (core, _) = core(CapabilityState::Available, CapabilityState::Unavailable);
+    let (core, _) = core();
     // With no input delivered, an observation starts at once.
     let started = std::time::Instant::now();
     let observed = submit(&core, 5, observe_payload(), NOW_MS).await;
@@ -508,42 +452,8 @@ async fn i8_vis_an_observation_right_after_input_lets_the_screen_start_answering
 }
 
 #[tokio::test]
-async fn i8_vis_g07_accessibility_node_ref_remains_bound_to_its_live_provider_and_scene() {
-    let (core, primitive) = core(CapabilityState::Unavailable, CapabilityState::Available);
-    let observed = submit(&core, 5, observe_payload(), NOW_MS).await;
-    let node_ref = observed["result"]["nodes"][0]["node_ref"].as_str().unwrap();
-    let interacted = submit(
-        &core,
-        6,
-        serde_json::json!({
-            "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"node","node_ref":node_ref}
-        }),
-        NOW_MS + 1,
-    )
-    .await;
-    assert_eq!(interacted["outcome"], "success", "{interacted}");
-    primitive.fail_scene_proof();
-    let stale = submit(
-        &core,
-        7,
-        serde_json::json!({
-            "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"node","node_ref":node_ref}
-        }),
-        NOW_MS + 2,
-    )
-    .await;
-    assert_eq!(stale["outcome"], "error");
-    assert_eq!(stale["error"]["code"], "STALE_REFERENCE");
-    // A fresh observation resolves it, and the caller is told so.
-    assert_eq!(stale["error"]["retryable"], true, "{stale}");
-    assert_eq!(primitive.interactions().len(), 1);
-}
-
-#[tokio::test]
 async fn i8_vis_g07_coordinates_are_rejected_against_admitted_geometry_before_delivery() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let observed = submit(&core, 8, observe_payload(), NOW_MS).await;
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
     let rejected = submit(
@@ -563,7 +473,7 @@ async fn i8_vis_g07_coordinates_are_rejected_against_admitted_geometry_before_de
 
 #[tokio::test]
 async fn i8_vis_g07_expired_observation_never_retargets_coordinate_input() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let observed = submit(&core, 10, observe_payload(), NOW_MS).await;
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
     let stale = submit(
@@ -582,11 +492,10 @@ async fn i8_vis_g07_expired_observation_never_retargets_coordinate_input() {
 }
 
 #[tokio::test]
-async fn i8_vis_g07_changed_scene_rejects_coordinate_and_node_targets() {
-    let (core, primitive) = core(CapabilityState::Unavailable, CapabilityState::Available);
+async fn i8_vis_g07_changed_scene_rejects_coordinate_targets() {
+    let (core, primitive) = core();
     let observed = submit(&core, 12, observe_payload(), NOW_MS).await;
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
-    let node_ref = observed["result"]["nodes"][0]["node_ref"].as_str().unwrap();
     primitive.change_scene();
     let coordinate = submit(
         &core,
@@ -600,47 +509,21 @@ async fn i8_vis_g07_changed_scene_rejects_coordinate_and_node_targets() {
     .await;
     assert_eq!(coordinate["outcome"], "error", "{coordinate}");
     assert_eq!(coordinate["error"]["code"], "STALE_REFERENCE");
-    let node = submit(
-        &core,
-        14,
-        serde_json::json!({
-            "tool":"visual","action":"interact",
-            "input":{"operation":"tap","target":"node","node_ref":node_ref}
-        }),
-        NOW_MS + 2,
-    )
-    .await;
-    assert_eq!(node["outcome"], "error");
-    assert_eq!(node["error"]["code"], "STALE_REFERENCE");
     assert!(primitive.interactions().is_empty());
 }
 
 #[tokio::test]
 async fn i8_vis_g09_observe_states_what_its_observation_can_address() {
-    let (accessibility_core, _primitive) =
-        core(CapabilityState::Unavailable, CapabilityState::Available);
-    let observed = submit(&accessibility_core, 15, observe_payload(), NOW_MS).await;
+    let (privileged, _primitive) = core();
+    let observed = submit(&privileged, 15, observe_payload(), NOW_MS).await;
     assert_eq!(observed["result"]["interact"]["coordinate"], true);
     assert_eq!(observed["result"]["interact"]["ttl_ms"], 300_000);
-    assert!(observed["result"]["nodes"][0].get("node_ref").is_some());
-    assert!(
-        observed["result"]["interact"]
-            .get("node_unavailable_reason")
-            .is_none()
-    );
-
-    let (privileged, _primitive) = core(CapabilityState::Available, CapabilityState::Unavailable);
-    let privileged = submit(&privileged, 16, observe_payload(), NOW_MS).await;
-    // The privileged XML carries no addressable identity, so node targets are refused up front.
-    assert_eq!(
-        privileged["result"]["interact"]["node_unavailable_reason"],
-        "NODE_REFS_UNAVAILABLE"
-    );
+    assert!(observed["result"]["nodes"][0].get("node_ref").is_none());
 }
 
 #[tokio::test]
 async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let observed = submit(
         &core,
         17,
@@ -653,10 +536,6 @@ async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces()
     )
     .await;
     assert_eq!(observed["result"]["interact"]["coordinate"], true);
-    assert_eq!(
-        observed["result"]["interact"]["node_unavailable_reason"],
-        "NODES_NOT_REQUESTED"
-    );
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
     let interacted = submit(
         &core,
@@ -674,7 +553,7 @@ async fn i8_vis_g09_image_only_observation_accepts_the_coordinate_it_announces()
 
 #[tokio::test]
 async fn i8_vis_g10_view_resolves_exactly_one_source_and_publishes_truthful_image_format() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let response = submit(
         &core,
         12,
@@ -697,11 +576,7 @@ async fn i8_vis_g10_view_resolves_exactly_one_source_and_publishes_truthful_imag
 #[tokio::test]
 async fn i8_vis_g09_failed_observe_removes_an_image_published_before_the_failure() {
     let artifacts = FakeArtifacts::default();
-    let (core, primitive) = core_with_artifacts(
-        CapabilityState::Available,
-        CapabilityState::Available,
-        artifacts.clone(),
-    );
+    let (core, primitive) = core_with_artifacts(artifacts.clone());
     primitive.fail_hierarchy_without_cleanup_proof();
 
     let response = submit(&core, 13, observe_payload(), NOW_MS).await;
@@ -720,11 +595,7 @@ async fn i8_vis_g09_failed_observe_removes_an_image_published_before_the_failure
 #[tokio::test]
 async fn i8_vis_g05_view_rejects_and_removes_a_mismatched_published_mime() {
     let artifacts = FakeArtifacts::default().with_image_publish_mime("image/heic");
-    let (core, _) = core_with_artifacts(
-        CapabilityState::Available,
-        CapabilityState::Available,
-        artifacts.clone(),
-    );
+    let (core, _) = core_with_artifacts(artifacts.clone());
 
     let response = submit(
         &core,
@@ -760,7 +631,6 @@ fn i8_vis_g08_privileged_xml_is_bounded_complete_and_never_mints_node_identity()
     assert_eq!(parsed.display, display(19));
     assert_eq!(parsed.nodes.len(), 1);
     assert!(parsed.truncated);
-    assert_eq!(parsed.nodes[0].node_ref, None);
     assert_eq!(parsed.nodes[0].editable, None);
     assert_eq!(parsed.nodes[0].text.as_deref(), Some("A & B"));
     assert_eq!(parsed.nodes[0].bounds.left, 1);
@@ -891,7 +761,7 @@ fn placed(text: &str, left: i32, top: i32, right: i32, bottom: i32) -> VisualNod
             right,
             bottom,
         },
-        ..node(None)
+        ..node()
     }
 }
 
@@ -995,7 +865,7 @@ fn i8_vis_coordinate_input_holds_its_target_not_the_whole_scene() {
 
 #[tokio::test]
 async fn i8_vis_focused_input_holds_the_app_its_observation_saw() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let observed = submit(&core, 40, observe_payload(), NOW_MS).await;
     let observation_id = observed["result"]["observation_id"].as_str().unwrap();
     let key = submit(
@@ -1039,7 +909,7 @@ async fn i8_vis_focused_input_holds_the_app_its_observation_saw() {
 
 #[tokio::test]
 async fn i8_vis_focused_input_without_an_observation_holds_nothing() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let key = submit(
         &core,
         43,
@@ -1063,7 +933,7 @@ async fn i8_vis_focused_input_without_an_observation_holds_nothing() {
 
 #[tokio::test]
 async fn i8_vis_focused_input_rejects_an_unknown_observation() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let text = submit(
         &core,
         44,
@@ -1113,7 +983,7 @@ fn key_back(lease_id: Option<&str>) -> serde_json::Value {
 
 #[tokio::test]
 async fn i8_vis_lease_gives_screen_input_to_one_holder_until_released_or_lapsed() {
-    let (core, primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, primitive) = core();
     let acquire = |ttl_ms: u64| {
         serde_json::json!({
             "tool":"visual","action":"lease",
@@ -1179,7 +1049,7 @@ async fn i8_vis_lease_gives_screen_input_to_one_holder_until_released_or_lapsed(
 
 #[tokio::test]
 async fn i8_vis_lease_lapses_without_use_and_is_renewed_by_use() {
-    let (core, _primitive) = core(CapabilityState::Available, CapabilityState::Available);
+    let (core, _primitive) = core();
     let acquired = submit(
         &core,
         60,

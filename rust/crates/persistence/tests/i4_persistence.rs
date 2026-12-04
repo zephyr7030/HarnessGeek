@@ -42,7 +42,7 @@ fn owner() -> RuntimeOwner {
     RuntimeOwner {
         schema_version: 1,
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
     }
 }
@@ -50,7 +50,7 @@ fn owner() -> RuntimeOwner {
 fn live(instance: u64) -> RuntimeLive {
     RuntimeLive {
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
         runtime_instance_id: id(instance),
         boot_id: id(3),
@@ -201,11 +201,6 @@ fn ready_capability() -> runtime::CapabilitySnapshot {
         grants: contract::GrantFacts {
             android_local_network: available(),
             android_notifications: available(),
-            android_notification_listener: available(),
-            automation_exact_alarm: available(),
-            visual_accessibility: available(),
-            visual_media_projection_session: available(),
-            shizuku_shell: available(),
             magisk_module: available(),
             magisk_root: available(),
             magisk_framework: available(),
@@ -213,37 +208,22 @@ fn ready_capability() -> runtime::CapabilitySnapshot {
             magisk_clipboard: available(),
             magisk_notifications: available(),
             magisk_wake_alarm: available(),
-            execution_app_guard: available(),
-            execution_shell_guard: available(),
             execution_root_guard: available(),
         },
         context: domain::CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: contract::RuntimeReadiness::Ready,
-            app_execution_surface: state,
         },
         resolver_facts: domain::ResolverFacts {
-            app_native: state,
-            app_framework: state,
-            shizuku: state,
             magisk_native: state,
             magisk_framework: state,
             magisk_launch: state,
             magisk_clipboard: state,
             magisk_notifications: state,
-            accessibility: state,
-            media_projection: state,
-            notification_listener: state,
             generations: domain::ProviderGenerations {
-                app_native: 2,
-                app_framework: 2,
-                shizuku: 2,
                 magisk_native: 2,
                 magisk_framework: 2,
-                accessibility: 2,
-                media_projection: 2,
-                notification_listener: 2,
             },
         },
         fence: domain::AdmissionFence {
@@ -289,7 +269,7 @@ async fn i4_g10_synchronous_mutation_round_trips_and_replays_from_the_canonical_
         payload_sha256: "85".repeat(32),
         execution_id: id(851),
         operation: "command.run".to_owned(),
-        route: domain::ExecutorRequest::Command(RunAs::App),
+        route: domain::ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
         settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
         now_ms: 1_788_825_600_000,
@@ -341,8 +321,8 @@ async fn i4_g10_synchronous_mutation_round_trips_and_replays_from_the_canonical_
         expected
     );
     assert!(restarted_executions.started().is_empty());
-    assert_eq!(execution.executor.execution_class, ExecutionClass::App);
-    assert_eq!(execution.executor.provider, ProviderToken::AppNative);
+    assert_eq!(execution.executor.execution_class, ExecutionClass::Magisk);
+    assert_eq!(execution.executor.provider, ProviderToken::MagiskNative);
 }
 
 /// An expired request whose retained mutation result outlived its dedup entry made every later
@@ -400,7 +380,7 @@ async fn i4_g10_an_expired_retained_result_never_blocks_later_admissions() {
                 payload_sha256: "87".repeat(32),
                 execution_id: id(871),
                 operation: "command.run".to_owned(),
-                route: domain::ExecutorRequest::Command(RunAs::App),
+                route: domain::ExecutorRequest::Command(RunAs::Root),
                 payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
                 settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
                 now_ms: NOW_MS,
@@ -433,7 +413,7 @@ async fn i4_g10_an_expired_retained_result_never_blocks_later_admissions() {
             execution_id: id(892),
             tool: MotherTool::Command,
             action: "run".to_owned(),
-            route: domain::ExecutorRequest::Command(RunAs::App),
+            route: domain::ExecutorRequest::Command(RunAs::Root),
             payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
             created_at: "2026-09-08T00:00:02.000Z".to_owned(),
             settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
@@ -488,7 +468,7 @@ async fn i4_g10_a_result_over_the_retention_bound_is_not_rewritten_with_every_la
         payload_sha256: "86".repeat(32),
         execution_id: id(861),
         operation: "visual.observe".to_owned(),
-        route: domain::ExecutorRequest::Command(RunAs::App),
+        route: domain::ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("visual.observe".to_owned()),
         settlement_bound_bytes: 32 * 1024,
         now_ms: 1_788_825_600_000,
@@ -572,9 +552,9 @@ async fn i8_task_g02_cancel_round_trips_through_the_canonical_store() {
                 ended_at: None,
                 waiting_reason: None,
                 executor: Some(ExecutorRecord {
-                    host: RuntimeHost::ApkRuntime,
-                    provider: ProviderToken::AppNative,
-                    execution_class: ExecutionClass::App,
+                    host: RuntimeHost::MagiskBackend,
+                    provider: ProviderToken::MagiskNative,
+                    execution_class: ExecutionClass::Magisk,
                     capability_generation: 1,
                     fence: contract::Fence {
                         runtime_epoch: id(1),
@@ -582,7 +562,7 @@ async fn i8_task_g02_cancel_round_trips_through_the_canonical_store() {
                         runtime_instance_id: id(2),
                     },
                 }),
-                route: Some(StoredRoute::Command { run_as: RunAs::App }),
+                route: Some(StoredRoute::Command { run_as: RunAs::Root }),
                 payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
                 result: None,
                 error: None,
@@ -703,9 +683,9 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
                     ended_at: (!queued).then(|| "2026-09-08T01:00:00.000Z".to_owned()),
                     waiting_reason: None,
                     executor: Some(ExecutorRecord {
-                        host: RuntimeHost::ApkRuntime,
-                        provider: ProviderToken::AppNative,
-                        execution_class: ExecutionClass::App,
+                        host: RuntimeHost::MagiskBackend,
+                        provider: ProviderToken::MagiskNative,
+                        execution_class: ExecutionClass::Magisk,
                         capability_generation: 2,
                         fence: contract::Fence {
                             runtime_epoch: id(1),
@@ -713,7 +693,7 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
                             runtime_instance_id: id(2),
                         },
                     }),
-                    route: Some(StoredRoute::Command { run_as: RunAs::App }),
+                    route: Some(StoredRoute::Command { run_as: RunAs::Root }),
                     payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
                     result: None,
                     error: (!queued).then_some(PublicError {
@@ -757,7 +737,7 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
         execution_id: id(10_002 + index * 3),
         tool: MotherTool::Command,
         action: "run".to_owned(),
-        route: domain::ExecutorRequest::Command(RunAs::App),
+        route: domain::ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
         created_at: "2026-09-09T00:00:00.000Z".to_owned(),
         settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
@@ -959,7 +939,7 @@ fn i4_g05_artifact_and_recovery_ports_preserve_opaque_and_proven_truth() {
         reset_id: id(34),
         runtime_epoch: id(1),
         source_host_generation: 1,
-        target_host: RuntimeHost::ApkRuntime,
+        target_host: RuntimeHost::MagiskBackend,
         target_host_generation: 2,
     };
     let reset_lease = reset_store.acquire_lifetime(live(2)).unwrap();
@@ -1080,9 +1060,9 @@ fn i4_g07_full_logical_capacity_preserves_terminal_and_recovery_commits() {
                 state: runtime::SynchronousExecutionState::Running,
                 ended_at: None,
                 executor: runtime::ExecutorRecord {
-                    host: RuntimeHost::ApkRuntime,
-                    provider: runtime::ProviderToken::AppNative,
-                    execution_class: contract::ExecutionClass::App,
+                    host: RuntimeHost::MagiskBackend,
+                    provider: runtime::ProviderToken::MagiskNative,
+                    execution_class: contract::ExecutionClass::Magisk,
                     capability_generation: 1,
                     fence: contract::Fence {
                         runtime_epoch: id(1),
@@ -1091,7 +1071,7 @@ fn i4_g07_full_logical_capacity_preserves_terminal_and_recovery_commits() {
                     },
                 },
                 route: StoredRoute::Command {
-                    run_as: contract::RunAs::App,
+                    run_as: contract::RunAs::Root,
                 },
                 payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned()),
                 result: None,
@@ -1298,9 +1278,9 @@ fn i4_g10_json_round_trip_preserves_terminal_cancel_and_not_host_quarantine() {
         ended_at: Some("2026-09-08T00:00:02.000Z".to_owned()),
         waiting_reason: None,
         executor: Some(ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::AppNative,
-            execution_class: ExecutionClass::App,
+            host: RuntimeHost::MagiskBackend,
+            provider: ProviderToken::MagiskNative,
+            execution_class: ExecutionClass::Magisk,
             capability_generation: 1,
             fence: contract::Fence {
                 runtime_epoch: id(1),
@@ -1308,7 +1288,7 @@ fn i4_g10_json_round_trip_preserves_terminal_cancel_and_not_host_quarantine() {
                 runtime_instance_id: id(2),
             },
         }),
-        route: Some(StoredRoute::Command { run_as: RunAs::App }),
+        route: Some(StoredRoute::Command { run_as: RunAs::Root }),
         payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
         result: None,
         error: Some(PublicError {
@@ -1360,9 +1340,9 @@ fn recovery_task(task_id: u64, execution_id: u64, instance_id: u64) -> StoredTas
         ended_at: None,
         waiting_reason: None,
         executor: Some(ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::AppNative,
-            execution_class: ExecutionClass::App,
+            host: RuntimeHost::MagiskBackend,
+            provider: ProviderToken::MagiskNative,
+            execution_class: ExecutionClass::Magisk,
             capability_generation: 1,
             fence: contract::Fence {
                 runtime_epoch: id(1),
@@ -1370,7 +1350,7 @@ fn recovery_task(task_id: u64, execution_id: u64, instance_id: u64) -> StoredTas
                 runtime_instance_id: id(instance_id),
             },
         }),
-        route: Some(StoredRoute::Command { run_as: RunAs::App }),
+        route: Some(StoredRoute::Command { run_as: RunAs::Root }),
         payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
         result: None,
         error: None,
@@ -1447,9 +1427,9 @@ fn recovery_synchronous(request_id: u64, execution_id: u64, instance_id: u64) ->
             state: runtime::SynchronousExecutionState::Running,
             ended_at: None,
             executor: runtime::ExecutorRecord {
-                host: RuntimeHost::ApkRuntime,
-                provider: runtime::ProviderToken::AppNative,
-                execution_class: contract::ExecutionClass::App,
+                host: RuntimeHost::MagiskBackend,
+                provider: runtime::ProviderToken::MagiskNative,
+                execution_class: contract::ExecutionClass::Magisk,
                 capability_generation: 1,
                 fence: contract::Fence {
                     runtime_epoch: id(1),
@@ -1458,7 +1438,7 @@ fn recovery_synchronous(request_id: u64, execution_id: u64, instance_id: u64) ->
                 },
             },
             route: StoredRoute::Command {
-                run_as: contract::RunAs::App,
+                run_as: contract::RunAs::Root,
             },
             payload: runtime::ExecutionPayload::OpaqueOperation("command.run".to_owned()),
             result: None,
@@ -1584,7 +1564,7 @@ async fn i4_g10_synchronous_recovery_is_durable_and_never_replays_the_external_e
         payload_sha256: "99".repeat(32),
         execution_id: id(861),
         operation: "command.run".to_owned(),
-        route: domain::ExecutorRequest::Command(RunAs::App),
+        route: domain::ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
         settlement_bound_bytes: runtime::RESERVE_FLOOR_BYTES,
         now_ms: 1_788_825_602_000,
@@ -2208,9 +2188,9 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
                 ended_at: None,
                 waiting_reason: None,
                 executor: Some(ExecutorRecord {
-                    host: RuntimeHost::ApkRuntime,
-                    provider: ProviderToken::AppNative,
-                    execution_class: ExecutionClass::App,
+                    host: RuntimeHost::MagiskBackend,
+                    provider: ProviderToken::MagiskNative,
+                    execution_class: ExecutionClass::Magisk,
                     capability_generation: 1,
                     fence: contract::Fence {
                         runtime_epoch: id(1),
@@ -2218,7 +2198,7 @@ fn i4_stranded_executions_are_cleared_only_without_a_live_runtime() {
                         runtime_instance_id: id(2),
                     },
                 }),
-                route: Some(StoredRoute::Command { run_as: RunAs::App }),
+                route: Some(StoredRoute::Command { run_as: RunAs::Root }),
                 payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
                 result: None,
                 error: None,

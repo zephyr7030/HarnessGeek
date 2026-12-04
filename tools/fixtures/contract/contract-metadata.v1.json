@@ -243,11 +243,6 @@
   "grants": [
     "android.local_network",
     "android.notifications",
-    "android.notification_listener",
-    "automation.exact_alarm",
-    "visual.accessibility",
-    "visual.media_projection_session",
-    "shizuku.shell",
     "magisk.module",
     "magisk.root",
     "magisk.framework",
@@ -255,8 +250,6 @@
     "magisk.clipboard",
     "magisk.notifications",
     "magisk.wake_alarm",
-    "execution.app_guard",
-    "execution.shell_guard",
     "execution.root_guard"
   ],
   "protocol_version": 1,
@@ -365,7 +358,6 @@
     ]
   },
   "runtime_hosts": [
-    "apk_runtime",
     "magisk_backend"
   ],
   "schema_version": 1,

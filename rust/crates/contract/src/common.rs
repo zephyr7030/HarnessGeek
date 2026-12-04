@@ -13,8 +13,8 @@ pub(crate) use string_enum;
 string_enum!(MotherTool { Context=>"context", Filesystem=>"filesystem", Command=>"command", Network=>"network", Visual=>"visual", Android=>"android", Automation=>"automation", TaskControl=>"task_control" });
 string_enum!(CapabilityState { Available=>"available", Unavailable=>"unavailable", Unknown=>"unknown" });
 string_enum!(RuntimeReadiness { Initializing=>"initializing", Ready=>"ready", Unavailable=>"unavailable" });
-string_enum!(RuntimeHost { ApkRuntime=>"apk_runtime", MagiskBackend=>"magisk_backend" });
-string_enum!(ExecutionClass { App=>"app", AndroidFramework=>"android_framework", Shizuku=>"shizuku", Magisk=>"magisk" });
+string_enum!(RuntimeHost { MagiskBackend=>"magisk_backend" });
+string_enum!(ExecutionClass { AndroidFramework=>"android_framework", Magisk=>"magisk" });
 string_enum!(TaskState { Created=>"created", Queued=>"queued", Running=>"running", Completed=>"completed", Failed=>"failed", Cancelled=>"cancelled", Interrupted=>"interrupted" });
 string_enum!(AutomationExecutionState { Queued=>"queued", Running=>"running", Completed=>"completed", Failed=>"failed", Cancelled=>"cancelled", Interrupted=>"interrupted" });
 string_enum!(CompatibilityState { Compatible=>"compatible", Incompatible=>"incompatible", Unknown=>"unknown" });
@@ -55,11 +55,6 @@ pub const ERROR_CODE_TOKENS: &[&str] = &[
 pub const GRANT_KEYS: &[&str] = &[
     "android.local_network",
     "android.notifications",
-    "android.notification_listener",
-    "automation.exact_alarm",
-    "visual.accessibility",
-    "visual.media_projection_session",
-    "shizuku.shell",
     "magisk.module",
     "magisk.root",
     "magisk.framework",
@@ -67,8 +62,6 @@ pub const GRANT_KEYS: &[&str] = &[
     "magisk.clipboard",
     "magisk.notifications",
     "magisk.wake_alarm",
-    "execution.app_guard",
-    "execution.shell_guard",
     "execution.root_guard",
 ];
 
@@ -98,16 +91,6 @@ pub struct GrantFacts {
     pub android_local_network: Availability,
     #[serde(rename = "android.notifications")]
     pub android_notifications: Availability,
-    #[serde(rename = "android.notification_listener")]
-    pub android_notification_listener: Availability,
-    #[serde(rename = "automation.exact_alarm")]
-    pub automation_exact_alarm: Availability,
-    #[serde(rename = "visual.accessibility")]
-    pub visual_accessibility: Availability,
-    #[serde(rename = "visual.media_projection_session")]
-    pub visual_media_projection_session: Availability,
-    #[serde(rename = "shizuku.shell")]
-    pub shizuku_shell: Availability,
     #[serde(rename = "magisk.module")]
     pub magisk_module: Availability,
     #[serde(rename = "magisk.root")]
@@ -122,10 +105,6 @@ pub struct GrantFacts {
     pub magisk_notifications: Availability,
     #[serde(rename = "magisk.wake_alarm")]
     pub magisk_wake_alarm: Availability,
-    #[serde(rename = "execution.app_guard")]
-    pub execution_app_guard: Availability,
-    #[serde(rename = "execution.shell_guard")]
-    pub execution_shell_guard: Availability,
     #[serde(rename = "execution.root_guard")]
     pub execution_root_guard: Availability,
 }

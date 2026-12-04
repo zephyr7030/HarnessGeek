@@ -9,8 +9,8 @@ use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
 use runtime::{
     AdmittedExecution, AndroidNotificationIdentity, AndroidNotificationRecord,
-    AndroidPrimitivePort, ExecutionFailure, FrameworkPackageInspection, LocalExecutionClaim,
-    PrivilegedPackageRecord, ProviderToken,
+    AndroidPrimitivePort, ExecutionFailure, LocalExecutionClaim, PrivilegedPackageRecord,
+    ProviderToken,
 };
 use serde_json::{Value, json};
 use std::{
@@ -346,15 +346,6 @@ fn require_completed(result: Value) -> Result<(), DomainError> {
 }
 
 impl AndroidPrimitivePort for MagiskAndroidPort {
-    fn framework_package_inspect(
-        &self,
-        _execution: &AdmittedExecution,
-        _package_name: &str,
-        _claim: &LocalExecutionClaim,
-    ) -> Result<FrameworkPackageInspection, ExecutionFailure> {
-        Err(stale())
-    }
-
     fn package_inventory(
         &self,
         execution: &AdmittedExecution,

@@ -34,11 +34,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
     GrantFacts {
         android_local_network: availability(state),
         android_notifications: availability(state),
-        android_notification_listener: availability(state),
-        automation_exact_alarm: availability(state),
-        visual_accessibility: availability(state),
-        visual_media_projection_session: availability(state),
-        shizuku_shell: availability(state),
         magisk_module: availability(state),
         magisk_root: availability(state),
         magisk_framework: availability(state),
@@ -46,8 +41,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
         magisk_clipboard: availability(state),
         magisk_notifications: availability(state),
         magisk_wake_alarm: availability(state),
-        execution_app_guard: availability(state),
-        execution_shell_guard: availability(state),
         execution_root_guard: availability(state),
     }
 }
@@ -66,31 +59,18 @@ fn capability(instance: u64) -> CapabilitySnapshot {
         grants: grants(state),
         context: CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: state,
         },
         resolver_facts: ResolverFacts {
-            app_native: state,
-            app_framework: state,
-            shizuku: state,
             magisk_native: state,
             magisk_framework: state,
             magisk_launch: state,
             magisk_clipboard: state,
             magisk_notifications: state,
-            accessibility: state,
-            media_projection: state,
-            notification_listener: state,
             generations: ProviderGenerations {
-                app_native: instance,
-                app_framework: instance,
-                shizuku: instance,
                 magisk_native: instance,
                 magisk_framework: instance,
-                accessibility: instance,
-                media_projection: instance,
-                notification_listener: instance,
             },
         },
         fence: fence(instance),
@@ -170,7 +150,7 @@ fn admission(index: u64, created_at: DateTime<Utc>, now_ms: u64) -> TaskAdmissio
         execution_id: uuid(0x8400_0000, index),
         tool: MotherTool::Command,
         action: "run".to_owned(),
-        route: ExecutorRequest::Command(RunAs::App),
+        route: ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
         created_at: timestamp(created_at),
         settlement_bound_bytes: 16_384,
@@ -642,7 +622,7 @@ async fn i8_task_g03_admitted_executor_and_host_generation_never_change() {
         )
         .await
         .unwrap();
-    assert_eq!(fetched["execution_class"], "app");
+    assert_eq!(fetched["execution_class"], "magisk");
     assert_eq!(
         admitted.execution_class.unwrap(),
         admitted_executor.execution_class

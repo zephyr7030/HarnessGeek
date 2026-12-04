@@ -1,10 +1,7 @@
-//! The one reading of what an Android visual primitive answers. Both hosts speak the same wire
-//! shapes to the same platform code, so the decoding and the validation live here once; each host
-//! keeps only its own transport and its own temporary files.
+//! Shared decoding for Android visual primitives.
 
-use crate::VisualSceneProof;
-use crate::{VISUAL_MAX_IMAGE_BYTES, VisualDisplaySnapshot, VisualHierarchySnapshot};
-use contract::{DisplayGeometry, ErrorCode, ForegroundFact, ImageFormat, VisualNode};
+use crate::{VISUAL_MAX_IMAGE_BYTES, VisualDisplaySnapshot};
+use contract::{DisplayGeometry, ErrorCode, ImageFormat};
 use domain::DomainError;
 use serde::Deserialize;
 
@@ -16,21 +13,6 @@ const MAX_IMAGE_EDGE: u32 = 16_384;
 struct DisplayWire {
     display: DisplayGeometry,
     display_generation: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AccessibilityHierarchyWire {
-    display: DisplayGeometry,
-    display_generation: u64,
-    #[serde(default)]
-    foreground: Option<ForegroundFact>,
-    nodes: Vec<VisualNode>,
-    truncated: bool,
-    component_generation: u64,
-    window_id: i32,
-    scene_revision: u64,
-    hierarchy_sha256: String,
 }
 
 /// What an encoded image answers about itself; its bytes arrive through a descriptor.
@@ -62,24 +44,6 @@ pub fn decode_display_value(
     )
 }
 
-pub fn decode_accessibility_hierarchy(
-    payload: &[u8],
-) -> Result<VisualHierarchySnapshot, DomainError> {
-    hierarchy(
-        serde_json::from_slice(payload)
-            .map_err(|_| invalid("Accessibility hierarchy result is invalid"))?,
-    )
-}
-
-pub fn decode_accessibility_hierarchy_value(
-    payload: serde_json::Value,
-) -> Result<VisualHierarchySnapshot, DomainError> {
-    hierarchy(
-        serde_json::from_value(payload)
-            .map_err(|_| invalid("Accessibility hierarchy result is invalid"))?,
-    )
-}
-
 pub fn decode_encoded_image(payload: &[u8]) -> Result<EncodedImageWire, DomainError> {
     let wire: EncodedImageWire =
         serde_json::from_slice(payload).map_err(|_| invalid("visual image result is invalid"))?;
@@ -94,25 +58,6 @@ pub fn decode_encoded_image_value(
         serde_json::from_value(payload).map_err(|_| invalid("visual image result is invalid"))?;
     validate_image_metadata(&wire)?;
     Ok(wire)
-}
-
-/// The interaction proof of an observation taken through Accessibility; any other proof cannot
-/// address that scene.
-pub fn accessibility_proof(proof: &VisualSceneProof) -> Option<serde_json::Value> {
-    match proof {
-        VisualSceneProof::Accessibility {
-            component_generation,
-            window_id,
-            scene_revision,
-            hierarchy_sha256,
-        } => Some(serde_json::json!({
-            "component_generation": component_generation,
-            "window_id": window_id,
-            "scene_revision": scene_revision,
-            "hierarchy_sha256": hierarchy_sha256,
-        })),
-        _ => None,
-    }
 }
 
 /// The bytes answer for themselves: the format's own header, and for PNG its own dimensions.
@@ -176,24 +121,6 @@ fn display(wire: DisplayWire) -> Result<VisualDisplaySnapshot, DomainError> {
     Ok(VisualDisplaySnapshot {
         display: wire.display,
         display_generation: wire.display_generation,
-    })
-}
-
-fn hierarchy(wire: AccessibilityHierarchyWire) -> Result<VisualHierarchySnapshot, DomainError> {
-    Ok(VisualHierarchySnapshot {
-        display: VisualDisplaySnapshot {
-            display: wire.display,
-            display_generation: wire.display_generation,
-        },
-        foreground: wire.foreground,
-        nodes: wire.nodes,
-        truncated: wire.truncated,
-        proof: VisualSceneProof::Accessibility {
-            component_generation: wire.component_generation,
-            window_id: wire.window_id,
-            scene_revision: wire.scene_revision,
-            hierarchy_sha256: wire.hierarchy_sha256,
-        },
     })
 }
 

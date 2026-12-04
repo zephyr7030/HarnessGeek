@@ -53,8 +53,9 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
         &["observe", "view", "interact"],
         "The screen. observe: UI nodes (text, description, id, bounds) and a screenshot when the \
          model can see images. view: look at an image file or a region. interact: tap, long \
-         press, swipe, type text or press keys; prefer node_ref targets from the latest \
-         observation over coordinates, and observe again afterwards to confirm.",
+         press or swipe using target=\"coordinate\" with bounds center and observation_id from \
+         the latest observation, type text (tap the editor first) or press keys; observe again \
+         afterwards to confirm.",
     ),
     (
         "android",

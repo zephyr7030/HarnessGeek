@@ -7,13 +7,12 @@ use contract::{
     ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput, ImageFormat,
     Region,
 };
-use domain::{DomainError, Preflight};
+use domain::DomainError;
 use runtime::{
-    AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, FilesystemCandidate,
-    FilesystemPreflightPort, LocalExecutionClaim, ProviderToken, VisualDisplaySnapshot,
-    VisualEncodedImage, VisualHierarchySnapshot, VisualInteractionRequest, VisualPrimitivePort,
-    VisualTransformSource, input_text_delivers, meta_modifier_keys, parse_privileged_hierarchy,
-    resolve_filesystem_executor,
+    AdmittedExecution, CapabilityPort, ExecutionFailure, ExecutorRecord, LocalExecutionClaim,
+    ProviderToken, VisualDisplaySnapshot, VisualEncodedImage, VisualHierarchySnapshot,
+    VisualInteractionRequest, VisualPrimitivePort, VisualTransformSource, input_text_delivers,
+    meta_modifier_keys, parse_privileged_hierarchy, resolve_filesystem_executor,
 };
 use std::{
     fs::{self, File, OpenOptions},
@@ -361,9 +360,6 @@ where
                     }
                 }
             }
-            VisualInteractionRequest::Node { .. } => {
-                return Err(stale("privileged XML does not own actionable nodes"));
-            }
         };
         self.root
             .run_visual(&execution.execution_id, primitive, None, claim)
@@ -524,15 +520,14 @@ where
                     max_entries: 200,
                 });
                 let capability = self.capabilities.current().map_err(clean_failure)?;
-                let executor =
-                    resolve_filesystem_executor(&capability, &MagiskVisualPathPreflight, &call)
-                        .map_err(clean_failure)?
-                        .ok_or_else(|| {
-                            clean_failure(DomainError::new(
-                                ErrorCode::Unsupported,
-                                "visual path source has no filesystem executor",
-                            ))
-                        })?;
+                let executor = resolve_filesystem_executor(&capability, &call)
+                    .map_err(clean_failure)?
+                    .ok_or_else(|| {
+                        clean_failure(DomainError::new(
+                            ErrorCode::Unsupported,
+                            "visual path source has no filesystem executor",
+                        ))
+                    })?;
                 if ExecutorRecord::from(&executor) != admitted_executor {
                     return Err(stale("visual path source executor changed after admission"));
                 }
@@ -541,18 +536,6 @@ where
         };
         claim.checkpoint().map_err(clean_failure)?;
         Ok(file)
-    }
-}
-
-struct MagiskVisualPathPreflight;
-
-impl FilesystemPreflightPort for MagiskVisualPathPreflight {
-    fn preflight(
-        &self,
-        _candidate: FilesystemCandidate,
-        _call: &FilesystemCall,
-    ) -> Result<Preflight, DomainError> {
-        Ok(Preflight::Unknown)
     }
 }
 

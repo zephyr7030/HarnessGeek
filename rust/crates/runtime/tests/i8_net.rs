@@ -1,12 +1,4 @@
-//! I8-NET: the two host Network surfaces over one shared semantic handler.
-//!
-//! Every test drives `NativeNetworkExecutionSurface` exactly as the APK and daemon hosts do,
-//! with a scripted network primitive standing in for the daemon's native providers and the
-//! App/framework plus read-only Shizuku supplement. That isolates the shared handler's public
-//! meaning from the host mechanics, which is what the node's handoff gate claims: one
-//! executor selection, one S-NET-001 source plan, one diagnose result projection, one capture
-//! Task owner, one packet/PCAP wire owner, the API37 LAN gate on the App executor only, the
-//! capture/inject bounds, verified cleanup, and the bounded default-network event.
+//! I8-NET: the root Network surface over the shared semantic handler.
 
 use contract::{
     Automation, AutomationAction, AutomationTrigger, Availability, CapabilityState,
@@ -18,21 +10,20 @@ use contract::{
     SocketProtocol, TaskSnapshot, TaskState, TaskTerminalResult, TransportBuild, UuidV4,
 };
 use domain::{
-    AdmissionFence, CapabilityContext, DomainError, ExecutorRequest, NetworkRoute, Preflight,
-    Provider, ProviderGenerations, ResolverFacts, validate_automation,
+    AdmissionFence, CapabilityContext, DomainError, ExecutorRequest, NetworkRoute,
+    ProviderGenerations, ResolverFacts, validate_automation,
 };
 use runtime::{
     AdmittedExecution, ArtifactPort, CapabilityPort, CapabilitySnapshot, CaptureSettlement,
     CompositeExecutionSurface, Established, ExecutionCancelOutcome, ExecutionCompletion,
     ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort, ExecutorRecord,
-    FilesystemCandidate, FilesystemPreflightPort, LocalExecutionClaim,
-    NETWORK_DEFAULT_CHANGED_EVENT, NETWORK_EVENT_CHANNEL_CAPACITY, NETWORK_EVENT_FACT_BYTES,
-    NETWORK_MAX_CAPTURE_BYTES, NETWORK_MAX_CAPTURE_PACKETS, NETWORK_MAX_INJECT_COUNT,
-    NETWORK_MAX_PACKET_BYTES, NETWORK_MAX_READ_PACKETS, NETWORK_MAX_SCOPE_ENTRIES,
-    NativeNetworkExecutionSurface, NetworkDefaultChangedEvent, NetworkDefaultEventIngress,
-    NetworkDefaultEventPlane, NetworkDefaultEventSource, NetworkDefaultSourceRegistration,
-    NetworkEventDelivery, NetworkFamily, NetworkFamilyPlan, NetworkFamilySource,
-    NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
+    LocalExecutionClaim, NETWORK_DEFAULT_CHANGED_EVENT, NETWORK_EVENT_CHANNEL_CAPACITY,
+    NETWORK_EVENT_FACT_BYTES, NETWORK_MAX_CAPTURE_BYTES, NETWORK_MAX_CAPTURE_PACKETS,
+    NETWORK_MAX_INJECT_COUNT, NETWORK_MAX_PACKET_BYTES, NETWORK_MAX_READ_PACKETS,
+    NETWORK_MAX_SCOPE_ENTRIES, NativeNetworkExecutionSurface, NetworkDefaultChangedEvent,
+    NetworkDefaultEventIngress, NetworkDefaultEventPlane, NetworkDefaultEventSource,
+    NetworkDefaultSourceRegistration, NetworkEventDelivery, NetworkFamily, NetworkFamilyPlan,
+    NetworkFamilySource, NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
     NetworkPrimitiveRequest, NetworkPrimitiveSettlement, PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW,
     PortFuture, ProviderToken, RecoveryProof, RuntimeCore, TaskAdmission,
     UnavailableExecutionDelegate,
@@ -54,7 +45,6 @@ use std::{
 
 const TIMESTAMP: &str = "2026-09-12T00:00:00.000Z";
 const NOW_MS: u64 = 1_789_171_200_000;
-const APK_INSTANCE: u64 = 0x11;
 const MAGISK_INSTANCE: u64 = 0x22;
 
 fn uuid(prefix: u32, value: u64) -> UuidV4 {
@@ -76,49 +66,22 @@ const fn availability(state: CapabilityState) -> Availability {
 /// ownership rule key on; every other grant is `available` in every fixture.
 #[derive(Clone, Copy)]
 struct Facts {
-    host: RuntimeHost,
-    app_native: CapabilityState,
-    shizuku: CapabilityState,
     magisk_native: CapabilityState,
-    app_execution_surface: CapabilityState,
     local_network: CapabilityState,
     magisk_root: CapabilityState,
     sdk_int: u32,
     host_generation: u64,
-    shizuku_generation: u64,
     magisk_generation: u64,
     instance: u64,
 }
 
-fn apk_facts(instance: u64) -> Facts {
-    Facts {
-        host: RuntimeHost::ApkRuntime,
-        app_native: CapabilityState::Available,
-        shizuku: CapabilityState::Available,
-        magisk_native: CapabilityState::Available,
-        app_execution_surface: CapabilityState::Available,
-        local_network: CapabilityState::Available,
-        magisk_root: CapabilityState::Available,
-        sdk_int: 37,
-        host_generation: 4,
-        shizuku_generation: 9_001,
-        magisk_generation: 9_002,
-        instance,
-    }
-}
-
 fn magisk_facts(instance: u64) -> Facts {
     Facts {
-        host: RuntimeHost::MagiskBackend,
-        app_native: CapabilityState::Available,
-        shizuku: CapabilityState::Available,
         magisk_native: CapabilityState::Available,
-        app_execution_surface: CapabilityState::Available,
         local_network: CapabilityState::Available,
         magisk_root: CapabilityState::Available,
         sdk_int: 37,
         host_generation: 7,
-        shizuku_generation: 9_001,
         magisk_generation: 9_002,
         instance,
     }
@@ -129,11 +92,6 @@ fn grant_facts(facts: Facts) -> GrantFacts {
     GrantFacts {
         android_local_network: availability(facts.local_network),
         android_notifications: availability(state),
-        android_notification_listener: availability(state),
-        automation_exact_alarm: availability(state),
-        visual_accessibility: availability(state),
-        visual_media_projection_session: availability(state),
-        shizuku_shell: availability(state),
         magisk_module: availability(state),
         magisk_root: availability(facts.magisk_root),
         magisk_framework: availability(state),
@@ -141,8 +99,6 @@ fn grant_facts(facts: Facts) -> GrantFacts {
         magisk_clipboard: availability(state),
         magisk_notifications: availability(state),
         magisk_wake_alarm: availability(state),
-        execution_app_guard: availability(state),
-        execution_shell_guard: availability(state),
         execution_root_guard: availability(state),
     }
 }
@@ -152,31 +108,18 @@ fn capability(facts: Facts) -> CapabilitySnapshot {
         grants: grant_facts(facts),
         context: CapabilityContext {
             sdk_int: facts.sdk_int,
-            host: facts.host,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: facts.app_execution_surface,
         },
         resolver_facts: ResolverFacts {
-            app_native: facts.app_native,
-            app_framework: facts.app_execution_surface,
-            shizuku: facts.shizuku,
             magisk_native: facts.magisk_native,
             magisk_framework: CapabilityState::Available,
             magisk_launch: CapabilityState::Available,
             magisk_clipboard: CapabilityState::Available,
             magisk_notifications: CapabilityState::Available,
-            accessibility: CapabilityState::Available,
-            media_projection: CapabilityState::Available,
-            notification_listener: CapabilityState::Available,
             generations: ProviderGenerations {
-                app_native: facts.host_generation,
-                app_framework: facts.host_generation,
-                shizuku: facts.shizuku_generation,
                 magisk_native: facts.magisk_generation,
                 magisk_framework: facts.host_generation,
-                accessibility: facts.host_generation,
-                media_projection: facts.host_generation,
-                notification_listener: facts.host_generation,
             },
         },
         fence: AdmissionFence {
@@ -187,8 +130,7 @@ fn capability(facts: Facts) -> CapabilitySnapshot {
     }
 }
 
-/// The route R-NET-003 and R-NET-004 fix for one Network action, and the capability
-/// projection S-AUTH-NET-001 applies before resolving the executor.
+/// The route R-NET-003 and R-NET-004 fix for one Network action.
 const fn network_route(call: &NetworkCall) -> NetworkRoute {
     match call {
         NetworkCall::Inspect(_)
@@ -201,13 +143,6 @@ const fn network_route(call: &NetworkCall) -> NetworkRoute {
     }
 }
 
-const fn projects_app_surface(call: &NetworkCall) -> bool {
-    matches!(
-        network_route(call),
-        NetworkRoute::InspectOrDiagnose | NetworkRoute::ReadOnlyRouteSupplement
-    )
-}
-
 /// Admits one Network call exactly as `RuntimeCore` does, so the executor record carries the
 /// provider, class and generation the handler later re-checks.
 fn admitted(
@@ -217,15 +152,10 @@ fn admitted(
     instance: u64,
 ) -> AdmittedExecution {
     let capability = capability(facts);
-    let mut resolver_facts = capability.resolver_facts;
-    if projects_app_surface(call) {
-        resolver_facts.app_native = capability.context.app_execution_surface;
-        resolver_facts.generations.app_native = capability.fence.host_generation;
-    }
     let executor = domain::resolve_executor(
         capability.context.host,
         capability.fence.clone(),
-        resolver_facts,
+        capability.resolver_facts,
         ExecutorRequest::Network(network_route(call)),
     )
     .expect("the fixture admits the requested route");
@@ -473,16 +403,6 @@ impl ExecutionPort for NoFilesystem {
         _execution_id: &'a UuidV4,
     ) -> PortFuture<'a, Result<ExecutionCancelOutcome, DomainError>> {
         Box::pin(async move { Ok(ExecutionCancelOutcome::CompletionWon) })
-    }
-}
-
-impl FilesystemPreflightPort for NoFilesystem {
-    fn preflight(
-        &self,
-        _candidate: FilesystemCandidate,
-        _call: &contract::FilesystemCall,
-    ) -> Result<Preflight, DomainError> {
-        Ok(Preflight::Positive)
     }
 }
 
@@ -825,7 +745,6 @@ fn hex_sha256(bytes: &[u8]) -> String {
 /// selected executor is the authenticated surface the facts establish.
 #[tokio::test]
 async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
-    let apk = apk_facts(APK_INSTANCE);
     let magisk = magisk_facts(MAGISK_INSTANCE);
 
     let routed = [
@@ -854,56 +773,19 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
         );
     }
 
-    for (call, route) in &routed {
-        let routed_request = network_executor_request(&capability(apk), call);
-        match route {
-            NetworkRoute::InspectOrDiagnose => {
-                assert_eq!(
-                    routed_request.unwrap(),
-                    ExecutorRequest::Network(NetworkRoute::InspectOrDiagnose)
-                );
-                let executor = admitted(apk, call, None, 1).executor;
-                assert_eq!(executor.provider, ProviderToken::AppNative);
-                assert_eq!(executor.execution_class, contract::ExecutionClass::App);
-            }
-            _ => assert_eq!(
-                routed_request.unwrap_err().code,
-                ErrorCode::CapabilityUnavailable,
-                "the APK host cannot own {route:?}"
-            ),
-        }
-    }
-
-    // The App path is the authenticated companion surface: without it the App executor
-    // does not exist, so the call is refused rather than sent to another provider.
-    let unauthenticated = Facts {
-        app_execution_surface: CapabilityState::Unavailable,
-        ..apk_facts(APK_INSTANCE)
+    // Without Magisk native capability or host readiness, no executor is admitted.
+    let no_root = Facts {
+        magisk_native: CapabilityState::Unavailable,
+        ..magisk
     };
     assert_eq!(
-        network_executor_request(
-            &capability(unauthenticated),
-            &inspect_call(NetworkScope::All, 200)
-        )
-        .unwrap_err()
-        .code,
+        network_executor_request(&capability(no_root), &inspect_call(NetworkScope::All, 200))
+            .unwrap_err()
+            .code,
         ErrorCode::CapabilityUnavailable
     );
-    assert_eq!(
-        domain::resolve_executor(
-            capability(unauthenticated).context.host,
-            capability(unauthenticated).fence.clone(),
-            capability(unauthenticated).resolver_facts,
-            ExecutorRequest::Network(NetworkRoute::ReadOnlyRouteSupplement),
-        )
-        .map(|executor| executor.provider())
-        .unwrap_or(Provider::AppNative),
-        Provider::Shizuku,
-        "the read-only route supplement is the Shizuku UID2000 provider"
-    );
 
-    // A host that is not ready has no executor at all.
-    let mut unavailable = capability(apk);
+    let mut unavailable = capability(magisk);
     unavailable.context.readiness = RuntimeReadiness::Unavailable;
     assert_eq!(
         network_executor_request(&unavailable, &inspect_call(NetworkScope::All, 200))
@@ -928,12 +810,12 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
     );
     let surface = NativeNetworkExecutionSurface::new(
         FakeArtifacts::default(),
-        FakeCapabilities::new(capability(apk)),
+        FakeCapabilities::new(capability(magisk)),
         port.clone(),
     );
     let completion = start(
         &surface,
-        admitted(apk, &inspect_call(NetworkScope::Interfaces, 200), None, 7),
+        admitted(magisk, &inspect_call(NetworkScope::Interfaces, 200), None, 7),
     )
     .await
     .unwrap();
@@ -941,7 +823,7 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
     assert_eq!(port.entered(), 1);
     assert_eq!(
         port.executions()[0].executor.provider,
-        ProviderToken::AppNative,
+        ProviderToken::MagiskNative,
         "one execution is served by the one selected executor"
     );
 }
@@ -950,7 +832,6 @@ async fn i8_net_g01_executor_selection_is_owned_by_one_authority() {
 /// that assignment with the source's own truncation.
 #[tokio::test]
 async fn i8_net_g02_inspect_families_follow_one_source_plan() {
-    let apk = apk_facts(APK_INSTANCE);
     let magisk = magisk_facts(MAGISK_INSTANCE);
 
     let daemon = network_source_plan(&capability(magisk), ProviderToken::MagiskNative);
@@ -966,64 +847,8 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
         );
     }
 
-    let app = network_source_plan(&capability(apk), ProviderToken::AppNative);
-    assert_eq!(
-        app.family(NetworkFamily::Interfaces),
-        NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework)
-    );
-    assert_eq!(
-        app.family(NetworkFamily::Dns),
-        NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework)
-    );
-    assert_eq!(
-        app.family(NetworkFamily::Routes),
-        NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement)
-    );
-    assert_eq!(
-        app.family(NetworkFamily::Sockets),
-        NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement)
-    );
-
-    let no_companion = network_source_plan(
-        &capability(Facts {
-            app_execution_surface: CapabilityState::Unavailable,
-            ..apk_facts(APK_INSTANCE)
-        }),
-        ProviderToken::AppNative,
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Interfaces),
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Dns),
-        NetworkFamilyPlan::Unavailable("COMPANION_UNAVAILABLE")
-    );
-    assert_eq!(
-        no_companion.family(NetworkFamily::Routes),
-        NetworkFamilyPlan::Source(NetworkFamilySource::ShizukuSupplement),
-        "routes keep the supplement when the companion is gone"
-    );
-
-    let no_supplement = network_source_plan(
-        &capability(Facts {
-            shizuku: CapabilityState::Unavailable,
-            ..apk_facts(APK_INSTANCE)
-        }),
-        ProviderToken::AppNative,
-    );
-    assert_eq!(
-        no_supplement.family(NetworkFamily::Sockets),
-        NetworkFamilyPlan::Unavailable("SHIZUKU_UNAVAILABLE")
-    );
-    assert_eq!(
-        no_supplement.family(NetworkFamily::Routes),
-        NetworkFamilyPlan::Source(NetworkFamilySource::AppFramework),
-        "routes fall back to the App family only when no supplement exists"
-    );
-
     // The plan travels with the admitted request and the response reports it per family.
-    let host = network_host(apk);
+    let host = network_host(magisk);
     host.port.script(
         Kind::Inspect,
         Ok(inspect_settlement(
@@ -1065,7 +890,7 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
     };
     assert_eq!(
         plan,
-        network_source_plan(&capability(apk), ProviderToken::AppNative)
+        network_source_plan(&capability(magisk), ProviderToken::MagiskNative)
     );
     assert_eq!(scope, NetworkScope::All);
     assert_eq!(max_entries, 2);
@@ -1090,12 +915,8 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
     assert!(result["availability"]["interfaces"].get("reason").is_none());
     assert_eq!(result["availability"]["routes"]["state"], "available");
 
-    // A family the plan cannot serve is `unavailable` with its reason and no data array,
-    // and a planned source that could not answer is `unknown` with no data array.
-    let host = network_host(Facts {
-        shizuku: CapabilityState::Unavailable,
-        ..apk_facts(APK_INSTANCE)
-    });
+    // A planned source that could not answer is `unknown` with no data array.
+    let host = network_host(magisk);
     host.port.script(
         Kind::Inspect,
         Ok(inspect_settlement(
@@ -1123,14 +944,13 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
     assert_eq!(result["availability"]["dns"]["reason"], "SOURCE_UNRESOLVED");
     assert!(result.get("dns").is_none());
     assert!(result["truncated"].get("dns").is_none());
-    assert_eq!(result["availability"]["sockets"]["state"], "unavailable");
+    assert_eq!(result["availability"]["sockets"]["state"], "unknown");
     assert_eq!(
         result["availability"]["sockets"]["reason"],
-        "SHIZUKU_UNAVAILABLE"
+        "SOURCE_UNRESOLVED"
     );
     assert!(result.get("sockets").is_none());
     assert!(result["truncated"].get("sockets").is_none());
-    // Routes fell back to the App family, which answered.
     assert_eq!(result["availability"]["routes"]["state"], "available");
     assert_eq!(result["routes"].as_array().unwrap().len(), 1);
 
@@ -1179,45 +999,13 @@ async fn i8_net_g02_inspect_families_follow_one_source_plan() {
 /// failed admitted test is never retried through another one.
 #[tokio::test]
 async fn i8_net_g03_each_selected_executor_owns_its_complete_request() {
-    let apk = apk_facts(APK_INSTANCE);
-
-    // The APK host cannot own raw capture or injection, and refuses before any side effect.
-    for (id, action, input) in [
-        (
-            0x301,
-            "capture",
-            serde_json::json!({"operation": "start", "interface": "wlan0"}),
-        ),
-        (
-            0x302,
-            "packet",
-            serde_json::json!({
-                "operation": "inject",
-                "interface": "wlan0",
-                "packet": {"raw_base64": base64(b"raw")},
-            }),
-        ),
-    ] {
-        let host = network_host(apk);
-        let response = submit_network(&host, id, action, input).await;
-        assert_eq!(error_code(&response), "CAPABILITY_UNAVAILABLE");
-        assert_eq!(
-            host.port.entered(),
-            0,
-            "{action} reached a provider on the APK host"
-        );
-        assert_eq!(
-            host.core.list_tasks(None, 10, NOW_MS).await.unwrap().len(),
-            0,
-            "{action} created a Task on the APK host"
-        );
-    }
+    let magisk = magisk_facts(MAGISK_INSTANCE);
 
     // The Magisk host owns the complete request, including raw capture and injection, and
-    // the App-local-network grant is irrelevant to that admitted execution.
+    // the Android local-network grant is irrelevant to that admitted execution.
     let host = network_host(Facts {
         local_network: CapabilityState::Unavailable,
-        ..magisk_facts(MAGISK_INSTANCE)
+        ..magisk
     });
     host.port.hold(Kind::CaptureStart);
     let response = submit_network(
@@ -1299,7 +1087,7 @@ async fn i8_net_g03_each_selected_executor_owns_its_complete_request() {
 
     // One failed admitted diagnose settles as its own failure, once, with no second
     // executor asked to retry it.
-    let host = network_host(apk);
+    let host = network_host(magisk);
     host.port.script(
         Kind::Diagnose,
         Err(ExecutionFailure {
@@ -1323,12 +1111,12 @@ async fn i8_net_g03_each_selected_executor_owns_its_complete_request() {
     );
     assert_eq!(host.port.requests().len(), 1);
     assert_eq!(
-        network_executor_request(&capability(apk), &call).unwrap(),
+        network_executor_request(&capability(magisk), &call).unwrap(),
         ExecutorRequest::Network(NetworkRoute::InspectOrDiagnose)
     );
 
     // A negative probe answer is not a failure: the admitted test completed.
-    let host = network_host(apk);
+    let host = network_host(magisk);
     host.port.script(
         Kind::Diagnose,
         Ok(settled(
@@ -1553,11 +1341,11 @@ async fn i8_net_g04_capture_stop_times_out_inside_its_bound() {
 /// headers and no option or raw-header override.
 #[tokio::test]
 async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
-    let apk = apk_facts(APK_INSTANCE);
-    let built_surface = built(apk);
+    let magisk = magisk_facts(MAGISK_INSTANCE);
+    let built_surface = built(magisk);
     let surface = built_surface.surface.clone();
     let execution = admitted(
-        apk,
+        magisk,
         &NetworkCall::Packet(NetworkPacketInput::Build {
             ethernet: Some(EthernetBuild {
                 src_mac: "02:00:00:00:00:01".to_owned(),
@@ -1650,7 +1438,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     // Decoding the same bytes reports exactly those fields and the payload.
     let completion = start(
         &surface,
-        admitted(apk, &decode_raw_call(&bytes), None, 0x502),
+        admitted(magisk, &decode_raw_call(&bytes), None, 0x502),
     )
     .await
     .unwrap();
@@ -1677,11 +1465,11 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
 
     // A bare IPv4 packet decodes without an invented Ethernet header, an IPv6 UDP packet
     // decodes its own header, and a large payload preview is bounded.
-    let ipv4_surface = built(apk);
+    let ipv4_surface = built(magisk);
     let surface = ipv4_surface.surface.clone();
     let completion = start(
         &surface,
-        admitted(apk, &decode_raw_call(&built_tcp_packet()), None, 0x503),
+        admitted(magisk, &decode_raw_call(&built_tcp_packet()), None, 0x503),
     )
     .await
     .unwrap();
@@ -1694,7 +1482,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     let completion = start(
         &surface,
         admitted(
-            apk,
+            magisk,
             &NetworkCall::Packet(NetworkPacketInput::Build {
                 ethernet: None,
                 network: NetworkBuild::Ipv6 {
@@ -1724,7 +1512,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     assert_eq!(bytes[7], 32);
     let completion = start(
         &surface,
-        admitted(apk, &decode_raw_call(&bytes), None, 0x505),
+        admitted(magisk, &decode_raw_call(&bytes), None, 0x505),
     )
     .await
     .unwrap();
@@ -1739,7 +1527,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     let completion = start(
         &surface,
         admitted(
-            apk,
+            magisk,
             &NetworkCall::Packet(NetworkPacketInput::Build {
                 ethernet: None,
                 network: NetworkBuild::Ipv4 {
@@ -1767,7 +1555,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
         .unwrap();
     let completion = start(
         &surface,
-        admitted(apk, &decode_raw_call(&bytes), None, 0x507),
+        admitted(magisk, &decode_raw_call(&bytes), None, 0x507),
     )
     .await
     .unwrap();
@@ -1782,7 +1570,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     );
 
     // A capture packet is addressed by its published capture and its own index.
-    let host = network_host(apk);
+    let host = network_host(magisk);
     let published = host
         .artifacts
         .publish_as("capture", &pcap(&[(1, 2, &built_tcp_packet())]))
@@ -1790,7 +1578,7 @@ async fn i8_net_g05_packet_build_and_decode_share_one_wire_owner() {
     let completion = start(
         &host.artifacts_surface(),
         admitted(
-            apk,
+            magisk,
             &NetworkCall::Packet(NetworkPacketInput::Decode {
                 source: PacketDecodeSource::Capture {
                     capture_ref: published.artifact_ref.clone(),
@@ -2055,14 +1843,13 @@ async fn i8_net_g06_one_capture_format_owner() {
     assert_eq!(error_code(&response), "CAPTURE_FAILED");
 }
 
-/// Gate 07: R-NET-011 requires the API37 local-network grant before an APK-served LAN side
-/// effect, and only for the App executor.
+/// Gate 07: the Magisk root executor owns LAN access even when `android.local_network` is absent.
 #[tokio::test]
-async fn i8_net_g07_api37_lan_access_is_a_grant_on_the_app_executor_only() {
+async fn i8_net_g07_root_network_local_bypasses_app_lan_grant() {
     let ungranted = Facts {
         local_network: CapabilityState::Unavailable,
         magisk_root: CapabilityState::Unavailable,
-        ..apk_facts(APK_INSTANCE)
+        ..magisk_facts(MAGISK_INSTANCE)
     };
     assert_eq!(
         domain::derive_capabilities(&grant_facts(ungranted), capability(ungranted).context)
@@ -2071,172 +1858,19 @@ async fn i8_net_g07_api37_lan_access_is_a_grant_on_the_app_executor_only() {
             .state,
         CapabilityState::Unavailable
     );
-    let granted = Facts {
-        ..apk_facts(APK_INSTANCE)
+    let rooted = Facts {
+        local_network: CapabilityState::Unavailable,
+        ..magisk_facts(MAGISK_INSTANCE)
     };
     assert_eq!(
-        domain::derive_capabilities(&grant_facts(granted), capability(granted).context)
+        domain::derive_capabilities(&grant_facts(rooted), capability(rooted).context)
             .unwrap()
             .network_local
             .state,
         CapabilityState::Available
     );
 
-    // An APK-served operation against a LAN address is refused before its side effect.
-    for target in [
-        "192.168.1.10",
-        "10.1.2.3",
-        "172.20.0.9",
-        "169.254.10.10",
-        "fd00::1",
-        "fe80::1",
-    ] {
-        let host = network_host(ungranted);
-        let response = submit_network(
-            &host,
-            0x701,
-            "diagnose",
-            serde_json::json!({"test": "tcp", "host": target, "port": 445}),
-        )
-        .await;
-        assert_eq!(
-            error_code(&response),
-            "CAPABILITY_UNAVAILABLE",
-            "{target} is a LAN target"
-        );
-        assert_eq!(host.port.entered(), 0, "{target} reached a provider");
-    }
-
-    // A granted App executor performs the same operation.
-    let host = network_host(granted);
-    host.port.script(
-        Kind::Diagnose,
-        Ok(settled(
-            NetworkPrimitiveOutcome::Diagnose(NetworkDiagnoseResult::Tcp {
-                outcome: DiagnosticOutcome::Refused,
-                duration_ms: 1,
-                host: "192.168.1.10".to_owned(),
-                port: 445,
-                remote_ip: None,
-            }),
-            true,
-        )),
-    );
-    let response = submit_network(
-        &host,
-        0x702,
-        "diagnose",
-        serde_json::json!({"test": "tcp", "host": "192.168.1.10", "port": 445}),
-    )
-    .await;
-    assert_eq!(succeeded(&response)["outcome"], "refused");
-
-    // Public-Internet and same-device loopback targets are not LAN features.
-    for target in [
-        "8.8.8.8",
-        "1.1.1.1",
-        "127.0.0.1",
-        "2001:4860:4860::8888",
-        "example.com",
-    ] {
-        let host = network_host(ungranted);
-        host.port.script(
-            Kind::Diagnose,
-            Ok(settled(
-                NetworkPrimitiveOutcome::Diagnose(NetworkDiagnoseResult::Tcp {
-                    outcome: DiagnosticOutcome::Unreachable,
-                    duration_ms: 1,
-                    host: target.to_owned(),
-                    port: 443,
-                    remote_ip: None,
-                }),
-                true,
-            )),
-        );
-        let response = submit_network(
-            &host,
-            0x703,
-            "diagnose",
-            serde_json::json!({"test": "tcp", "host": target, "port": 443}),
-        )
-        .await;
-        assert_eq!(
-            succeeded(&response)["outcome"],
-            "unreachable",
-            "{target} is not a LAN feature"
-        );
-        assert_eq!(host.port.entered(), 1);
-    }
-
-    // Route and TLS targets obey the same rule; a test that names no target does not.
-    let host = network_host(ungranted);
-    let routed = submit_network(
-        &host,
-        0x704,
-        "diagnose",
-        serde_json::json!({"test": "route", "destination_ip": "192.168.1.10"}),
-    )
-    .await;
-    assert_eq!(error_code(&routed), "CAPABILITY_UNAVAILABLE");
-    let tls = submit_network(
-        &host,
-        0x705,
-        "diagnose",
-        serde_json::json!({"test": "tls", "host": "192.168.1.10"}),
-    )
-    .await;
-    assert_eq!(error_code(&tls), "CAPABILITY_UNAVAILABLE");
-    let connectivity = submit_network(
-        &host,
-        0x706,
-        "diagnose",
-        serde_json::json!({"test": "connectivity"}),
-    )
-    .await;
-    assert_eq!(
-        error_code(&connectivity),
-        "INTERNAL_ERROR",
-        "the scripted connectivity probe has no settlement"
-    );
-    assert_eq!(
-        host.port.entered(),
-        1,
-        "only the target-less connectivity test reached a provider"
-    );
-
-    // Android 16 and below have no such constraint.
-    let legacy = Facts {
-        sdk_int: 36,
-        ..ungranted
-    };
-    let host = network_host(legacy);
-    host.port.script(
-        Kind::Diagnose,
-        Ok(settled(
-            NetworkPrimitiveOutcome::Diagnose(NetworkDiagnoseResult::Tcp {
-                outcome: DiagnosticOutcome::Success,
-                duration_ms: 1,
-                host: "192.168.1.10".to_owned(),
-                port: 445,
-                remote_ip: Some("192.168.1.10".to_owned()),
-            }),
-            true,
-        )),
-    );
-    let response = submit_network(
-        &host,
-        0x707,
-        "diagnose",
-        serde_json::json!({"test": "tcp", "host": "192.168.1.10", "port": 445}),
-    )
-    .await;
-    assert_eq!(succeeded(&response)["outcome"], "success");
-
-    // The Magisk executor is never subject to the App grant.
-    let host = network_host(Facts {
-        local_network: CapabilityState::Unavailable,
-        ..magisk_facts(MAGISK_INSTANCE)
-    });
+    let host = network_host(rooted);
     host.port.script(
         Kind::Diagnose,
         Ok(settled(
@@ -2259,30 +1893,13 @@ async fn i8_net_g07_api37_lan_access_is_a_grant_on_the_app_executor_only() {
     .await;
     assert_eq!(succeeded(&response)["outcome"], "success");
     assert_eq!(host.port.entered(), 1);
-
-    // A LAN operation on the APK host that reaches neither executor is still refused for
-    // the executor it would have used.
-    let unauthenticated = Facts {
-        app_execution_surface: CapabilityState::Unavailable,
-        ..ungranted
-    };
-    let host = network_host(unauthenticated);
-    let response = submit_network(
-        &host,
-        0x709,
-        "diagnose",
-        serde_json::json!({"test": "tcp", "host": "192.168.1.10", "port": 445}),
-    )
-    .await;
-    assert_eq!(error_code(&response), "CAPABILITY_UNAVAILABLE");
-    assert_eq!(host.port.entered(), 0);
 }
 
 /// Gate 08: R-NET-009 gives every test one tagged result with one outcome vocabulary, and
 /// the shared probes report the performed negative answers as completed tests.
 #[tokio::test]
 async fn i8_net_g08_diagnose_reports_the_five_test_shapes() {
-    let apk = apk_facts(APK_INSTANCE);
+    let magisk = magisk_facts(MAGISK_INSTANCE);
 
     // The probe input reaches the executor exactly as parsed, defaults included.
     let cases: [(&str, serde_json::Value, NetworkDiagnoseInput); 5] = [
@@ -2327,7 +1944,7 @@ async fn i8_net_g08_diagnose_reports_the_five_test_shapes() {
         ),
     ];
     for (index, (test, input, expected)) in cases.iter().enumerate() {
-        let host = network_host(apk);
+        let host = network_host(magisk);
         host.port.script(
             Kind::Diagnose,
             Ok(settled(
@@ -2371,7 +1988,7 @@ async fn i8_net_g08_diagnose_reports_the_five_test_shapes() {
         DiagnosticOutcome::TlsError,
         DiagnosticOutcome::NoRoute,
     ] {
-        let host = network_host(apk);
+        let host = network_host(magisk);
         host.port.script(
             Kind::Diagnose,
             Ok(settled(
@@ -2406,7 +2023,7 @@ async fn i8_net_g08_diagnose_reports_the_five_test_shapes() {
     }
 
     // An inability to start the assigned executor stays a structured error.
-    let host = network_host(apk);
+    let host = network_host(magisk);
     host.port.script(
         Kind::Diagnose,
         Err(ExecutionFailure {
@@ -2651,8 +2268,11 @@ const fn diagnostic_token(outcome: DiagnosticOutcome) -> &'static str {
 /// out-of-range request never reaches a provider and never becomes a primitive outcome.
 #[tokio::test]
 async fn i8_net_g09_capture_and_inject_bounds_precede_execution() {
-    let apk = apk_facts(APK_INSTANCE);
     let magisk = magisk_facts(MAGISK_INSTANCE);
+    let unavailable = Facts {
+        magisk_native: CapabilityState::Unavailable,
+        ..magisk
+    };
     let over_packet = base64(&vec![0x41; NETWORK_MAX_PACKET_BYTES + 1]);
     let over_payload = base64(&vec![0x41; NETWORK_MAX_PACKET_BYTES + 1]);
 
@@ -2917,9 +2537,8 @@ async fn i8_net_g09_capture_and_inject_bounds_precede_execution() {
     ];
 
     for (index, (label, action, input)) in rejected.iter().enumerate() {
-        // The APK host cannot own capture or injection at all, so an out-of-range request
-        // still answering INVALID_ARGUMENT proves the bounds ran first.
-        let host = network_host(apk);
+        // Without an available executor, an out-of-range request still answers INVALID_ARGUMENT.
+        let host = network_host(unavailable);
         let response = submit_network(&host, 0x900 + index as u64, action, input.clone()).await;
         assert_eq!(error_code(&response), "INVALID_ARGUMENT", "{label}");
         assert_eq!(host.port.entered(), 0, "{label} reached a provider");
@@ -3162,7 +2781,7 @@ impl NetworkDefaultEventSource for RecordingEventSource {
 async fn i8_net_g11_default_network_event_plane_is_bounded_and_not_an_artifact() {
     let plane = NetworkDefaultEventPlane::new();
     let source = Arc::new(RecordingEventSource::default());
-    let fence = capability(apk_facts(APK_INSTANCE)).fence;
+    let fence = capability(magisk_facts(MAGISK_INSTANCE)).fence;
     let mut subscription = plane
         .subscribe(
             fence,
@@ -3260,7 +2879,7 @@ async fn i8_net_g12_subscription_lifecycle_is_single_owned_and_generation_fenced
     let plane = NetworkDefaultEventPlane::new();
     let first = Arc::new(RecordingEventSource::default());
     let second = Arc::new(RecordingEventSource::default());
-    let fence = capability(apk_facts(APK_INSTANCE)).fence;
+    let fence = capability(magisk_facts(MAGISK_INSTANCE)).fence;
     let mut subscription = plane
         .subscribe(
             fence.clone(),

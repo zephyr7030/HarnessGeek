@@ -1099,40 +1099,6 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
                   "$ref": "#/$defs/UuidV4"
@@ -1165,40 +1131,6 @@
                 "observation_id",
                 "x",
                 "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
               ]
             },
             {
@@ -1327,15 +1259,8 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1441,9 +1366,7 @@
         "ExecutionClass": {
           "type": "string",
           "enum": [
-            "app",
             "android_framework",
-            "shizuku",
             "magisk"
           ]
         },
@@ -4590,40 +4513,6 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
                   "$ref": "#/$defs/UuidV4"
@@ -4656,40 +4545,6 @@
                 "observation_id",
                 "x",
                 "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
               ]
             },
             {
@@ -4818,15 +4673,8 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4951,7 +4799,7 @@
               "default": true
             },
             "include_nodes": {
-              "description": "Request UI nodes for node_ref-based interactions. Set false for screenshot-only control.",
+              "description": "Request UI hierarchy nodes. Set false for screenshot-only control.",
               "type": "boolean",
               "default": true
             },
@@ -6898,40 +6746,6 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
                   "$ref": "#/$defs/UuidV4"
@@ -6964,40 +6778,6 @@
                 "observation_id",
                 "x",
                 "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
               ]
             },
             {
@@ -7126,15 +6906,8 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8452,40 +8225,6 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
                   "$ref": "#/$defs/UuidV4"
@@ -8518,40 +8257,6 @@
                 "observation_id",
                 "x",
                 "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
               ]
             },
             {
@@ -8680,15 +8385,8 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9861,40 +9559,6 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "tap"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "observation_id": {
                   "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.",
                   "$ref": "#/$defs/UuidV4"
@@ -9927,40 +9591,6 @@
                 "observation_id",
                 "x",
                 "y"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/UuidV4"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "node_ref": {
-                  "description": "Node reference returned by an observation that requested UI nodes.",
-                  "type": "string"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "long_press"
-                },
-                "target": {
-                  "type": "string",
-                  "const": "node"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "node_ref"
               ]
             },
             {
@@ -10089,15 +9719,8 @@
                     }
                   ]
                 },
-                "node_ref": {
-                  "description": "Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.",
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -10270,9 +9893,7 @@
         "ExecutionClass": {
           "type": "string",
           "enum": [
-            "app",
             "android_framework",
-            "shizuku",
             "magisk"
           ]
         },
@@ -10534,7 +10155,6 @@
         "RuntimeHost": {
           "type": "string",
           "enum": [
-            "apk_runtime",
             "magisk_backend"
           ]
         },
@@ -10671,16 +10291,12 @@
             },
             "runtime_host": {
               "$ref": "#/$defs/RuntimeComponent"
-            },
-            "shizuku": {
-              "$ref": "#/$defs/IntegrationFact"
             }
           },
           "additionalProperties": false,
           "required": [
             "apk",
             "runtime_host",
-            "shizuku",
             "magisk"
           ]
         },
@@ -10805,22 +10421,10 @@
             "android.local_network": {
               "$ref": "#/$defs/Availability"
             },
-            "android.notification_listener": {
-              "$ref": "#/$defs/Availability"
-            },
             "android.notifications": {
               "$ref": "#/$defs/Availability"
             },
-            "automation.exact_alarm": {
-              "$ref": "#/$defs/Availability"
-            },
-            "execution.app_guard": {
-              "$ref": "#/$defs/Availability"
-            },
             "execution.root_guard": {
-              "$ref": "#/$defs/Availability"
-            },
-            "execution.shell_guard": {
               "$ref": "#/$defs/Availability"
             },
             "magisk.clipboard": {
@@ -10843,26 +10447,12 @@
             },
             "magisk.wake_alarm": {
               "$ref": "#/$defs/Availability"
-            },
-            "shizuku.shell": {
-              "$ref": "#/$defs/Availability"
-            },
-            "visual.accessibility": {
-              "$ref": "#/$defs/Availability"
-            },
-            "visual.media_projection_session": {
-              "$ref": "#/$defs/Availability"
             }
           },
           "additionalProperties": false,
           "required": [
             "android.local_network",
             "android.notifications",
-            "android.notification_listener",
-            "automation.exact_alarm",
-            "visual.accessibility",
-            "visual.media_projection_session",
-            "shizuku.shell",
             "magisk.module",
             "magisk.root",
             "magisk.framework",
@@ -10870,37 +10460,7 @@
             "magisk.clipboard",
             "magisk.notifications",
             "magisk.wake_alarm",
-            "execution.app_guard",
-            "execution.shell_guard",
             "execution.root_guard"
-          ]
-        },
-        "IntegrationFact": {
-          "type": "object",
-          "properties": {
-            "integration_version": {
-              "type": "string"
-            },
-            "manager_version": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "state": {
-              "$ref": "#/$defs/CapabilityState"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "integration_version",
-            "state"
           ]
         },
         "MagiskComponent": {
@@ -10964,7 +10524,6 @@
         "RuntimeHost": {
           "type": "string",
           "enum": [
-            "apk_runtime",
             "magisk_backend"
           ]
         },
@@ -13110,9 +12669,7 @@
         "ExecutionClass": {
           "type": "string",
           "enum": [
-            "app",
             "android_framework",
-            "shizuku",
             "magisk"
           ]
         },
@@ -13379,16 +12936,13 @@
         "ExecutionClass": {
           "type": "string",
           "enum": [
-            "app",
             "android_framework",
-            "shizuku",
             "magisk"
           ]
         },
         "InteractionTarget": {
           "type": "string",
           "enum": [
-            "node",
             "coordinate",
             "focused"
           ]
@@ -13599,17 +13153,11 @@
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         },
         "VisualInteractFact": {
-          "description": "What the caller may address in this observation before it expires. Coordinate and node targets are\nboth bound to the observed scene. As everywhere else in this result, an absent reason means the\ncapability is available.",
+          "description": "What the caller may address in this observation before it expires. Coordinates are bound to the\nobserved scene. As everywhere else in this result, an absent reason means the capability is available.",
           "type": "object",
           "properties": {
             "coordinate": {
               "type": "boolean"
-            },
-            "node_unavailable_reason": {
-              "type": [
-                "string",
-                "null"
-              ]
             },
             "ttl_ms": {
               "type": "integer",
@@ -13686,12 +13234,6 @@
             "long_clickable": {
               "type": [
                 "boolean",
-                "null"
-              ]
-            },
-            "node_ref": {
-              "type": [
-                "string",
                 "null"
               ]
             },

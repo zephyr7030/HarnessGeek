@@ -6,10 +6,10 @@ use contract::{
 };
 use domain::{
     AdmissionDecision, AdmissionFence, AndroidRoute, AutomationSlot, CapabilityContext,
-    DedupDecision, DedupIndex, DeleteDisposition, ExecutorRequest, FilesystemRoute,
-    PackageInspectFact, Preflight, Provider, ProviderGenerations, ResolverFacts,
-    SettlementDisposition, TaskEvent, TaskLifecycle, VisualRoute, all_required, any_sufficient,
-    derive_capabilities, evaluate_condition, resolve_executor, validate_automation,
+    DedupDecision, DedupIndex, DeleteDisposition, ExecutorRequest, FilesystemRoute, Provider,
+    ProviderGenerations, ResolverFacts, SettlementDisposition, TaskEvent, TaskLifecycle,
+    VisualRoute, all_required, any_sufficient, derive_capabilities, evaluate_condition,
+    resolve_executor, validate_automation,
 };
 use std::collections::BTreeMap;
 
@@ -28,11 +28,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
     GrantFacts {
         android_local_network: availability(state),
         android_notifications: availability(state),
-        android_notification_listener: availability(state),
-        automation_exact_alarm: availability(state),
-        visual_accessibility: availability(state),
-        visual_media_projection_session: availability(state),
-        shizuku_shell: availability(state),
         magisk_module: availability(state),
         magisk_root: availability(state),
         magisk_framework: availability(state),
@@ -40,34 +35,20 @@ fn grants(state: CapabilityState) -> GrantFacts {
         magisk_clipboard: availability(state),
         magisk_notifications: availability(state),
         magisk_wake_alarm: availability(state),
-        execution_app_guard: availability(state),
-        execution_shell_guard: availability(state),
         execution_root_guard: availability(state),
     }
 }
 
 fn resolver_facts(state: CapabilityState) -> ResolverFacts {
     ResolverFacts {
-        app_native: state,
-        app_framework: state,
-        shizuku: state,
         magisk_native: state,
         magisk_framework: state,
         magisk_launch: state,
         magisk_clipboard: state,
         magisk_notifications: state,
-        accessibility: state,
-        media_projection: state,
-        notification_listener: state,
         generations: ProviderGenerations {
-            app_native: 1,
-            app_framework: 1,
-            shizuku: 1,
             magisk_native: 1,
             magisk_framework: 1,
-            accessibility: 1,
-            media_projection: 1,
-            notification_listener: 1,
         },
     }
 }
@@ -127,40 +108,38 @@ fn i2_g01_domain_reducers_and_resolver_preserve_authority() {
         &observed,
         CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: Available,
         },
     )
     .unwrap();
     assert_eq!(effective.network_local.state, Unknown);
     assert!(effective.network_local.reason.is_none());
+    assert_eq!(effective.command_app.state, Unavailable);
+    assert_eq!(effective.command_shell.state, Unavailable);
 
     let mut facts = resolver_facts(Unavailable);
-    facts.shizuku = Available;
-    facts.accessibility = Available;
+    facts.magisk_native = Available;
     let admitted = resolve_executor(
-        RuntimeHost::ApkRuntime,
+        RuntimeHost::MagiskBackend,
         fence(),
         facts,
         ExecutorRequest::Visual(VisualRoute::Hierarchy),
     )
     .unwrap();
-    assert_eq!(admitted.provider(), Provider::Accessibility);
-    facts.shizuku = Unavailable;
-    assert_eq!(admitted.provider(), Provider::Accessibility);
-    assert_eq!(facts.shizuku, Unavailable);
+    assert_eq!(admitted.provider(), Provider::MagiskNative);
+    assert_eq!(admitted.execution_class(), ExecutionClass::Magisk);
     assert_eq!(admitted.fence().host_generation, 3);
     assert_eq!(admitted.capability_generation(), 1);
 
-    let root_error = resolve_executor(
-        RuntimeHost::ApkRuntime,
+    let non_root_error = resolve_executor(
+        RuntimeHost::MagiskBackend,
         fence(),
         resolver_facts(Available),
-        ExecutorRequest::Command(RunAs::Root),
+        ExecutorRequest::Command(RunAs::App),
     )
     .unwrap_err();
-    assert_eq!(root_error.code, ErrorCode::RunAsUnavailable);
+    assert_eq!(non_root_error.code, ErrorCode::RunAsUnavailable);
 
     let mut task = TaskLifecycle::new();
     assert_eq!(task.apply(TaskEvent::Queue).unwrap(), TaskState::Queued);
@@ -369,37 +348,43 @@ fn dedup_is_bounded_content_addressed_and_cancel_bypasses_retention() {
 }
 
 #[test]
-fn executor_preflight_and_android_visibility_never_guess_success() {
+fn root_executor_routing_and_unsupported_content_uri_mutations() {
     use CapabilityState::{Available, Unavailable, Unknown};
     let mut facts = resolver_facts(Unavailable);
-    facts.app_native = Available;
-    facts.shizuku = Unknown;
+    facts.magisk_native = Unknown;
     let denied = resolve_executor(
-        RuntimeHost::ApkRuntime,
+        RuntimeHost::MagiskBackend,
         fence(),
         facts,
         ExecutorRequest::Filesystem {
             route: FilesystemRoute::Mutation,
             target_type: contract::FileTargetType::Path,
-            app_preflight: Preflight::Unknown,
-            shizuku_preflight: Preflight::Unknown,
         },
     )
     .unwrap_err();
     assert_eq!(denied.code, ErrorCode::CapabilityUnavailable);
 
-    facts.shizuku = Available;
+    facts.magisk_native = Available;
     let package = resolve_executor(
-        RuntimeHost::ApkRuntime,
+        RuntimeHost::MagiskBackend,
         fence(),
         facts,
-        ExecutorRequest::Android(AndroidRoute::PackageInspect(
-            PackageInspectFact::VisibilityOrAbsent,
-        )),
+        ExecutorRequest::Android(AndroidRoute::PackageInspect),
     )
     .unwrap();
-    assert_eq!(package.provider(), Provider::Shizuku);
-    assert_eq!(package.execution_class(), ExecutionClass::Shizuku);
+    assert_eq!(package.provider(), Provider::MagiskNative);
+    assert_eq!(package.execution_class(), ExecutionClass::Magisk);
+
+    facts.magisk_launch = Available;
+    let launch = resolve_executor(
+        RuntimeHost::MagiskBackend,
+        fence(),
+        facts,
+        ExecutorRequest::Android(AndroidRoute::LaunchOrIntent),
+    )
+    .unwrap();
+    assert_eq!(launch.provider(), Provider::MagiskFramework);
+    assert_eq!(launch.execution_class(), ExecutionClass::AndroidFramework);
 
     let unsupported = resolve_executor(
         RuntimeHost::MagiskBackend,
@@ -408,8 +393,6 @@ fn executor_preflight_and_android_visibility_never_guess_success() {
         ExecutorRequest::Filesystem {
             route: FilesystemRoute::Mutation,
             target_type: contract::FileTargetType::ContentUri,
-            app_preflight: Preflight::Positive,
-            shizuku_preflight: Preflight::Positive,
         },
     )
     .unwrap_err();

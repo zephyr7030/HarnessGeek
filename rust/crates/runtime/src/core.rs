@@ -294,10 +294,6 @@ where
         self.artifacts.as_ref()
     }
 
-    pub(crate) fn execution_port(&self) -> &E {
-        self.executions.as_ref()
-    }
-
     pub(crate) fn capability_snapshot(&self) -> Result<CapabilitySnapshot, DomainError> {
         self.capabilities.current()
     }

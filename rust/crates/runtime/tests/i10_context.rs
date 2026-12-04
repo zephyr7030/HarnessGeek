@@ -3,7 +3,7 @@
 use contract::{Availability, CapabilityState, GrantFacts, RuntimeHost, RuntimeReadiness, UuidV4};
 use domain::{AdmissionFence, CapabilityContext, ProviderGenerations, ResolverFacts};
 use runtime::{
-    ApkRuntimeVertical, CapabilitySnapshot, RecoveryProof, RuntimeCore, VerticalEnvironment,
+    CapabilitySnapshot, RecoveryProof, RuntimeCore, RuntimeVertical, VerticalEnvironment,
     fakes::{FakeArtifacts, FakeCapabilities, FakeExecutions, FakeHostControl, FakePersistence},
 };
 use serde_json::{Value, json};
@@ -31,11 +31,6 @@ fn capability(state: CapabilityState, readiness: RuntimeReadiness) -> Capability
         grants: GrantFacts {
             android_local_network: fact(state),
             android_notifications: fact(state),
-            android_notification_listener: fact(state),
-            automation_exact_alarm: fact(state),
-            visual_accessibility: fact(state),
-            visual_media_projection_session: fact(state),
-            shizuku_shell: fact(state),
             magisk_module: fact(state),
             magisk_root: fact(state),
             magisk_framework: fact(state),
@@ -43,37 +38,22 @@ fn capability(state: CapabilityState, readiness: RuntimeReadiness) -> Capability
             magisk_clipboard: fact(state),
             magisk_notifications: fact(state),
             magisk_wake_alarm: fact(state),
-            execution_app_guard: fact(state),
-            execution_shell_guard: fact(state),
             execution_root_guard: fact(state),
         },
         context: CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness,
-            app_execution_surface: state,
         },
         resolver_facts: ResolverFacts {
-            app_native: state,
-            app_framework: state,
-            shizuku: state,
             magisk_native: state,
             magisk_framework: state,
             magisk_launch: state,
             magisk_clipboard: state,
             magisk_notifications: state,
-            accessibility: state,
-            media_projection: state,
-            notification_listener: state,
             generations: ProviderGenerations {
-                app_native: 1,
-                app_framework: 1,
-                shizuku: 1,
                 magisk_native: 1,
                 magisk_framework: 1,
-                accessibility: 1,
-                media_projection: 1,
-                notification_listener: 1,
             },
         },
         fence: AdmissionFence {
@@ -238,7 +218,7 @@ fn environment() -> VerticalEnvironment {
     }
 }
 
-fn status(vertical: &ApkRuntimeVertical, input: Value) -> Value {
+fn status(vertical: &RuntimeVertical, input: Value) -> Value {
     vertical
         .dispatch_installed(
             serde_json::from_value(json!({
@@ -262,9 +242,9 @@ fn keys(value: &Value) -> BTreeSet<&str> {
 
 #[test]
 fn i10_g01_compact_status_exposes_effective_capabilities_without_grants() {
-    let vertical = ApkRuntimeVertical::new(environment()).unwrap();
+    let vertical = RuntimeVertical::new(environment()).unwrap();
     vertical
-        .register_capability("shizuku.shell", fact(CapabilityState::Available), 1, true)
+        .register_capability("magisk.root", fact(CapabilityState::Available), 1, true)
         .unwrap();
 
     for input in [json!({}), json!({"detail": "compact"})] {
@@ -280,7 +260,7 @@ fn i10_g01_compact_status_exposes_effective_capabilities_without_grants() {
         assert_eq!(compact["device"]["name"], "OnePlus 12R 5G");
         assert_eq!(
             compact["runtime"],
-            json!({"host": "apk_runtime", "host_generation": 2, "readiness": "ready"})
+            json!({"host": "magisk_backend", "host_generation": 2, "readiness": "ready"})
         );
         // Compact capabilities are the same effective projection full status carries, and no
         // grant/backend row leaks into them.
@@ -294,13 +274,13 @@ fn i10_g01_compact_status_exposes_effective_capabilities_without_grants() {
 
 #[test]
 fn i10_g02_full_status_separately_exposes_grants_and_observed_components() {
-    let vertical = ApkRuntimeVertical::new(environment()).unwrap();
+    let vertical = RuntimeVertical::new(environment()).unwrap();
     vertical
         .register_capability(
-            "shizuku.shell",
+            "magisk.root",
             Availability {
                 state: CapabilityState::Unavailable,
-                reason: Some("SHIZUKU_NOT_RUNNING".to_owned()),
+                reason: Some("CLEANUP_UNVERIFIED".to_owned()),
             },
             1,
             false,
@@ -327,18 +307,12 @@ fn i10_g02_full_status_separately_exposes_grants_and_observed_components() {
             .collect::<BTreeSet<_>>()
     );
     assert_eq!(
-        full["grants"]["shizuku.shell"],
-        json!({"state": "unavailable", "reason": "SHIZUKU_NOT_RUNNING"})
+        full["grants"]["magisk.root"],
+        json!({"state": "unavailable", "reason": "CLEANUP_UNVERIFIED"})
     );
-    assert_eq!(
-        full["components"]["shizuku"],
-        json!({"integration_version": "13.1.5", "state": "unavailable", "reason": "SHIZUKU_NOT_RUNNING"})
-    );
-    let mut magisk = full["grants"]["magisk.module"].clone();
-    assert_eq!(full["components"]["magisk"], magisk);
     assert_eq!(
         full["components"]["runtime_host"],
-        json!({"host": "apk_runtime", "component_version": "0.1.0", "protocol_version": 1, "store_schema_version": 1})
+        json!({"host": "magisk_backend", "component_version": "0.1.0", "protocol_version": 1, "store_schema_version": 1})
     );
     assert_eq!(
         full["components"]["apk"],
@@ -349,14 +323,11 @@ fn i10_g02_full_status_separately_exposes_grants_and_observed_components() {
         json!({"protocol": "compatible", "store_schema": "compatible"})
     );
 
-    // Only the Magisk host observes its own daemon version; the module version stays omitted.
-    let magisk_host =
-        ApkRuntimeVertical::new_for_host(environment(), RuntimeHost::MagiskBackend).unwrap();
-    magisk_host
+    vertical
         .register_capability("magisk.module", fact(CapabilityState::Available), 1, false)
         .unwrap();
-    let observed = status(&magisk_host, json!({"detail": "full"}));
-    magisk = json!({"daemon_version": "0.1.0", "state": "available"});
+    let observed = status(&vertical, json!({"detail": "full"}));
+    let magisk = json!({"daemon_version": "0.1.0", "state": "available"});
     assert_eq!(observed["components"]["magisk"], magisk);
     assert_eq!(
         observed["components"]["runtime_host"]["host"],

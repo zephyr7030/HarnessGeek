@@ -42,7 +42,7 @@ fn owner() -> RuntimeOwner {
     RuntimeOwner {
         schema_version: 1,
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
     }
 }
@@ -50,7 +50,7 @@ fn owner() -> RuntimeOwner {
 fn live() -> RuntimeLive {
     RuntimeLive {
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
         runtime_instance_id: id(2),
         boot_id: id(3),
@@ -74,7 +74,7 @@ fn reset_intent() -> RuntimeResetIntent {
         reset_id: id(40),
         runtime_epoch: id(1),
         source_host_generation: 1,
-        target_host: RuntimeHost::ApkRuntime,
+        target_host: RuntimeHost::MagiskBackend,
         target_host_generation: 2,
     }
 }
@@ -109,7 +109,7 @@ fn i11_maintenance_blocker_distinguishes_owner_from_store_corruption() {
     // Owner corruption is reported first, whatever the store holds.
     fs::write(
         directory.path().join("runtime-owner.json"),
-        br#"{"schema_version":1,"runtime_epoch":"00000000-0000-4000-8000-000000000001","host":"apk_runtime","host_generation":0}"#,
+        br#"{"schema_version":1,"runtime_epoch":"00000000-0000-4000-8000-000000000001","host":"magisk_backend","host_generation":0}"#,
     )
     .unwrap();
     assert_eq!(
@@ -128,33 +128,33 @@ fn i11_maintenance_blocker_distinguishes_owner_from_store_corruption() {
 fn i11_malformed_owner_reset_replaces_only_the_owner_at_generation_one() {
     let (directory, store) = initialized("owner-reset");
     assert_eq!(
-        code(store.reset_malformed_owner(id(9), RuntimeHost::ApkRuntime, true)),
+        code(store.reset_malformed_owner(id(9), RuntimeHost::MagiskBackend, true)),
         ErrorCode::StaleAuthority
     );
 
     fs::write(directory.path().join("runtime-owner.json"), b"garbage").unwrap();
     let state_before = fs::read(directory.path().join("runtime-state.json")).unwrap();
     assert_eq!(
-        code(store.reset_malformed_owner(id(9), RuntimeHost::ApkRuntime, false)),
+        code(store.reset_malformed_owner(id(9), RuntimeHost::MagiskBackend, false)),
         ErrorCode::IoError
     );
 
     fs::write(directory.path().join("runtime-reset-intent.json"), b"{}").unwrap();
     assert_eq!(
-        code(store.reset_malformed_owner(id(9), RuntimeHost::ApkRuntime, true)),
+        code(store.reset_malformed_owner(id(9), RuntimeHost::MagiskBackend, true)),
         ErrorCode::StaleAuthority
     );
     fs::remove_file(directory.path().join("runtime-reset-intent.json")).unwrap();
 
     let reset = store
-        .reset_malformed_owner(id(9), RuntimeHost::ApkRuntime, true)
+        .reset_malformed_owner(id(9), RuntimeHost::MagiskBackend, true)
         .unwrap();
     assert_eq!(
         reset,
         RuntimeOwner {
             schema_version: 1,
             runtime_epoch: id(9),
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             host_generation: 1,
         }
     );

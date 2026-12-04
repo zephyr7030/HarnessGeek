@@ -5,8 +5,7 @@
 use crate::{
     AUTOMATION_EXECUTION_ACTION, AdmittedAutomationExecution, ArtifactPort, AutomationEffects,
     AutomationExecutionOutcome, AutomationInterpreter, CallOutcome, CapabilityPort, ExecutionPort,
-    FilesystemPreflightPort, HostControlPort, PersistencePort, PortFuture, RuntimeCore,
-    RuntimeState,
+    HostControlPort, PersistencePort, PortFuture, RuntimeCore, RuntimeState,
 };
 use contract::{
     AutomationCompatibleCall, AutomationElementInput, AutomationExecutionSummary, AutomationId,
@@ -194,7 +193,7 @@ impl<P, A, E, C, H> RuntimeCore<P, A, E, C, H>
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
@@ -310,7 +309,7 @@ impl<P, A, E, C, H, K> ExecutionEffects<'_, P, A, E, C, H, K>
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
     K: AutomationClock,
@@ -560,7 +559,7 @@ async fn submit_with_id<P, A, E, C, H, K>(
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
     K: AutomationClock,
@@ -609,7 +608,7 @@ impl<P, A, E, C, H, K> AutomationEffects for ExecutionEffects<'_, P, A, E, C, H,
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
     K: AutomationClock,
@@ -638,8 +637,9 @@ where
             let screen = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
                 let remaining = self.remaining_ms()?;
                 tokio::select! {
-                    lease = self.core.acquire_screen() => lease?,
+                    biased;
                     () = self.cancellation.requested() => return Err(DomainError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")),
+                    lease = self.core.acquire_screen() => lease?,
                     waited = self.clock.sleep(remaining) => {
                         waited?;
                         return Err(DomainError::new(ErrorCode::Timeout, "automation timed out waiting for the screen"));
@@ -785,23 +785,22 @@ fn element_matches(node: &VisualNode, by: ElementMatch, value: &str) -> bool {
 }
 
 /// The interactions an element step performs on the first matching, enabled node of one
-/// observation that it can address. A node that cannot take the action itself, such as a label
-/// inside a button or a node from a backend without node references, is pressed at its centre,
-/// which is bound to the same observation; text then goes to the editor that press focused.
+/// observation at its centre coordinate; text then goes to the editor that press focused.
 fn element_interaction(
     observation: &VisualObserveResult,
     nodes: &[VisualNode],
     input: &AutomationElementInput,
 ) -> Option<Vec<VisualInteractInput>> {
-    let coordinate = observation.interact.coordinate;
+    if !observation.interact.coordinate {
+        return None;
+    }
     let node = nodes.iter().find(|node| {
-        (node.node_ref.is_some() || coordinate)
-            && node.enabled != Some(false)
+        node.enabled != Some(false)
             && node.bounds.right > node.bounds.left
             && node.bounds.bottom > node.bounds.top
             && element_matches(node, input.by, &input.value)
     })?;
-    let centre = || {
+    let centre = {
         let display = &observation.display;
         let point = |low: i32, high: i32, size: u32| {
             u32::try_from(low + (high - low) / 2)
@@ -816,44 +815,25 @@ fn element_interaction(
     };
     if input.operation == ElementOperation::Text {
         let text = input.text.clone().unwrap_or_default();
-        return Some(match &node.node_ref {
-            Some(node_ref) => vec![VisualInteractInput::Text {
+        return Some(vec![
+            VisualInteractInput::Tap {
+                target: centre,
+                lease_id: None,
+            },
+            VisualInteractInput::Text {
                 text,
-                node_ref: Some(node_ref.clone()),
                 observation_id: None,
                 lease_id: None,
-            }],
-            None => vec![
-                VisualInteractInput::Tap {
-                    target: centre(),
-                    lease_id: None,
-                },
-                VisualInteractInput::Text {
-                    text,
-                    node_ref: None,
-                    observation_id: None,
-                    lease_id: None,
-                },
-            ],
-        });
+            },
+        ]);
     }
-    let actionable = match input.operation {
-        ElementOperation::LongPress => node.long_clickable == Some(true),
-        _ => node.clickable == Some(true),
-    };
-    let target = match &node.node_ref {
-        Some(node_ref) if actionable || !coordinate => PointTarget::Node {
-            node_ref: node_ref.clone(),
-        },
-        _ => centre(),
-    };
     Some(vec![match input.operation {
         ElementOperation::LongPress => VisualInteractInput::LongPress {
-            target,
+            target: centre,
             lease_id: None,
         },
         _ => VisualInteractInput::Tap {
-            target,
+            target: centre,
             lease_id: None,
         },
     }])
@@ -952,11 +932,10 @@ mod tests {
     use super::*;
     use contract::{DisplayGeometry, NodeBounds, UuidV4, VisualInteractFact};
 
-    fn node(node_ref: &str, text: &str, clickable: bool) -> VisualNode {
+    fn node(id_name: &str, text: &str, clickable: bool) -> VisualNode {
         serde_json::from_value(serde_json::json!({
-            "node_ref": node_ref,
             "text": text,
-            "resource_id": format!("com.example:id/{node_ref}"),
+            "resource_id": format!("com.example:id/{id_name}"),
             "bounds": NodeBounds { left: 100, top: 200, right: 300, bottom: 260 },
             "clickable": clickable,
         }))
@@ -975,7 +954,6 @@ mod tests {
             },
             interact: VisualInteractFact {
                 coordinate,
-                node_unavailable_reason: None,
                 ttl_ms: 300_000,
             },
             foreground: None,
@@ -1007,57 +985,13 @@ mod tests {
     }
 
     #[test]
-    fn a_clickable_match_is_pressed_as_a_node_and_a_label_at_its_centre() {
-        let nodes = [
-            node("label", "Check in", false),
-            node("button", "Check in", true),
-        ];
-        let tap = |nodes: &[VisualNode], coordinate| {
-            element_interaction(
-                &observation(coordinate),
-                nodes,
-                &input(ElementOperation::Tap, ElementMatch::Text, " Check in "),
-            )
-        };
-        assert_eq!(
-            tap(&nodes[1..], true),
-            Some(vec![VisualInteractInput::Tap {
-                target: PointTarget::Node {
-                    node_ref: "button".to_owned(),
-                },
-                lease_id: None
-            }])
-        );
-        // The first match is a label: its centre is pressed through the same observation.
-        assert_eq!(
-            tap(&nodes, true),
-            Some(vec![VisualInteractInput::Tap {
-                target: centre(),
-                lease_id: None
-            }])
-        );
-        // Without coordinate input the label is still addressed as a node.
-        assert_eq!(
-            tap(&nodes, false),
-            Some(vec![VisualInteractInput::Tap {
-                target: PointTarget::Node {
-                    node_ref: "label".to_owned(),
-                },
-                lease_id: None
-            }])
-        );
-    }
-
-    #[test]
-    fn a_backend_without_node_references_is_addressed_by_coordinate() {
-        let mut unreferenced = node("input", "Search", true);
-        unreferenced.node_ref = None;
-        let nodes = [unreferenced];
+    fn matching_nodes_are_addressed_by_coordinate() {
+        let nodes = [node("input", "Search", true)];
         let act = |operation, coordinate| {
             element_interaction(
                 &observation(coordinate),
                 &nodes,
-                &input(operation, ElementMatch::Text, "Search"),
+                &input(operation, ElementMatch::Text, " Search "),
             )
         };
         assert_eq!(
@@ -1076,13 +1010,12 @@ mod tests {
                 },
                 VisualInteractInput::Text {
                     text: "hello".to_owned(),
-                    node_ref: None,
                     observation_id: None,
                     lease_id: None
                 },
             ])
         );
-        // A node that can be addressed neither way is not a match.
+        // Without coordinate input the match cannot be addressed.
         assert_eq!(act(ElementOperation::Tap, false), None);
     }
 
@@ -1103,12 +1036,17 @@ mod tests {
         assert!(find(ElementMatch::TextContains, "check in").is_some());
         assert_eq!(
             find(ElementMatch::ResourceId, "input"),
-            Some(vec![VisualInteractInput::Text {
-                text: "hello".to_owned(),
-                node_ref: Some("input".to_owned()),
-                observation_id: None,
-                lease_id: None
-            }])
+            Some(vec![
+                VisualInteractInput::Tap {
+                    target: centre(),
+                    lease_id: None
+                },
+                VisualInteractInput::Text {
+                    text: "hello".to_owned(),
+                    observation_id: None,
+                    lease_id: None
+                },
+            ])
         );
         assert!(find(ElementMatch::ResourceId, "com.example:id/input").is_some());
         assert!(find(ElementMatch::Description, "input").is_none());

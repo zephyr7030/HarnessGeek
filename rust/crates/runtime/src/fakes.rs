@@ -371,16 +371,6 @@ impl ExecutionPort for FakeExecutions {
     }
 }
 
-impl crate::FilesystemPreflightPort for FakeExecutions {
-    fn preflight(
-        &self,
-        _candidate: crate::FilesystemCandidate,
-        _call: &contract::FilesystemCall,
-    ) -> Result<domain::Preflight, DomainError> {
-        Ok(domain::Preflight::Positive)
-    }
-}
-
 #[derive(Clone)]
 pub struct FakeHostControl {
     recovery: Arc<Mutex<RecoveryProof>>,

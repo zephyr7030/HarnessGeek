@@ -4,9 +4,9 @@
 use crate::{
     AdmittedExecution, AndroidExecutionDispatch, ArtifactPort, CapabilityPort, CapabilitySnapshot,
     ExecutionCancelOutcome, ExecutionCompletion, ExecutionFailure, ExecutionOutcome,
-    ExecutionPayload, ExecutionPort, ExecutorRecord, FilesystemPreflightPort, HostControlPort,
-    LocalExecutionClaim, LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken,
-    RuntimeCore, SynchronousAdmission, UI_ENVELOPE_LIMIT_BYTES,
+    ExecutionPayload, ExecutionPort, ExecutorRecord, HostControlPort, LocalExecutionClaim,
+    LocalExecutionClaims, PersistencePort, PortFuture, ProviderToken, RuntimeCore,
+    SynchronousAdmission, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
 };
 use contract::{
@@ -14,9 +14,9 @@ use contract::{
     AndroidIntentResult, AndroidLaunchInput, AndroidNotificationInput, AndroidNotificationResult,
     AndroidPackageInput, AndroidPackageResult, ComponentName, ErrorCode, IntentExtraValue,
     IntentOperation, LaunchResult, NotificationAction, NotificationSummary, PackageFact, RequestId,
-    RuntimeHost, True, UuidV4,
+    True, UuidV4,
 };
-use domain::{AndroidRoute, DomainError, ExecutorRequest, PackageInspectFact};
+use domain::{AndroidRoute, DomainError, ExecutorRequest};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -36,7 +36,6 @@ const URI_MAX_BYTES: usize = 4_096;
 const EXTRAS_MAX_KEYS: usize = 32;
 const EXTRA_KEY_MAX_BYTES: usize = 128;
 const EXTRA_STRING_MAX_BYTES: usize = 4_096;
-const VERSION_NAME_MAX_BYTES: usize = 256;
 const NOTIFICATION_TITLE_MAX_BYTES: usize = 256;
 const NOTIFICATION_TEXT_MAX_BYTES: usize = 512;
 const NOTIFICATION_ACTION_TITLE_MAX_BYTES: usize = 512;
@@ -50,8 +49,6 @@ pub struct AndroidExecutionEnvelope {
     pub call: AndroidCall,
     pub admitted_at: String,
     pub admitted_at_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub privileged_inspect: Option<AndroidSourceAdmission>,
 }
 
 /// Clipboard text, notification content and Intent extras never reach ordinary logs
@@ -64,36 +61,6 @@ impl fmt::Debug for AndroidExecutionEnvelope {
             .field("admitted_at_ms", &self.admitted_at_ms)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AndroidSourceAdmission {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executor: Option<ExecutorRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unavailable_reason: Option<String>,
-}
-
-impl AndroidSourceAdmission {
-    fn resolve(capability: &CapabilitySnapshot, route: AndroidRoute) -> Self {
-        match crate::resolve_execution(capability, ExecutorRequest::Android(route)) {
-            Ok(executor) => Self {
-                executor: Some(ExecutorRecord::from(&executor)),
-                unavailable_reason: None,
-            },
-            Err(error) => Self {
-                executor: None,
-                unavailable_reason: Some(error_code_token(error.code)),
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum FrameworkPackageInspection {
-    Visible(PackageFact),
-    VisibilityOrAbsent,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -158,13 +125,6 @@ impl fmt::Debug for AndroidNotificationIdentity {
 /// The typed Android primitives one host supplies for the shared semantics below. The
 /// admitted executor selects the provider; an adapter never substitutes another one.
 pub trait AndroidPrimitivePort: Send + Sync {
-    fn framework_package_inspect(
-        &self,
-        execution: &AdmittedExecution,
-        package_name: &str,
-        claim: &LocalExecutionClaim,
-    ) -> Result<FrameworkPackageInspection, ExecutionFailure>;
-
     /// Returns the exact user-0 inventory: third-party packages, plus system packages
     /// when `include_system` is set.
     fn package_inventory(
@@ -250,15 +210,6 @@ fn unavailable_primitive<T>() -> Result<T, ExecutionFailure> {
 }
 
 impl AndroidPrimitivePort for UnavailableAndroidPrimitivePort {
-    fn framework_package_inspect(
-        &self,
-        _: &AdmittedExecution,
-        _: &str,
-        _: &LocalExecutionClaim,
-    ) -> Result<FrameworkPackageInspection, ExecutionFailure> {
-        unavailable_primitive()
-    }
-
     fn package_inventory(
         &self,
         _: &AdmittedExecution,
@@ -443,24 +394,14 @@ pub async fn handle_android_public<P, A, E, C, H>(
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
     validate_android_input(&call)?;
-    let capability = core.capability_snapshot()?;
-    let host = capability.context.host;
-    let privileged_inspect = match (&call, host) {
-        (AndroidCall::Package(AndroidPackageInput::Inspect { .. }), RuntimeHost::ApkRuntime) => {
-            Some(AndroidSourceAdmission::resolve(
-                &capability,
-                AndroidRoute::PackageInspect(PackageInspectFact::VisibilityOrAbsent),
-            ))
-        }
-        _ => None,
-    };
+    let _ = core.capability_snapshot()?;
     let execution_id = new_uuid()?;
-    let route = android_route(&call, host);
+    let route = android_route(&call);
     core.run_synchronous(
         SynchronousAdmission {
             request_id,
@@ -472,7 +413,6 @@ where
                 call,
                 admitted_at: timestamp.clone(),
                 admitted_at_ms: now_ms,
-                privileged_inspect,
             }),
             settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
             now_ms,
@@ -670,14 +610,9 @@ fn android_action(call: &AndroidCall) -> &'static str {
     }
 }
 
-fn android_route(call: &AndroidCall, host: RuntimeHost) -> AndroidRoute {
+fn android_route(call: &AndroidCall) -> AndroidRoute {
     match call {
-        AndroidCall::Package(AndroidPackageInput::Inspect { .. }) => {
-            AndroidRoute::PackageInspect(match host {
-                RuntimeHost::ApkRuntime => PackageInspectFact::ExactSuccess,
-                RuntimeHost::MagiskBackend => PackageInspectFact::Unknown,
-            })
-        }
+        AndroidCall::Package(AndroidPackageInput::Inspect { .. }) => AndroidRoute::PackageInspect,
         AndroidCall::Package(AndroidPackageInput::List { .. }) => AndroidRoute::PackageList,
         AndroidCall::Package(AndroidPackageInput::ForceStop { .. }) => {
             AndroidRoute::PackageForceStop
@@ -709,7 +644,7 @@ where
     };
     validate_android_input(&envelope.call).map_err(verified_failure)?;
     let current = capabilities.current().map_err(verified_failure)?;
-    let route = android_route(&envelope.call, execution.executor.host);
+    let route = android_route(&envelope.call);
     if !route_is_current(&current, route, &execution.executor) {
         return Err(execution_failure(
             ErrorCode::StaleAuthority,
@@ -722,10 +657,8 @@ where
         AndroidCall::Package(input) => encode(execute_package(
             primitives,
             own_package,
-            &current,
             execution,
             claim,
-            envelope,
             input,
         )?)?,
         AndroidCall::Launch(input) => {
@@ -838,68 +771,20 @@ where
 fn execute_package<P: AndroidPrimitivePort>(
     primitives: &P,
     own_package: &str,
-    current: &CapabilitySnapshot,
     execution: &AdmittedExecution,
     claim: &LocalExecutionClaim,
-    envelope: &AndroidExecutionEnvelope,
     input: &AndroidPackageInput,
 ) -> Result<AndroidPackageResult, ExecutionFailure> {
     match input {
         AndroidPackageInput::Inspect { package_name } => {
-            let package = match execution.executor.provider {
-                ProviderToken::AppFramework => {
-                    match primitives.framework_package_inspect(execution, package_name, claim)? {
-                        FrameworkPackageInspection::Visible(fact) => {
-                            framework_fact(fact, package_name)?
-                        }
-                        FrameworkPackageInspection::VisibilityOrAbsent => {
-                            let source = envelope.privileged_inspect.as_ref().ok_or_else(|| {
-                                execution_failure(
-                                    ErrorCode::IoError,
-                                    "privileged package source was not admitted",
-                                    true,
-                                )
-                            })?;
-                            let Some(executor) = source.executor.as_ref() else {
-                                return Err(execution_failure(
-                                    ErrorCode::CapabilityUnavailable,
-                                    "no privileged package source can distinguish hidden from absent",
-                                    true,
-                                ));
-                            };
-                            if !route_is_current(
-                                current,
-                                AndroidRoute::PackageInspect(
-                                    PackageInspectFact::VisibilityOrAbsent,
-                                ),
-                                executor,
-                            ) {
-                                return Err(execution_failure(
-                                    ErrorCode::StaleAuthority,
-                                    "privileged package source is stale",
-                                    true,
-                                ));
-                            }
-                            claim.checkpoint().map_err(verified_failure)?;
-                            let privileged = AdmittedExecution {
-                                executor: executor.clone(),
-                                ..execution.clone()
-                            };
-                            inventory_package(primitives, &privileged, package_name, claim)?
-                        }
-                    }
-                }
-                ProviderToken::Shizuku | ProviderToken::MagiskNative => {
-                    inventory_package(primitives, execution, package_name, claim)?
-                }
-                _ => {
-                    return Err(execution_failure(
-                        ErrorCode::StaleAuthority,
-                        "package inspect provider is invalid",
-                        true,
-                    ));
-                }
-            };
+            if execution.executor.provider != ProviderToken::MagiskNative {
+                return Err(execution_failure(
+                    ErrorCode::StaleAuthority,
+                    "package inspect provider is invalid",
+                    true,
+                ));
+            }
+            let package = inventory_package(primitives, execution, package_name, claim)?;
             Ok(AndroidPackageResult::Inspect { package })
         }
         AndroidPackageInput::List {
@@ -959,29 +844,13 @@ fn require_privileged_package_source(
     execution: &AdmittedExecution,
 ) -> Result<(), ExecutionFailure> {
     match execution.executor.provider {
-        ProviderToken::Shizuku | ProviderToken::MagiskNative => Ok(()),
+        ProviderToken::MagiskNative => Ok(()),
         _ => Err(execution_failure(
             ErrorCode::CapabilityUnavailable,
             "package inventory and force-stop require privileged execution",
             true,
         )),
     }
-}
-
-fn framework_fact(fact: PackageFact, package_name: &str) -> Result<PackageFact, ExecutionFailure> {
-    if fact.package_name != package_name
-        || fact
-            .version_name
-            .as_ref()
-            .is_some_and(|name| name.len() > VERSION_NAME_MAX_BYTES)
-    {
-        return Err(execution_failure(
-            ErrorCode::IoError,
-            "framework package fact is invalid",
-            true,
-        ));
-    }
-    Ok(fact)
 }
 
 fn inventory_package<P: AndroidPrimitivePort>(
@@ -1468,13 +1337,6 @@ fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value, ExecutionF
     })
 }
 
-fn error_code_token(code: ErrorCode) -> String {
-    serde_json::to_value(code)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "INTERNAL_ERROR".to_owned())
-}
-
 fn stale_reference() -> DomainError {
     DomainError::new(ErrorCode::StaleReference, "notification reference is stale")
 }
@@ -1494,27 +1356,6 @@ fn verified_failure(error: DomainError) -> ExecutionFailure {
 }
 
 const BRIDGE_COMPLETED: &[u8] = br#"{"completed":true}"#;
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields, tag = "status", rename_all = "snake_case")]
-enum FrameworkPackageWire {
-    Visible { package: PackageFact },
-    VisibilityOrAbsent,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackageInventoryWire {
-    packages: Vec<PackageRecordWire>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PackageRecordWire {
-    package_name: String,
-    version_code: u64,
-    system: bool,
-}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1637,23 +1478,6 @@ pub fn decode_clipboard_read(bytes: &[u8]) -> Result<Option<String>, DomainError
     bridge_decode::<ClipboardReadWire>(bytes).map(|wire| wire.text)
 }
 
-pub fn bridge_framework_package_inspect<D: AndroidExecutionDispatch + ?Sized>(
-    dispatch: &D,
-    execution: &AdmittedExecution,
-    package_name: &str,
-) -> Result<FrameworkPackageInspection, DomainError> {
-    let bytes = bridge_call(
-        dispatch,
-        "PackageInspect",
-        serde_json::json!({ "package_name": package_name }),
-        execution,
-    )?;
-    Ok(match bridge_decode::<FrameworkPackageWire>(&bytes)? {
-        FrameworkPackageWire::Visible { package } => FrameworkPackageInspection::Visible(package),
-        FrameworkPackageWire::VisibilityOrAbsent => FrameworkPackageInspection::VisibilityOrAbsent,
-    })
-}
-
 pub fn bridge_launch<D: AndroidExecutionDispatch + ?Sized>(
     dispatch: &D,
     execution: &AdmittedExecution,
@@ -1741,41 +1565,6 @@ pub fn bridge_notification_invoke<D: AndroidExecutionDispatch + ?Sized>(
             "generation": identity.generation,
             "action_index": action_index,
         }),
-        execution,
-    )
-}
-
-pub fn bridge_shizuku_package_inventory<D: AndroidExecutionDispatch + ?Sized>(
-    dispatch: &D,
-    execution: &AdmittedExecution,
-    include_system: bool,
-) -> Result<Vec<PrivilegedPackageRecord>, DomainError> {
-    let bytes = bridge_call(
-        dispatch,
-        "ShizukuPackagePrimitive",
-        serde_json::json!({ "operation": "inventory", "include_system": include_system }),
-        execution,
-    )?;
-    Ok(bridge_decode::<PackageInventoryWire>(&bytes)?
-        .packages
-        .into_iter()
-        .map(|record| PrivilegedPackageRecord {
-            package_name: record.package_name,
-            version_code: record.version_code,
-            system: record.system,
-        })
-        .collect())
-}
-
-pub fn bridge_shizuku_force_stop<D: AndroidExecutionDispatch + ?Sized>(
-    dispatch: &D,
-    execution: &AdmittedExecution,
-    package_name: &str,
-) -> Result<(), DomainError> {
-    bridge_completed(
-        dispatch,
-        "ShizukuPackagePrimitive",
-        serde_json::json!({ "operation": "force_stop", "package_name": package_name }),
         execution,
     )
 }

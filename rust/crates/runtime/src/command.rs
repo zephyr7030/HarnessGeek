@@ -409,14 +409,11 @@ pub fn command_executor_request(
         ));
     }
     let CommandCall::Run(input) = call;
-    let mut facts = capability.resolver_facts;
-    facts.app_native = capability.context.app_execution_surface;
-    facts.generations.app_native = capability.fence.host_generation;
     let request = ExecutorRequest::Command(input.run_as);
     resolve_executor(
         capability.context.host,
         capability.fence.clone(),
-        facts,
+        capability.resolver_facts,
         request,
     )?;
     Ok(request)
@@ -437,23 +434,13 @@ fn command_executor_is_current(
         return false;
     }
     match provider {
-        ProviderToken::AppNative => {
-            current.context.app_execution_surface == contract::CapabilityState::Available
-                && current.resolver_facts.app_native == contract::CapabilityState::Available
-                && execution.executor.capability_generation == current.fence.host_generation
-        }
-        ProviderToken::Shizuku => {
-            current.resolver_facts.shizuku == contract::CapabilityState::Available
-                && execution.executor.capability_generation
-                    == current.resolver_facts.generations.shizuku
-        }
         ProviderToken::MagiskNative => {
             current.context.host == contract::RuntimeHost::MagiskBackend
                 && current.resolver_facts.magisk_native == contract::CapabilityState::Available
                 && execution.executor.capability_generation
                     == current.resolver_facts.generations.magisk_native
         }
-        _ => false,
+        ProviderToken::MagiskFramework => false,
     }
 }
 
@@ -462,10 +449,8 @@ fn command_executor_is_current(
 /// stale authority rather than a fallback.
 const fn run_as_of(provider: ProviderToken) -> Option<RunAs> {
     match provider {
-        ProviderToken::AppNative => Some(RunAs::App),
-        ProviderToken::Shizuku => Some(RunAs::Shell),
         ProviderToken::MagiskNative => Some(RunAs::Root),
-        _ => None,
+        ProviderToken::MagiskFramework => None,
     }
 }
 

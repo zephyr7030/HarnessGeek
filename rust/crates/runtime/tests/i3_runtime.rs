@@ -45,11 +45,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
     GrantFacts {
         android_local_network: availability(state),
         android_notifications: availability(state),
-        android_notification_listener: availability(state),
-        automation_exact_alarm: availability(state),
-        visual_accessibility: availability(state),
-        visual_media_projection_session: availability(state),
-        shizuku_shell: availability(state),
         magisk_module: availability(state),
         magisk_root: availability(state),
         magisk_framework: availability(state),
@@ -57,8 +52,6 @@ fn grants(state: CapabilityState) -> GrantFacts {
         magisk_clipboard: availability(state),
         magisk_notifications: availability(state),
         magisk_wake_alarm: availability(state),
-        execution_app_guard: availability(state),
-        execution_shell_guard: availability(state),
         execution_root_guard: availability(state),
     }
 }
@@ -77,31 +70,18 @@ fn capability(instance: u64) -> CapabilitySnapshot {
         grants: grants(state),
         context: CapabilityContext {
             sdk_int: 37,
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: state,
         },
         resolver_facts: ResolverFacts {
-            app_native: state,
-            app_framework: state,
-            shizuku: state,
             magisk_native: state,
             magisk_framework: state,
             magisk_launch: state,
             magisk_clipboard: state,
             magisk_notifications: state,
-            accessibility: state,
-            media_projection: state,
-            notification_listener: state,
             generations: ProviderGenerations {
-                app_native: instance,
-                app_framework: instance,
-                shizuku: instance,
                 magisk_native: instance,
                 magisk_framework: instance,
-                accessibility: instance,
-                media_projection: instance,
-                notification_listener: instance,
             },
         },
         fence: fence(instance),
@@ -139,7 +119,7 @@ fn admission(index: u64) -> TaskAdmission {
         execution_id: uuid(0x4000_0000, index),
         tool: MotherTool::Command,
         action: "run".to_owned(),
-        route: ExecutorRequest::Command(RunAs::App),
+        route: ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
         created_at: format!("2026-09-06T00:00:{:02}.000Z", index % 60),
         settlement_bound_bytes: 16_384,
@@ -188,7 +168,7 @@ fn synchronous_admission(index: u64) -> SynchronousAdmission {
         payload_sha256: format!("{index:064x}"),
         execution_id: uuid(0x4100_0000, index),
         operation: "filesystem.manage".to_owned(),
-        route: ExecutorRequest::Command(RunAs::App),
+        route: ExecutorRequest::Command(RunAs::Root),
         payload: ExecutionPayload::OpaqueOperation("filesystem.manage".to_owned()),
         settlement_bound_bytes: 16_384,
         now_ms: index,
@@ -293,7 +273,7 @@ fn automation() -> Automation {
 async fn i3_g01_fake_backed_core_exposes_stable_ports_and_interpreter() {
     let (core, _, artifacts, _, _, _) = make_core();
     assert_eq!(
-        core.capability_projection().unwrap().command_app.state,
+        core.capability_projection().unwrap().command_root.state,
         CapabilityState::Available
     );
     let metadata = artifacts.publish(b"bounded").unwrap();
@@ -304,7 +284,7 @@ async fn i3_g01_fake_backed_core_exposes_stable_ports_and_interpreter() {
         call: AutomationCompatibleCall::Command {
             call: AutomationCommandCall::Run(CommandRunInput {
                 command: "true".to_owned(),
-                run_as: RunAs::App,
+                run_as: RunAs::Root,
                 cwd: None,
                 stdin: None,
                 timeout_ms: 1000,
@@ -729,7 +709,7 @@ async fn i3_g04_old_instance_synchronous_mutation_is_interrupted_and_never_repla
         )
         .unwrap();
     let admitted = domain::resolve_executor(
-        RuntimeHost::ApkRuntime,
+        RuntimeHost::MagiskBackend,
         fence(2),
         capability(2).resolver_facts,
         admission.route,
@@ -1118,9 +1098,9 @@ async fn i3_g07_composite_execution_dispatches_only_its_closed_typed_variant() {
         execution_id: uuid(0x4000_0000, 80),
         task_id: None,
         executor: ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::AppNative,
-            execution_class: contract::ExecutionClass::App,
+            host: RuntimeHost::MagiskBackend,
+            provider: ProviderToken::MagiskNative,
+            execution_class: contract::ExecutionClass::Magisk,
             capability_generation: 2,
             fence: contract::Fence {
                 runtime_epoch: fence(2).runtime_epoch,

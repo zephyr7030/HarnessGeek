@@ -1,19 +1,16 @@
 //! I8-ANDROID shared routing, privacy and notification-reference gates.
 
 use contract::{
-    AndroidCall, Availability, CapabilityState, ErrorCode, GrantFacts, PackageFact, RuntimeHost,
+    AndroidCall, Availability, CapabilityState, ErrorCode, GrantFacts, RuntimeHost,
     RuntimeReadiness, UuidV4,
 };
-use domain::{
-    AdmissionFence, CapabilityContext, DomainError, Preflight, ProviderGenerations, ResolverFacts,
-};
+use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
     AdmittedExecution, AndroidExecutionEnvelope, AndroidNotificationActionRecord,
-    AndroidNotificationIdentity, AndroidNotificationRecord, AndroidPrimitivePort, CapabilityPort,
+    AndroidNotificationIdentity, AndroidNotificationRecord, AndroidPrimitivePort,
     CapabilitySnapshot, CompositeExecutionSurface, ExecutionCancelOutcome, ExecutionFailure,
-    ExecutionPayload, ExecutionPort, FilesystemCandidate, FilesystemPreflightPort,
-    FrameworkPackageInspection, LocalExecutionClaim, NativeAndroidExecutionSurface, PortFuture,
-    PrivilegedPackageRecord, ProviderToken, RecoveryProof, RuntimeCore,
+    ExecutionPayload, ExecutionPort, LocalExecutionClaim, NativeAndroidExecutionSurface,
+    PortFuture, PrivilegedPackageRecord, ProviderToken, RecoveryProof, RuntimeCore,
     UnavailableExecutionDelegate,
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
 };
@@ -37,10 +34,7 @@ const fn availability(state: CapabilityState) -> Availability {
 
 #[derive(Clone, Copy)]
 struct Facts {
-    host: RuntimeHost,
-    app_framework: CapabilityState,
-    shizuku: CapabilityState,
-    listener: CapabilityState,
+    magisk_native: CapabilityState,
     magisk_framework: CapabilityState,
     magisk_launch: CapabilityState,
     magisk_clipboard: CapabilityState,
@@ -49,26 +43,9 @@ struct Facts {
 }
 
 impl Facts {
-    const fn apk() -> Self {
-        Self {
-            host: RuntimeHost::ApkRuntime,
-            app_framework: CapabilityState::Available,
-            shizuku: CapabilityState::Available,
-            listener: CapabilityState::Available,
-            magisk_framework: CapabilityState::Unavailable,
-            magisk_launch: CapabilityState::Unavailable,
-            magisk_clipboard: CapabilityState::Unavailable,
-            magisk_notifications: CapabilityState::Unavailable,
-            post_notifications: CapabilityState::Available,
-        }
-    }
-
     const fn magisk() -> Self {
         Self {
-            host: RuntimeHost::MagiskBackend,
-            app_framework: CapabilityState::Available,
-            shizuku: CapabilityState::Unavailable,
-            listener: CapabilityState::Unavailable,
+            magisk_native: CapabilityState::Available,
             magisk_framework: CapabilityState::Available,
             magisk_launch: CapabilityState::Available,
             magisk_clipboard: CapabilityState::Available,
@@ -80,58 +57,33 @@ impl Facts {
 
 fn snapshot(facts: Facts) -> CapabilitySnapshot {
     let available = CapabilityState::Available;
-    let root = if facts.host == RuntimeHost::MagiskBackend {
-        available
-    } else {
-        CapabilityState::Unavailable
-    };
     CapabilitySnapshot {
         grants: GrantFacts {
             android_local_network: availability(available),
             android_notifications: availability(facts.post_notifications),
-            android_notification_listener: availability(facts.listener),
-            automation_exact_alarm: availability(available),
-            visual_accessibility: availability(CapabilityState::Unavailable),
-            visual_media_projection_session: availability(CapabilityState::Unavailable),
-            shizuku_shell: availability(facts.shizuku),
-            magisk_module: availability(root),
-            magisk_root: availability(root),
+            magisk_module: availability(available),
+            magisk_root: availability(facts.magisk_native),
             magisk_framework: availability(facts.magisk_framework),
             magisk_launch: availability(facts.magisk_launch),
             magisk_clipboard: availability(facts.magisk_clipboard),
             magisk_notifications: availability(facts.magisk_notifications),
-            magisk_wake_alarm: availability(root),
-            execution_app_guard: availability(available),
-            execution_shell_guard: availability(facts.shizuku),
-            execution_root_guard: availability(root),
+            magisk_wake_alarm: availability(available),
+            execution_root_guard: availability(facts.magisk_native),
         },
         context: CapabilityContext {
             sdk_int: 37,
-            host: facts.host,
+            host: RuntimeHost::MagiskBackend,
             readiness: RuntimeReadiness::Ready,
-            app_execution_surface: available,
         },
         resolver_facts: ResolverFacts {
-            app_native: available,
-            app_framework: facts.app_framework,
-            shizuku: facts.shizuku,
-            magisk_native: root,
+            magisk_native: facts.magisk_native,
             magisk_framework: facts.magisk_framework,
             magisk_launch: facts.magisk_launch,
             magisk_clipboard: facts.magisk_clipboard,
             magisk_notifications: facts.magisk_notifications,
-            accessibility: CapabilityState::Unavailable,
-            media_projection: CapabilityState::Unavailable,
-            notification_listener: facts.listener,
             generations: ProviderGenerations {
-                app_native: 4,
-                app_framework: 4,
-                shizuku: 9,
                 magisk_native: 21,
                 magisk_framework: 22,
-                accessibility: 11,
-                media_projection: 12,
-                notification_listener: 13,
             },
         },
         fence: AdmissionFence {
@@ -144,19 +96,6 @@ fn snapshot(facts: Facts) -> CapabilitySnapshot {
 
 #[derive(Clone, Default)]
 struct NoFilesystem;
-
-impl FilesystemPreflightPort for NoFilesystem {
-    fn preflight(
-        &self,
-        candidate: FilesystemCandidate,
-        _call: &contract::FilesystemCall,
-    ) -> Result<Preflight, DomainError> {
-        Ok(match candidate {
-            FilesystemCandidate::App => Preflight::Positive,
-            FilesystemCandidate::Shizuku => Preflight::Unknown,
-        })
-    }
-}
 
 impl ExecutionPort for NoFilesystem {
     fn claim_and_start<'a>(
@@ -183,7 +122,6 @@ impl ExecutionPort for NoFilesystem {
 struct PortState {
     calls: Vec<(ProviderToken, &'static str)>,
     inventory: Vec<PrivilegedPackageRecord>,
-    framework_visible: Vec<String>,
     clipboard: Option<Result<Option<String>, ErrorCode>>,
     notifications: Vec<AndroidNotificationRecord>,
     dismissed: Vec<AndroidNotificationIdentity>,
@@ -231,33 +169,6 @@ fn failure(code: ErrorCode) -> ExecutionFailure {
 }
 
 impl AndroidPrimitivePort for FixturePort {
-    fn framework_package_inspect(
-        &self,
-        execution: &AdmittedExecution,
-        package_name: &str,
-        _claim: &LocalExecutionClaim,
-    ) -> Result<FrameworkPackageInspection, ExecutionFailure> {
-        self.record(execution, "framework_inspect");
-        let visible = self.with(|state| {
-            state
-                .framework_visible
-                .iter()
-                .any(|name| name == package_name)
-        });
-        Ok(if visible {
-            FrameworkPackageInspection::Visible(PackageFact {
-                package_name: package_name.to_owned(),
-                version_name: Some("1.0".to_owned()),
-                version_code: Some(1),
-                enabled: Some(true),
-                system: None,
-                launchable: None,
-            })
-        } else {
-            FrameworkPackageInspection::VisibilityOrAbsent
-        })
-    }
-
     fn package_inventory(
         &self,
         execution: &AdmittedExecution,
@@ -465,15 +376,10 @@ fn notification(key: &str, generation: u64, posted_at_ms: u64) -> AndroidNotific
 #[tokio::test]
 async fn i8_android_g01_package_list_pages_the_complete_privileged_inventory() {
     let unavailable = Facts {
-        shizuku: CapabilityState::Unavailable,
-        ..Facts::apk()
+        magisk_native: CapabilityState::Unavailable,
+        ..Facts::magisk()
     };
     let (core, port, _) = fixture_core(unavailable);
-    port.with(|state| {
-        state
-            .framework_visible
-            .push("com.example.visible".to_owned())
-    });
     let response = submit(&core, 1, "package", json!({"operation": "list"}), NOW_MS).await;
     assert_eq!(error_code(&response), "CAPABILITY_UNAVAILABLE");
     assert!(
@@ -481,7 +387,7 @@ async fn i8_android_g01_package_list_pages_the_complete_privileged_inventory() {
         "no visibility-filtered framework subset"
     );
 
-    let (core, port, _) = fixture_core(Facts::apk());
+    let (core, port, _) = fixture_core(Facts::magisk());
     port.with(|state| {
         state.inventory = vec![
             package("com.example.c", 3, false),
@@ -540,15 +446,15 @@ async fn i8_android_g01_package_list_pages_the_complete_privileged_inventory() {
     assert!(
         port.calls()
             .iter()
-            .all(|call| *call == (ProviderToken::Shizuku, "inventory"))
+            .all(|call| *call == (ProviderToken::MagiskNative, "inventory"))
     );
 }
 
 #[tokio::test]
 async fn i8_android_g02_force_stop_uses_only_privileged_execution() {
     let unavailable = Facts {
-        shizuku: CapabilityState::Unavailable,
-        ..Facts::apk()
+        magisk_native: CapabilityState::Unavailable,
+        ..Facts::magisk()
     };
     let (core, port, _) = fixture_core(unavailable);
     let denied = submit(
@@ -562,7 +468,7 @@ async fn i8_android_g02_force_stop_uses_only_privileged_execution() {
     assert_eq!(error_code(&denied), "CAPABILITY_UNAVAILABLE");
     assert!(port.calls().is_empty());
 
-    let (core, port, _) = fixture_core(Facts::apk());
+    let (core, port, _) = fixture_core(Facts::magisk());
     let own = submit(
         &core,
         2,
@@ -585,18 +491,6 @@ async fn i8_android_g02_force_stop_uses_only_privileged_execution() {
         success(&stopped),
         &json!({"operation": "force_stop", "package_name": "com.example.a", "completed": true})
     );
-    assert_eq!(port.calls(), vec![(ProviderToken::Shizuku, "force_stop")]);
-
-    let (core, port, _) = fixture_core(Facts::magisk());
-    let rooted = submit(
-        &core,
-        4,
-        "package",
-        json!({"operation": "force_stop", "package_name": "com.example.a"}),
-        NOW_MS,
-    )
-    .await;
-    success(&rooted);
     assert_eq!(
         port.calls(),
         vec![(ProviderToken::MagiskNative, "force_stop")]
@@ -604,12 +498,8 @@ async fn i8_android_g02_force_stop_uses_only_privileged_execution() {
 }
 
 #[tokio::test]
-async fn i8_android_g03_package_launch_works_without_broad_package_visibility() {
-    let facts = Facts {
-        shizuku: CapabilityState::Unavailable,
-        ..Facts::apk()
-    };
-    let (core, port, _) = fixture_core(facts);
+async fn i8_android_g03_package_launch_and_inspect_route_to_root_providers() {
+    let (core, port, _) = fixture_core(Facts::magisk());
     let launched = submit(
         &core,
         1,
@@ -622,23 +512,11 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
         success(&launched),
         &json!({"launched": true, "package_name": "com.example.hidden"})
     );
-    assert_eq!(port.calls(), vec![(ProviderToken::AppFramework, "launch")]);
-
-    let hidden = submit(
-        &core,
-        2,
-        "package",
-        json!({"operation": "inspect", "package_name": "com.example.hidden"}),
-        NOW_MS,
-    )
-    .await;
     assert_eq!(
-        error_code(&hidden),
-        "CAPABILITY_UNAVAILABLE",
-        "hidden-or-absent is never reported as NOT_FOUND by the framework"
+        port.calls(),
+        vec![(ProviderToken::MagiskFramework, "launch")]
     );
 
-    let (core, port, _) = fixture_core(Facts::apk());
     port.with(|state| state.inventory = vec![package("com.example.hidden", 7, false)]);
     let privileged = submit(
         &core,
@@ -666,10 +544,9 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
     assert_eq!(
         port.calls(),
         vec![
-            (ProviderToken::AppFramework, "framework_inspect"),
-            (ProviderToken::Shizuku, "inventory"),
-            (ProviderToken::AppFramework, "framework_inspect"),
-            (ProviderToken::Shizuku, "inventory"),
+            (ProviderToken::MagiskFramework, "launch"),
+            (ProviderToken::MagiskNative, "inventory"),
+            (ProviderToken::MagiskNative, "inventory"),
         ]
     );
     let component = submit(
@@ -687,8 +564,8 @@ async fn i8_android_g03_package_launch_works_without_broad_package_visibility() 
 }
 
 #[tokio::test]
-async fn i8_android_g04_app_clipboard_collapses_observations_but_keeps_thrown_failures() {
-    let (core, port, _) = fixture_core(Facts::apk());
+async fn i8_android_g04_clipboard_collapses_observations_but_keeps_thrown_failures() {
+    let (core, port, _) = fixture_core(Facts::magisk());
     let mut id = 0;
     for observation in [None, Some(String::new())] {
         port.with(|state| state.clipboard = Some(Ok(observation.clone())));
@@ -711,13 +588,13 @@ async fn i8_android_g04_app_clipboard_collapses_observations_but_keeps_thrown_fa
     assert!(
         port.calls()
             .iter()
-            .all(|call| *call == (ProviderToken::AppFramework, "clipboard_read"))
+            .all(|call| *call == (ProviderToken::MagiskFramework, "clipboard_read"))
     );
 }
 
 #[tokio::test]
-async fn i8_android_g05_magisk_clipboard_serves_the_same_action_without_app_eligibility() {
-    let (core, port, capabilities) = fixture_core(Facts::magisk());
+async fn i8_android_g05_magisk_clipboard_serves_write_and_honors_unavailability() {
+    let (core, port, _) = fixture_core(Facts::magisk());
     port.with(|state| state.clipboard = Some(Ok(Some("rooted".to_owned()))));
     let read = submit(&core, 1, "clipboard", json!({"operation": "read"}), NOW_MS).await;
     assert_eq!(
@@ -743,17 +620,7 @@ async fn i8_android_g05_magisk_clipboard_serves_the_same_action_without_app_elig
             (ProviderToken::MagiskFramework, "clipboard_write"),
         ]
     );
-    let current = capabilities.current().unwrap();
-    assert_eq!(
-        current.grants.shizuku_shell.state,
-        CapabilityState::Unavailable
-    );
-    assert_eq!(
-        current.grants.android_notification_listener.state,
-        CapabilityState::Unavailable
-    );
 
-    // The root host has no App process to fall back to.
     let (core, port, _) = fixture_core(Facts {
         magisk_clipboard: CapabilityState::Unavailable,
         ..Facts::magisk()
@@ -767,7 +634,7 @@ async fn i8_android_g05_magisk_clipboard_serves_the_same_action_without_app_elig
 async fn i8_android_g06_notification_access_is_independent_of_post_notifications() {
     let (core, port, _) = fixture_core(Facts {
         post_notifications: CapabilityState::Unavailable,
-        ..Facts::apk()
+        ..Facts::magisk()
     });
     port.with(|state| state.notifications = vec![notification("0|chat|1", 1, NOW_MS - 1_000)]);
     let listed = submit(
@@ -781,12 +648,12 @@ async fn i8_android_g06_notification_access_is_independent_of_post_notifications
     assert_eq!(success(&listed)["notifications"][0]["action_count"], 2);
     assert_eq!(
         port.calls(),
-        vec![(ProviderToken::NotificationListener, "notification_snapshot")]
+        vec![(ProviderToken::MagiskFramework, "notification_snapshot")]
     );
 
     let (core, port, _) = fixture_core(Facts {
-        listener: CapabilityState::Unavailable,
-        ..Facts::apk()
+        magisk_notifications: CapabilityState::Unavailable,
+        ..Facts::magisk()
     });
     let missing = submit(
         &core,
@@ -798,40 +665,11 @@ async fn i8_android_g06_notification_access_is_independent_of_post_notifications
     .await;
     assert_eq!(error_code(&missing), "CAPABILITY_UNAVAILABLE");
     assert!(port.calls().is_empty());
-
-    let (core, port, capabilities) = fixture_core(Facts {
-        post_notifications: CapabilityState::Unavailable,
-        ..Facts::magisk()
-    });
-    port.with(|state| state.notifications = vec![notification("0|chat|1", 1, NOW_MS - 1_000)]);
-    let rooted = submit(
-        &core,
-        3,
-        "notification",
-        json!({"operation": "list"}),
-        NOW_MS,
-    )
-    .await;
-    success(&rooted);
-    assert_eq!(
-        port.calls(),
-        vec![(ProviderToken::MagiskFramework, "notification_snapshot")]
-    );
-    assert_eq!(
-        capabilities
-            .current()
-            .unwrap()
-            .grants
-            .android_notification_listener
-            .state,
-        CapabilityState::Unavailable,
-        "Magisk notifications never fabricate the listener grant"
-    );
 }
 
 #[tokio::test]
 async fn i8_android_g07_stale_refs_and_actions_never_retarget() {
-    let (core, port, _) = fixture_core(Facts::apk());
+    let (core, port, _) = fixture_core(Facts::magisk());
     port.with(|state| state.notifications = vec![notification("0|chat|1", 1, NOW_MS - 1_000)]);
     let first = submit(
         &core,
@@ -964,7 +802,7 @@ async fn i8_android_g07_stale_refs_and_actions_never_retarget() {
 #[tokio::test]
 async fn i8_android_g08_sensitive_android_payloads_stay_out_of_logs_and_diagnostics() {
     const SECRET: &str = "s3cr3t-android-payload";
-    let (core, port, _) = fixture_core(Facts::apk());
+    let (core, port, _) = fixture_core(Facts::magisk());
     port.with(|state| state.clipboard = Some(Err(ErrorCode::PermissionDenied)));
     let failed = submit(
         &core,
@@ -990,7 +828,6 @@ async fn i8_android_g08_sensitive_android_payloads_stay_out_of_logs_and_diagnost
             call: serde_json::from_value::<AndroidCall>(call).unwrap(),
             admitted_at: TIMESTAMP.to_owned(),
             admitted_at_ms: NOW_MS,
-            privileged_inspect: None,
         });
         assert!(!format!("{payload:?}").contains(SECRET));
     }

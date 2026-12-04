@@ -4,8 +4,8 @@ use contract::{
     AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput,
     AutomationFilesystemCall, AutomationId, AutomationNetworkCall, AutomationTrigger,
     AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation, ExecutionId,
-    FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, PointTarget,
-    RunAs, ScalarValue, TaskId, VisualInteractInput,
+    FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, RunAs,
+    ScalarValue, TaskId, VisualInteractInput,
 };
 use std::collections::BTreeMap;
 
@@ -159,30 +159,17 @@ fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), DomainError> {
     }
 }
 
-fn validate_point(target: &PointTarget) -> Result<(), DomainError> {
-    match target {
-        PointTarget::Node { node_ref } => bounded(node_ref, 1, 4096, "node_ref is out of bounds"),
-        PointTarget::Coordinate { .. } => Ok(()),
-    }
-}
-
 fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
     match input {
-        VisualInteractInput::Tap { target, .. } | VisualInteractInput::LongPress { target, .. } => {
-            validate_point(target)
-        }
+        VisualInteractInput::Tap { .. } | VisualInteractInput::LongPress { .. } => Ok(()),
         VisualInteractInput::Swipe { duration_ms, .. } => {
             if !(1..=10_000).contains(duration_ms) {
                 return Err(DomainError::invalid("swipe duration is out of bounds"));
             }
             Ok(())
         }
-        VisualInteractInput::Text { text, node_ref, .. } => {
-            bounded(text, 0, 65_536, "visual text is out of bounds")?;
-            if let Some(node_ref) = node_ref {
-                bounded(node_ref, 1, 4096, "node_ref is out of bounds")?;
-            }
-            Ok(())
+        VisualInteractInput::Text { text, .. } => {
+            bounded(text, 0, 65_536, "visual text is out of bounds")
         }
         VisualInteractInput::Key { .. } => Ok(()),
     }

@@ -1,4 +1,4 @@
-//! How the privileged shell routes (Magisk and Shizuku) represent text and key input with the
+//! How the privileged Magisk root shell represents text and key input with the
 //! platform `input` program.
 
 /// Whether `input text` delivers `text` unchanged. It maps each character through the virtual

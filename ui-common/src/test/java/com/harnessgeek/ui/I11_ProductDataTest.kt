@@ -59,7 +59,7 @@ class I11_ProductDataTest {
                 assertFalse(export.getValue("fault_files").jsonObject.getValue("runtime").jsonObject.containsKey("records"))
             }
             val available = Json.parseToJsonElement(
-                DiagnosticsExport.build(now, buildJsonObject { }, """{"schema_version":1,"session":{"started":true,"host":"apk_runtime"},"status":{"runtime":{}}}""", files, buildJsonObject { }),
+                DiagnosticsExport.build(now, buildJsonObject { }, """{"schema_version":1,"session":{"started":true,"host":"magisk_backend"},"status":{"runtime":{}}}""", files, buildJsonObject { }),
             ).jsonObject
             assertEquals("available", available.getValue("live_status").jsonPrimitive.content)
             assertTrue(available.getValue("live_snapshot").jsonObject.containsKey("status"))

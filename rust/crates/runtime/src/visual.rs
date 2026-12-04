@@ -3,9 +3,8 @@
 use crate::{
     AdmittedExecution, ArtifactPort, CapabilityPort, CapabilitySnapshot, ExecutionCancelOutcome,
     ExecutionCompletion, ExecutionFailure, ExecutionOutcome, ExecutionPayload, ExecutionPort,
-    ExecutorRecord, FilesystemPreflightPort, HostControlPort, LocalExecutionClaim,
-    LocalExecutionClaims, PersistencePort, PortFuture, RuntimeCore, SynchronousAdmission,
-    UI_ENVELOPE_LIMIT_BYTES,
+    ExecutorRecord, HostControlPort, LocalExecutionClaim, LocalExecutionClaims, PersistencePort,
+    PortFuture, RuntimeCore, SynchronousAdmission, UI_ENVELOPE_LIMIT_BYTES,
     command::{execution_failure, execution_fence, new_uuid},
     resolve_filesystem_executor,
 };
@@ -20,7 +19,7 @@ use domain::{DomainError, ExecutorRequest, VisualRoute};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -32,9 +31,6 @@ pub const VISUAL_OBSERVATION_LIMIT: usize = 32;
 /// The device side then waits for the change it can see to settle.
 const INPUT_SETTLE: Duration = Duration::from_millis(300);
 pub const VISUAL_OBSERVATION_TTL_MS: u64 = 300_000;
-/// No node refs were wanted; no node refs exist although nodes were wanted.
-const NODE_REFS_NOT_REQUESTED: &str = "NODES_NOT_REQUESTED";
-const NODE_REFS_UNAVAILABLE: &str = "NODE_REFS_UNAVAILABLE";
 pub const VISUAL_MAX_NODES: u32 = 5_000;
 pub const VISUAL_MAX_IMAGE_BYTES: usize = 8 * 1_024 * 1_024;
 pub const VISUAL_MAX_TEXT_BYTES: usize = 65_536;
@@ -96,15 +92,7 @@ pub struct VisualDisplaySnapshot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VisualSceneProof {
-    Privileged {
-        hierarchy_sha256: String,
-    },
-    Accessibility {
-        component_generation: u64,
-        window_id: i32,
-        scene_revision: u64,
-        hierarchy_sha256: String,
-    },
+    Privileged { hierarchy_sha256: String },
 }
 
 /// The identity of the node a coordinate input reaches: the last node, in the provider's own
@@ -259,14 +247,6 @@ pub enum VisualTransformSource {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum VisualInteractionRequest {
-    Node {
-        observation_id: UuidV4,
-        node_ref: String,
-        operation: String,
-        text: Option<String>,
-        display: VisualDisplaySnapshot,
-        proof: VisualSceneProof,
-    },
     /// A place on the scene and display the caller observed. Both identities are revalidated by
     /// the provider immediately before it dispatches input.
     Coordinate {
@@ -500,7 +480,6 @@ struct VisualObservationRecord {
     observed: Option<ObservedNodes>,
     /// The app in front when the hierarchy was read, kept even when no nodes were requested.
     foreground_package: Option<String>,
-    node_refs: BTreeSet<String>,
     image_ref: Option<String>,
     pins: usize,
 }
@@ -535,7 +514,6 @@ struct VisualLease {
 struct VisualObservationCache {
     lease: Option<VisualLease>,
     records: BTreeMap<String, VisualObservationRecord>,
-    node_owners: BTreeMap<String, String>,
     image_owners: BTreeMap<String, String>,
     last_input_at: Option<Instant>,
 }
@@ -740,7 +718,6 @@ impl VisualObservationCache {
                 proof: None,
                 observed: None,
                 foreground_package: None,
-                node_refs: BTreeSet::new(),
                 image_ref: None,
                 pins: 1,
             },
@@ -750,16 +727,10 @@ impl VisualObservationCache {
 
     fn complete(&mut self, record: VisualObservationRecord) {
         let key = record.observation_id.as_str().to_owned();
-        if let Some(previous) = self.records.get(&key) {
-            for node_ref in &previous.node_refs {
-                self.node_owners.remove(node_ref);
-            }
-            if let Some(image_ref) = &previous.image_ref {
-                self.image_owners.remove(image_ref);
-            }
-        }
-        for node_ref in &record.node_refs {
-            self.node_owners.insert(node_ref.clone(), key.clone());
+        if let Some(previous) = self.records.get(&key)
+            && let Some(image_ref) = &previous.image_ref
+        {
+            self.image_owners.remove(image_ref);
         }
         if let Some(image_ref) = &record.image_ref {
             self.image_owners.insert(image_ref.clone(), key.clone());
@@ -777,19 +748,6 @@ impl VisualObservationCache {
         now_ms: u64,
     ) -> Result<VisualObservationRecord, DomainError> {
         self.pin_key(observation_id.as_str(), now_ms)
-    }
-
-    fn pin_node(
-        &mut self,
-        node_ref: &str,
-        now_ms: u64,
-    ) -> Result<VisualObservationRecord, DomainError> {
-        let key = self
-            .node_owners
-            .get(node_ref)
-            .cloned()
-            .ok_or_else(stale_reference)?;
-        self.pin_key(&key, now_ms)
     }
 
     fn pin_image(&mut self, image_ref: &str, now_ms: u64) -> Option<VisualObservationRecord> {
@@ -834,13 +792,10 @@ impl VisualObservationCache {
     }
 
     fn remove(&mut self, key: &str) {
-        if let Some(record) = self.records.remove(key) {
-            for node_ref in record.node_refs {
-                self.node_owners.remove(&node_ref);
-            }
-            if let Some(image_ref) = record.image_ref {
-                self.image_owners.remove(&image_ref);
-            }
+        if let Some(record) = self.records.remove(key)
+            && let Some(image_ref) = record.image_ref
+        {
+            self.image_owners.remove(&image_ref);
         }
     }
 }
@@ -1019,7 +974,6 @@ where
             proof: None,
             observed: None,
             foreground_package: None,
-            node_refs: BTreeSet::new(),
             image_ref: None,
             pins: 0,
         };
@@ -1027,11 +981,8 @@ where
             observation_id: observation_id.clone(),
             observed_at: envelope.admitted_at.clone(),
             display: display.display.clone(),
-            // Complete once the hierarchy is known: a node-less observation keeps this value, an
-            // observation that requested nodes has it replaced below with what its node list resolved to.
             interact: VisualInteractFact {
                 coordinate: false,
-                node_unavailable_reason: Some(NODE_REFS_NOT_REQUESTED.to_owned()),
                 ttl_ms: VISUAL_OBSERVATION_TTL_MS,
             },
             foreground: None,
@@ -1156,11 +1107,6 @@ where
                                     .as_ref()
                                     .and_then(|foreground| foreground.package.clone());
                                 if input.include_nodes {
-                                    record.node_refs = hierarchy
-                                        .nodes
-                                        .iter()
-                                        .filter_map(|node| node.node_ref.clone())
-                                        .collect();
                                     record.observed = Some(ObservedNodes {
                                         max_nodes: input.max_nodes,
                                         package: hierarchy
@@ -1404,45 +1350,6 @@ where
         }
         VisualInteractInput::Text {
             text,
-            node_ref: Some(node_ref),
-            ..
-        } => {
-            let record = observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .pin_node(node_ref, envelope.admitted_at_ms)
-                .map_err(verified_failure)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
-                    observation_id: record.observation_id.clone(),
-                    node_ref: node_ref.clone(),
-                    operation: "text".to_owned(),
-                    text: Some(text.clone()),
-                    display,
-                    proof,
-                })
-            })();
-            let request = match built {
-                Ok(request) => request,
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    return Err(error);
-                }
-            };
-            (request, InteractionTarget::Node, Some(record))
-        }
-        VisualInteractInput::Text {
-            text,
-            node_ref: None,
             observation_id,
             ..
         } => (
@@ -1514,39 +1421,6 @@ fn interaction_target(
     ExecutionFailure,
 > {
     match target {
-        PointTarget::Node { node_ref } => {
-            let record = observations
-                .lock()
-                .map_err(|_| internal_visual_lock())?
-                .pin_node(node_ref, now_ms)
-                .map_err(verified_failure)?;
-            let built = (|| {
-                require_observation_executor(&record, execution)?;
-                let display = record
-                    .display
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                let proof = record
-                    .proof
-                    .clone()
-                    .ok_or_else(|| verified_failure(stale_reference()))?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Node {
-                    observation_id: record.observation_id.clone(),
-                    node_ref: node_ref.clone(),
-                    operation: operation.to_owned(),
-                    text: None,
-                    display,
-                    proof,
-                })
-            })();
-            match built {
-                Ok(request) => Ok((request, InteractionTarget::Node, Some(record))),
-                Err(error) => {
-                    unpin_record(observations, &record)?;
-                    Err(error)
-                }
-            }
-        }
         PointTarget::Coordinate {
             observation_id,
             x,
@@ -1617,22 +1491,12 @@ fn unpin_record(
 /// What the caller can address in an observation, stated at the observation itself so a caller does not
 /// discover the precondition through a rejected interaction.
 fn interact_fact(
-    input: &VisualObserveInput,
+    _input: &VisualObserveInput,
     record: &VisualObservationRecord,
-    result: &VisualObserveResult,
+    _result: &VisualObserveResult,
 ) -> VisualInteractFact {
-    let node_unavailable_reason = if !record.node_refs.is_empty() {
-        None
-    } else if let Some(reason) = &result.nodes_unavailable_reason {
-        Some(reason.clone())
-    } else if input.include_nodes {
-        Some(NODE_REFS_UNAVAILABLE.to_owned())
-    } else {
-        Some(NODE_REFS_NOT_REQUESTED.to_owned())
-    };
     VisualInteractFact {
         coordinate: record.proof.is_some() && record.hierarchy_executor.is_some(),
-        node_unavailable_reason,
         ttl_ms: VISUAL_OBSERVATION_TTL_MS,
     }
 }
@@ -1676,7 +1540,7 @@ pub async fn handle_visual_public<P, A, E, C, H>(
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
 {
@@ -1709,7 +1573,7 @@ where
                 max_entries: 200,
             });
             Some(
-                resolve_filesystem_executor(&capability, core.execution_port(), &source_call)?
+                resolve_filesystem_executor(&capability, &source_call)?
                     .map(|executor| ExecutorRecord::from(&executor))
                     .ok_or_else(|| {
                         DomainError::new(
@@ -1753,32 +1617,11 @@ fn visual_executor_request(call: &VisualCall) -> VisualRoute {
         VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
         VisualCall::View(_) => VisualRoute::Transform,
         VisualCall::Interact(
-            VisualInteractInput::Tap {
-                target: PointTarget::Node { .. },
-                ..
-            }
-            | VisualInteractInput::LongPress {
-                target: PointTarget::Node { .. },
-                ..
-            }
-            | VisualInteractInput::Text {
-                node_ref: Some(_), ..
-            },
-        ) => VisualRoute::AccessibilityNode,
-        VisualCall::Interact(
-            VisualInteractInput::Tap {
-                target: PointTarget::Coordinate { .. },
-                ..
-            }
-            | VisualInteractInput::LongPress {
-                target: PointTarget::Coordinate { .. },
-                ..
-            }
+            VisualInteractInput::Tap { .. }
+            | VisualInteractInput::LongPress { .. }
             | VisualInteractInput::Swipe { .. },
         ) => VisualRoute::CoordinateInput,
-        VisualCall::Interact(VisualInteractInput::Text { node_ref: None, .. }) => {
-            VisualRoute::FocusedText
-        }
+        VisualCall::Interact(VisualInteractInput::Text { .. }) => VisualRoute::FocusedText,
         VisualCall::Interact(VisualInteractInput::Key { .. }) => VisualRoute::KeyInput,
     }
 }
@@ -1911,36 +1754,12 @@ fn validate_hierarchy(
             }
         }
     }
-    let mut refs = BTreeSet::new();
     for node in &hierarchy.nodes {
         validate_node(node)?;
-        if let Some(node_ref) = &node.node_ref
-            && (provider != crate::ProviderToken::Accessibility
-                || node_ref.is_empty()
-                || node_ref.len() > 4_096
-                || !refs.insert(node_ref))
-        {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "visual node reference is invalid",
-            ));
-        }
     }
     match (&hierarchy.proof, provider) {
-        (
-            VisualSceneProof::Accessibility {
-                component_generation,
-                scene_revision,
-                hierarchy_sha256,
-                ..
-            },
-            crate::ProviderToken::Accessibility,
-        ) if *component_generation > 0 && *scene_revision > 0 && valid_sha256(hierarchy_sha256) => {
-        }
-        (
-            VisualSceneProof::Privileged { hierarchy_sha256 },
-            crate::ProviderToken::Shizuku | crate::ProviderToken::MagiskNative,
-        ) if valid_sha256(hierarchy_sha256) && refs.is_empty() => {}
+        (VisualSceneProof::Privileged { hierarchy_sha256 }, crate::ProviderToken::MagiskNative)
+            if valid_sha256(hierarchy_sha256) => {}
         _ => {
             return Err(DomainError::new(
                 ErrorCode::IoError,
@@ -2342,7 +2161,6 @@ fn privileged_node(attributes: &BTreeMap<String, String>) -> Result<VisualNode, 
         .ok_or_else(invalid_xml_attribute)
         .and_then(|value| parse_bounds(value))?;
     Ok(VisualNode {
-        node_ref: None,
         text: optional_nonempty(attributes, "text"),
         content_description: optional_nonempty(attributes, "content-desc"),
         resource_id: optional_nonempty(attributes, "resource-id"),

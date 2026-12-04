@@ -48,7 +48,7 @@ fn owner() -> RuntimeOwner {
     RuntimeOwner {
         schema_version: 1,
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
     }
 }
@@ -56,7 +56,7 @@ fn owner() -> RuntimeOwner {
 fn live() -> RuntimeLive {
     RuntimeLive {
         runtime_epoch: id(1),
-        host: RuntimeHost::ApkRuntime,
+        host: RuntimeHost::MagiskBackend,
         host_generation: 1,
         runtime_instance_id: id(2),
         boot_id: id(3),
@@ -90,9 +90,9 @@ fn command_task(execution_id: UuidV4) -> CanonicalState {
         ended_at: None,
         waiting_reason: None,
         executor: Some(ExecutorRecord {
-            host: RuntimeHost::ApkRuntime,
-            provider: ProviderToken::AppNative,
-            execution_class: ExecutionClass::App,
+            host: RuntimeHost::MagiskBackend,
+            provider: ProviderToken::MagiskNative,
+            execution_class: ExecutionClass::Magisk,
             capability_generation: 1,
             fence: contract::Fence {
                 runtime_epoch: id(1),
@@ -100,7 +100,7 @@ fn command_task(execution_id: UuidV4) -> CanonicalState {
                 runtime_instance_id: id(2),
             },
         }),
-        route: Some(StoredRoute::Command { run_as: RunAs::App }),
+        route: Some(StoredRoute::Command { run_as: RunAs::Root }),
         payload: Some(ExecutionPayload::OpaqueOperation("command.run".to_owned())),
         result: None,
         error: None,
@@ -168,9 +168,9 @@ fn i8_cmd_synchronous_artifact_publication_records_only_the_request_owner() {
             state: SynchronousExecutionState::Running,
             ended_at: None,
             executor: ExecutorRecord {
-                host: RuntimeHost::ApkRuntime,
-                provider: ProviderToken::AppNative,
-                execution_class: ExecutionClass::App,
+                host: RuntimeHost::MagiskBackend,
+                provider: ProviderToken::MagiskNative,
+                execution_class: ExecutionClass::Magisk,
                 capability_generation: 1,
                 fence: contract::Fence {
                     runtime_epoch: id(1),
@@ -178,7 +178,7 @@ fn i8_cmd_synchronous_artifact_publication_records_only_the_request_owner() {
                     runtime_instance_id: id(2),
                 },
             },
-            route: StoredRoute::Command { run_as: RunAs::App },
+            route: StoredRoute::Command { run_as: RunAs::Root },
             payload: ExecutionPayload::OpaqueOperation("command.run".to_owned()),
             result: None,
             error: None,

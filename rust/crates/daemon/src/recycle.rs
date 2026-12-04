@@ -4,7 +4,7 @@ use domain::DomainError;
 use persistence::{
     GuardProofDirectory, GuardRecoveryPlan, LifetimeLease, StateStore, build_guard_recovery_plan,
 };
-use runtime::ApkCapabilityPort;
+use runtime::RuntimeCapabilityPort;
 use std::{
     path::PathBuf,
     sync::{
@@ -93,7 +93,7 @@ pub(crate) struct CleanupWatch {
     lease: Arc<LifetimeLease>,
     canonical_base: PathBuf,
     boot_id: UuidV4,
-    capabilities: ApkCapabilityPort,
+    capabilities: RuntimeCapabilityPort,
     recycle: Arc<Recycle>,
     watching: Arc<AtomicBool>,
 }
@@ -104,7 +104,7 @@ impl CleanupWatch {
         lease: Arc<LifetimeLease>,
         canonical_base: PathBuf,
         boot_id: UuidV4,
-        capabilities: ApkCapabilityPort,
+        capabilities: RuntimeCapabilityPort,
         recycle: Arc<Recycle>,
     ) -> Self {
         Self {

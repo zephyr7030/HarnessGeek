@@ -92,7 +92,7 @@ Require-Pattern (Read-Source 'rust/crates/daemon/src/magisk_guard_recovery.rs') 
 
 # Filesystem semantics live in their own module, not in the vertical probe.
 Reject-Pattern (Read-Source 'rust/crates/runtime/src/vertical.rs') '\b(?:FilesystemCall|FilesystemInspect\w*|inspect_app_path|inspect_directory|map_fs_error)\b|filesystem\.inspect' 'proof-only filesystem implementation remains in Runtime vertical'
-Require-Pattern (Read-Source 'rust/crates/runtime/src/filesystem.rs') '\bfilesystem_preflight\b' 'filesystem-local preflight owner is missing'
+Require-Pattern (Read-Source 'rust/crates/runtime/src/filesystem.rs') '\bfilesystem_executor_request\b' 'filesystem route admission owner is missing'
 
 # One shared Command handler in Runtime; the daemon is its only host surface and runs only as root.
 $commandPath = 'rust/crates/runtime/src/command.rs'

@@ -1,27 +1,18 @@
 use crate::{
     AdmittedExecution, CapabilitySnapshot, ExecutionCancelOutcome, ExecutionFailure,
-    ExecutionPayload, ExecutionPort, FilesystemCandidate, FilesystemPreflightPort, PortFuture,
+    ExecutionPayload, ExecutionPort, PortFuture,
 };
-use contract::{ErrorCode, FilesystemCall, UuidV4};
-use domain::{AdmittedExecutor, DomainError, ExecutorRequest, NetworkRoute, resolve_executor};
+use contract::{ErrorCode, UuidV4};
+use domain::{AdmittedExecutor, DomainError, ExecutorRequest, resolve_executor};
 
 pub(crate) fn resolve_execution(
     capability: &CapabilitySnapshot,
     request: ExecutorRequest,
 ) -> Result<AdmittedExecutor, DomainError> {
-    let mut facts = capability.resolver_facts;
-    if matches!(
-        request,
-        ExecutorRequest::Filesystem { .. }
-            | ExecutorRequest::Network(NetworkRoute::InspectOrDiagnose)
-    ) {
-        facts.app_native = capability.context.app_execution_surface;
-        facts.generations.app_native = capability.fence.host_generation;
-    }
     resolve_executor(
         capability.context.host,
         capability.fence.clone(),
-        facts,
+        capability.resolver_facts,
         request,
     )
 }
@@ -131,18 +122,6 @@ impl<F, C, N, V, D> CompositeExecutionSurface<F, C, N, V, D> {
             visual: self.visual,
             android,
         }
-    }
-}
-
-impl<F: FilesystemPreflightPort, C, N, V, D> FilesystemPreflightPort
-    for CompositeExecutionSurface<F, C, N, V, D>
-{
-    fn preflight(
-        &self,
-        candidate: FilesystemCandidate,
-        call: &FilesystemCall,
-    ) -> Result<domain::Preflight, DomainError> {
-        self.filesystem.preflight(candidate, call)
     }
 }
 

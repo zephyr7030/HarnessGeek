@@ -314,7 +314,7 @@ pub fn contract_metadata() -> Value {
         "error_codes": ERROR_CODE_TOKENS,
         "grants": GRANT_KEYS,
         "effective_capabilities": CAPABILITY_KEYS,
-        "runtime_hosts": ["apk_runtime", "magisk_backend"],
+        "runtime_hosts": ["magisk_backend"],
         "actions": action_registry(),
         "result_schema_bindings": result_schema_bindings(),
     })

@@ -1,8 +1,8 @@
 use contract::{
     Availability, CapabilityState, Compatibility, CompatibilityState, ComponentStatus, ContextCall,
     ContextDetail, ContextStatusCompact, ContextStatusFull, DeviceCompact, DeviceFull, ErrorCode,
-    GrantFacts, IntegrationFact, MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent,
-    RuntimeHost, RuntimeReadiness, RuntimeStatus, UuidV4, VersionFact,
+    GrantFacts, MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent, RuntimeHost,
+    RuntimeReadiness, RuntimeStatus, UuidV4, VersionFact,
 };
 use domain::{
     AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts,
@@ -16,8 +16,6 @@ use std::{
 };
 
 pub const UI_ENVELOPE_LIMIT_BYTES: usize = 262_144;
-/// The pinned Shizuku API the APK integrates (R-CONTEXT-005).
-const SHIZUKU_INTEGRATION_VERSION: &str = "13.1.5";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,38 +42,29 @@ struct Registration {
 }
 
 #[derive(Clone)]
-pub struct ApkRuntimeVertical {
+pub struct RuntimeVertical {
     environment: VerticalEnvironment,
-    host: RuntimeHost,
     registrations: Arc<Mutex<BTreeMap<String, Registration>>>,
     condition: Arc<Mutex<(RuntimeReadiness, Option<String>)>>,
-    app_execution_surface: Arc<Mutex<CapabilityState>>,
     /// Seeded from the environment; a host that can read the Settings name only later sets it.
     device_name: Arc<Mutex<String>>,
 }
 
-impl ApkRuntimeVertical {
+impl RuntimeVertical {
     pub fn new(environment: VerticalEnvironment) -> Result<Self, DomainError> {
-        Self::new_for_host(environment, RuntimeHost::ApkRuntime)
-    }
-
-    pub fn new_for_host(
-        environment: VerticalEnvironment,
-        host: RuntimeHost,
-    ) -> Result<Self, DomainError> {
         if !(33..=37).contains(&environment.sdk_int)
             || environment.host_generation == 0
             || environment.abi.is_empty()
             || environment.timezone.is_empty()
         {
-            return Err(DomainError::invalid("invalid APK Runtime environment"));
+            return Err(DomainError::invalid("invalid runtime environment"));
         }
         let mut registrations = BTreeMap::new();
         for key in contract::GRANT_KEYS {
             registrations.insert(
                 (*key).to_owned(),
                 Registration {
-                    availability: initial_availability(host, key),
+                    availability: initial_availability(key),
                     source_generation: 0,
                     has_executor: false,
                 },
@@ -84,25 +73,9 @@ impl ApkRuntimeVertical {
         Ok(Self {
             device_name: Arc::new(Mutex::new(environment.name.clone())),
             environment,
-            host,
             registrations: Arc::new(Mutex::new(registrations)),
             condition: Arc::new(Mutex::new((RuntimeReadiness::Ready, None))),
-            app_execution_surface: Arc::new(Mutex::new(if host == RuntimeHost::ApkRuntime {
-                CapabilityState::Available
-            } else {
-                CapabilityState::Unavailable
-            })),
         })
-    }
-
-    pub fn set_app_execution_surface(&self, state: CapabilityState) -> Result<(), DomainError> {
-        *self.app_execution_surface.lock().map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "App execution-surface lock failed",
-            )
-        })? = state;
-        Ok(())
     }
 
     pub fn set_unavailable(&self, reason: &str) -> Result<(), DomainError> {
@@ -185,7 +158,7 @@ impl ApkRuntimeVertical {
             } => self.context_status(input.detail),
             _ => Err(DomainError::new(
                 ErrorCode::Unsupported,
-                "the I5 APK vertical does not own this action",
+                "the runtime vertical does not own this action",
             )),
         }
     }
@@ -206,14 +179,12 @@ impl ApkRuntimeVertical {
             })
     }
 
-    pub fn capability_port(&self, runtime_instance_id: UuidV4) -> ApkCapabilityPort {
-        ApkCapabilityPort {
+    pub fn capability_port(&self, runtime_instance_id: UuidV4) -> RuntimeCapabilityPort {
+        RuntimeCapabilityPort {
             environment: self.environment.clone(),
-            host: self.host,
             runtime_instance_id,
             registrations: Arc::clone(&self.registrations),
             condition: Arc::clone(&self.condition),
-            app_execution_surface: Arc::clone(&self.app_execution_surface),
         }
     }
 
@@ -230,18 +201,12 @@ impl ApkRuntimeVertical {
             &grants,
             CapabilityContext {
                 sdk_int: self.environment.sdk_int,
-                host: self.host,
+                host: RuntimeHost::MagiskBackend,
                 readiness,
-                app_execution_surface: *self.app_execution_surface.lock().map_err(|_| {
-                    DomainError::new(
-                        ErrorCode::InternalError,
-                        "App execution-surface lock failed",
-                    )
-                })?,
             },
         )?;
         let runtime = RuntimeStatus {
-            host: self.host,
+            host: RuntimeHost::MagiskBackend,
             host_generation: self.environment.host_generation,
             readiness,
             reason,
@@ -266,21 +231,14 @@ impl ApkRuntimeVertical {
                         version_code: self.environment.version_code,
                     },
                     runtime_host: RuntimeComponent {
-                        host: self.host,
+                        host: RuntimeHost::MagiskBackend,
                         component_version: self.environment.version_name.clone(),
                         protocol_version: contract::PROTOCOL_VERSION,
                         store_schema_version: contract::STORE_SCHEMA_VERSION,
                     },
-                    shizuku: IntegrationFact {
-                        integration_version: SHIZUKU_INTEGRATION_VERSION.to_owned(),
-                        manager_version: None,
-                        state: grants.shizuku_shell.state,
-                        reason: grants.shizuku_shell.reason.clone(),
-                    },
                     magisk: MagiskComponent {
                         module_version: None,
-                        daemon_version: (self.host == RuntimeHost::MagiskBackend)
-                            .then(|| self.environment.version_name.clone()),
+                        daemon_version: Some(self.environment.version_name.clone()),
                         state: grants.magisk_module.state,
                         reason: grants.magisk_module.reason.clone(),
                     },
@@ -332,11 +290,6 @@ fn grant_facts(values: &BTreeMap<String, Registration>) -> Result<GrantFacts, Do
     Ok(GrantFacts {
         android_local_network: get("android.local_network")?,
         android_notifications: get("android.notifications")?,
-        android_notification_listener: get("android.notification_listener")?,
-        automation_exact_alarm: get("automation.exact_alarm")?,
-        visual_accessibility: get("visual.accessibility")?,
-        visual_media_projection_session: get("visual.media_projection_session")?,
-        shizuku_shell: get("shizuku.shell")?,
         magisk_module: get("magisk.module")?,
         magisk_root: get("magisk.root")?,
         magisk_framework: get("magisk.framework")?,
@@ -344,23 +297,19 @@ fn grant_facts(values: &BTreeMap<String, Registration>) -> Result<GrantFacts, Do
         magisk_clipboard: get("magisk.clipboard")?,
         magisk_notifications: get("magisk.notifications")?,
         magisk_wake_alarm: get("magisk.wake_alarm")?,
-        execution_app_guard: get("execution.app_guard")?,
-        execution_shell_guard: get("execution.shell_guard")?,
         execution_root_guard: get("execution.root_guard")?,
     })
 }
 
 #[derive(Clone)]
-pub struct ApkCapabilityPort {
+pub struct RuntimeCapabilityPort {
     environment: VerticalEnvironment,
-    host: RuntimeHost,
     runtime_instance_id: UuidV4,
     registrations: Arc<Mutex<BTreeMap<String, Registration>>>,
     condition: Arc<Mutex<(RuntimeReadiness, Option<String>)>>,
-    app_execution_surface: Arc<Mutex<CapabilityState>>,
 }
 
-impl ApkCapabilityPort {
+impl RuntimeCapabilityPort {
     pub fn withdraw_readiness(&self) -> Result<(), DomainError> {
         self.withdraw_readiness_as("CLEANUP_UNVERIFIED")
     }
@@ -384,7 +333,7 @@ impl ApkCapabilityPort {
     }
 }
 
-impl crate::CapabilityPort for ApkCapabilityPort {
+impl crate::CapabilityPort for RuntimeCapabilityPort {
     fn current(&self) -> Result<crate::CapabilitySnapshot, DomainError> {
         let values = self
             .registrations
@@ -409,45 +358,22 @@ impl crate::CapabilityPort for ApkCapabilityPort {
                 DomainError::new(ErrorCode::InternalError, "Runtime condition lock failed")
             })?
             .0;
-        // The Android framework provider is the authenticated APK surface itself, so
-        // this host's framework fact is exactly that surface's reachability: always
-        // present when the APK Runtime is host, and present on the Magisk host only
-        // while an authenticated companion is connected (S-AUTH-003).
-        let app_execution_surface = *self.app_execution_surface.lock().map_err(|_| {
-            DomainError::new(
-                ErrorCode::InternalError,
-                "App execution-surface lock failed",
-            )
-        })?;
         Ok(crate::CapabilitySnapshot {
             grants: grant_facts(&values)?,
             context: CapabilityContext {
                 sdk_int: self.environment.sdk_int,
-                host: self.host,
+                host: RuntimeHost::MagiskBackend,
                 readiness,
-                app_execution_surface,
             },
             resolver_facts: ResolverFacts {
-                app_native: state("execution.app_guard")?,
-                app_framework: app_execution_surface,
-                shizuku: state("shizuku.shell")?,
                 magisk_native: state("magisk.root")?,
                 magisk_framework: state("magisk.framework")?,
                 magisk_launch: state("magisk.launch")?,
                 magisk_clipboard: state("magisk.clipboard")?,
                 magisk_notifications: state("magisk.notifications")?,
-                accessibility: state("visual.accessibility")?,
-                media_projection: state("visual.media_projection_session")?,
-                notification_listener: state("android.notification_listener")?,
                 generations: ProviderGenerations {
-                    app_native: generation("execution.app_guard")?,
-                    app_framework: self.environment.host_generation,
-                    shizuku: generation("shizuku.shell")?,
                     magisk_native: generation("magisk.root")?,
                     magisk_framework: generation("magisk.framework")?,
-                    accessibility: generation("visual.accessibility")?,
-                    media_projection: generation("visual.media_projection_session")?,
-                    notification_listener: generation("android.notification_listener")?,
                 },
             },
             fence: AdmissionFence {
@@ -459,24 +385,19 @@ impl crate::CapabilityPort for ApkCapabilityPort {
     }
 }
 
-/// A grant the host's edition never provides is unavailable from the start; one it does provide
-/// is unknown until its adapter reports.
-fn initial_availability(host: RuntimeHost, key: &str) -> Availability {
+/// Grants owned by the Magisk root host start unknown until their adapters probe; the remaining
+/// inherited-host keys (`android.*`) stay unavailable unless registered.
+fn initial_availability(key: &str) -> Availability {
     let root_grant = key.starts_with("magisk.") || key == "execution.root_guard";
-    if root_grant != (host == RuntimeHost::MagiskBackend) {
-        Availability {
-            state: CapabilityState::Unavailable,
-            reason: Some("NOT_PROVIDED_BY_HOST".to_owned()),
-        }
-    } else if key == "visual.media_projection_session" {
-        Availability {
-            state: CapabilityState::Unavailable,
-            reason: Some("USER_CONSENT_REQUIRED".to_owned()),
-        }
-    } else {
+    if root_grant {
         Availability {
             state: CapabilityState::Unknown,
             reason: Some("ADAPTER_NOT_READY".to_owned()),
+        }
+    } else {
+        Availability {
+            state: CapabilityState::Unavailable,
+            reason: Some("NOT_PROVIDED_BY_HOST".to_owned()),
         }
     }
 }
@@ -505,7 +426,7 @@ mod tests {
 
     #[test]
     fn i5_g03_stale_capability_registration_cannot_replace_newer_truth() {
-        let runtime = ApkRuntimeVertical::new(environment()).unwrap();
+        let runtime = RuntimeVertical::new(environment()).unwrap();
         let available = Availability {
             state: CapabilityState::Available,
             reason: None,
@@ -532,14 +453,14 @@ mod tests {
 
     #[test]
     fn i5_g01_core_capability_port_shares_the_authoritative_registration_projection() {
-        let runtime = ApkRuntimeVertical::new(environment()).unwrap();
+        let runtime = RuntimeVertical::new(environment()).unwrap();
         let runtime_instance = UuidV4::parse("123e4567-e89b-42d3-a456-426614174001").unwrap();
         let available = Availability {
             state: CapabilityState::Available,
             reason: None,
         };
         runtime
-            .register_capability("execution.app_guard", available, 4, true)
+            .register_capability("magisk.root", available, 4, true)
             .unwrap();
 
         let snapshot = runtime
@@ -548,35 +469,34 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.fence.runtime_instance_id, runtime_instance);
         assert_eq!(
-            snapshot.resolver_facts.app_native,
+            snapshot.resolver_facts.magisk_native,
             CapabilityState::Available
         );
-        assert_eq!(snapshot.resolver_facts.generations.app_native, 4);
+        assert_eq!(snapshot.resolver_facts.generations.magisk_native, 4);
     }
 
     #[test]
     fn i7_g05_companion_fact_withdrawal_does_not_touch_magisk_facts() {
-        let runtime =
-            ApkRuntimeVertical::new_for_host(environment(), RuntimeHost::MagiskBackend).unwrap();
+        let runtime = RuntimeVertical::new(environment()).unwrap();
         let available = Availability {
             state: CapabilityState::Available,
             reason: None,
         };
         runtime
-            .register_capability("shizuku.shell", available.clone(), 4, true)
+            .register_capability("magisk.launch", available.clone(), 4, true)
             .unwrap();
         runtime
             .register_capability("magisk.root", available, 5, true)
             .unwrap();
 
         runtime
-            .withdraw_capabilities(&["shizuku.shell"], "COMPANION_UNAVAILABLE")
+            .withdraw_capabilities(&["magisk.launch"], "COMPANION_UNAVAILABLE")
             .unwrap();
 
         let grants = runtime.grants().unwrap();
-        assert_eq!(grants.shizuku_shell.state, CapabilityState::Unavailable);
+        assert_eq!(grants.magisk_launch.state, CapabilityState::Unavailable);
         assert_eq!(
-            grants.shizuku_shell.reason.as_deref(),
+            grants.magisk_launch.reason.as_deref(),
             Some("COMPANION_UNAVAILABLE")
         );
         assert_eq!(grants.magisk_root.state, CapabilityState::Available);
@@ -584,7 +504,7 @@ mod tests {
 
     #[test]
     fn i5_g07_quarantine_remains_queryable_but_blocks_operations() {
-        let runtime = ApkRuntimeVertical::new(environment()).unwrap();
+        let runtime = RuntimeVertical::new(environment()).unwrap();
         runtime.set_unavailable("CLEANUP_UNVERIFIED").unwrap();
         let context = serde_json::json!({
             "protocol_version": 1,

@@ -5,9 +5,9 @@
 
 use crate::{
     AdmittedAutomationExecution, ArtifactPort, AutomationAdmission, AutomationClock,
-    CapabilityPort, ExecutionPort, FilesystemPreflightPort, HostControlPort,
-    NETWORK_DEFAULT_CHANGED_EVENT, NetworkDefaultChangedEvent, NetworkDefaultSubscription,
-    PersistencePort, PortFuture, RUNTIME_READY_EVENT, RuntimeCore,
+    CapabilityPort, ExecutionPort, HostControlPort, NETWORK_DEFAULT_CHANGED_EVENT,
+    NetworkDefaultChangedEvent, NetworkDefaultSubscription, PersistencePort, PortFuture,
+    RUNTIME_READY_EVENT, RuntimeCore,
 };
 use chrono::DateTime;
 use contract::{AutomationId, ErrorCode, ScalarValue};
@@ -57,7 +57,7 @@ impl<P, A, E, C, H, K> AutomationScheduler<P, A, E, C, H, K>
 where
     P: PersistencePort + 'static,
     A: ArtifactPort + Clone + 'static,
-    E: ExecutionPort + FilesystemPreflightPort + 'static,
+    E: ExecutionPort + 'static,
     C: CapabilityPort + 'static,
     H: HostControlPort + 'static,
     K: AutomationClock + 'static,

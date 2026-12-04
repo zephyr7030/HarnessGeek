@@ -241,16 +241,6 @@ pub struct RuntimeComponent {
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IntegrationFact {
-    pub integration_version: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub manager_version: Option<String>,
-    pub state: CapabilityState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct MagiskComponent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_version: Option<String>,
@@ -265,7 +255,6 @@ pub struct MagiskComponent {
 pub struct ComponentStatus {
     pub apk: VersionFact,
     pub runtime_host: RuntimeComponent,
-    pub shizuku: IntegrationFact,
     pub magisk: MagiskComponent,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
@@ -1071,7 +1060,7 @@ pub enum NetworkDiagnoseInput {
 }
 
 string_enum!(ImageFormat{Heic=>"heic",Jpeg=>"jpeg",Png=>"png"});
-string_enum!(InteractionTarget{Node=>"node",Coordinate=>"coordinate",Focused=>"focused"});
+string_enum!(InteractionTarget{Coordinate=>"coordinate",Focused=>"focused"});
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "input")]
 pub enum VisualCall {
@@ -1111,7 +1100,7 @@ pub struct VisualObserveInput {
     /// Request a screenshot. In MCP, an available screenshot is returned as an image content block.
     #[serde(default = "yes")]
     pub include_image: bool,
-    /// Request UI nodes for node_ref-based interactions. Set false for screenshot-only control.
+    /// Request UI hierarchy nodes. Set false for screenshot-only control.
     #[serde(default = "yes")]
     pub include_nodes: bool,
     /// Maximum number of returned UI nodes when include_nodes is true.
@@ -1169,11 +1158,6 @@ impl<'de> Deserialize<'de> for VisualViewInput {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "target")]
 pub enum PointTarget {
-    #[serde(rename = "node")]
-    Node {
-        /// Node reference returned by an observation that requested UI nodes.
-        node_ref: String,
-    },
     #[serde(rename = "coordinate")]
     Coordinate {
         /// Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.
@@ -1227,10 +1211,7 @@ pub enum VisualInteractInput {
     Text {
         /// Text to enter.
         text: String,
-        /// Optional editable node reference. Omit it to enter text into the focused editor; tap the editor first.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        node_ref: Option<String>,
-        /// Observation the focused editor was chosen from. MCP requires it when `node_ref` is omitted; input is refused when the foreground app is no longer the observed one.
+        /// Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.
         #[serde(skip_serializing_if = "Option::is_none")]
         observation_id: Option<UuidV4>,
         /// Lease taken with `visual.lease`; required while a lease is held.
@@ -1285,8 +1266,13 @@ fn flatten_target_alternatives(schema: &mut schemars::Schema) {
         .and_then(Value::as_array_mut)
         .expect("visual interaction schema is a oneOf");
     let mut flat = Vec::with_capacity(alternatives.len() + 2);
-    for alternative in alternatives.drain(..) {
+    for mut alternative in alternatives.drain(..) {
         if alternative.get("oneOf").is_none() {
+            if let Some(obj) = alternative.as_object_mut()
+                && obj.remove("unevaluatedProperties") == Some(json!(false))
+            {
+                obj.insert("additionalProperties".into(), json!(false));
+            }
             flat.push(alternative);
             continue;
         }
@@ -1367,7 +1353,6 @@ enum VisualInteractWire {
     #[serde(rename = "text")]
     Text {
         text: String,
-        node_ref: Option<String>,
         observation_id: Option<UuidV4>,
         lease_id: Option<UuidV4>,
     },
@@ -1407,12 +1392,10 @@ impl From<VisualInteractWire> for VisualInteractInput {
             },
             VisualInteractWire::Text {
                 text,
-                node_ref,
                 observation_id,
                 lease_id,
             } => Self::Text {
                 text,
-                node_ref,
                 observation_id,
                 lease_id,
             },
@@ -1444,7 +1427,6 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
         let allowed: &[&str] = match operation {
             "tap" | "long_press" => {
                 match object.get("target").and_then(serde_json::Value::as_str) {
-                    Some("node") => &["operation", "target", "node_ref", "lease_id"],
                     Some("coordinate") => &[
                         "operation",
                         "target",
@@ -1466,13 +1448,7 @@ impl<'de> Deserialize<'de> for VisualInteractInput {
                 "duration_ms",
                 "lease_id",
             ],
-            "text" => &[
-                "operation",
-                "text",
-                "node_ref",
-                "observation_id",
-                "lease_id",
-            ],
+            "text" => &["operation", "text", "observation_id", "lease_id"],
             "key" => &[
                 "operation",
                 "key_code",

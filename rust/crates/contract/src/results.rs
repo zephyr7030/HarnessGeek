@@ -391,8 +391,6 @@ pub struct NodeBounds {
 #[serde(deny_unknown_fields)]
 pub struct VisualNode {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_ref: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_description: Option<String>,
@@ -427,15 +425,12 @@ pub struct VisualNode {
     pub editable: Option<bool>,
 }
 
-/// What the caller may address in this observation before it expires. Coordinate and node targets are
-/// both bound to the observed scene. As everywhere else in this result, an absent reason means the
-/// capability is available.
+/// What the caller may address in this observation before it expires. Coordinates are bound to the
+/// observed scene. As everywhere else in this result, an absent reason means the capability is available.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualInteractFact {
     pub coordinate: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_unavailable_reason: Option<String>,
     pub ttl_ms: u64,
 }
 

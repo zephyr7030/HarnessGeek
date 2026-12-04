@@ -15,27 +15,15 @@ pub const SYNCHRONOUS_RECORD_BYTES: u64 = 2048;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderToken {
-    AppNative,
-    AppFramework,
-    Shizuku,
     MagiskNative,
     MagiskFramework,
-    Accessibility,
-    MediaProjection,
-    NotificationListener,
 }
 
 impl From<Provider> for ProviderToken {
     fn from(value: Provider) -> Self {
         match value {
-            Provider::AppNative => Self::AppNative,
-            Provider::AppFramework => Self::AppFramework,
-            Provider::Shizuku => Self::Shizuku,
             Provider::MagiskNative => Self::MagiskNative,
             Provider::MagiskFramework => Self::MagiskFramework,
-            Provider::Accessibility => Self::Accessibility,
-            Provider::MediaProjection => Self::MediaProjection,
-            Provider::NotificationListener => Self::NotificationListener,
         }
     }
 }

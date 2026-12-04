@@ -87,7 +87,7 @@ const fn presentation(name: &str) -> ToolPresentation {
                 "- Observe, view images or interact. observe already includes any available image.\n",
                 "- Screenshot-only: include_image=true, include_nodes=false.\n",
                 "- Coordinates: current observation_id and native display pixels.\n",
-                "- Text without node_ref and keys other than Wake Up need the observation_id they follow.\n",
+                "- Text and keys other than Wake Up need the observation_id they follow.\n",
                 "- Text: focus the editor first. Verify the UI after interactions.\n",
                 "- lease acquire takes screen input until release or ttl; send its lease_id with every interaction."
             ),
@@ -300,7 +300,7 @@ pub fn focused_input_names_observation(tool: &str, arguments: &Map<String, Value
         return true;
     };
     let needs_observation = match input.get("operation").and_then(Value::as_str) {
-        Some("text") => input.get("node_ref").is_none(),
+        Some("text") => true,
         Some("key") => input.get("key_code").and_then(Value::as_i64) != Some(KEYCODE_WAKEUP),
         _ => false,
     };
@@ -317,15 +317,10 @@ fn text_step(code: &str, arguments: &Map<String, Value>) -> Option<&'static str>
     {
         return None;
     }
-    match (code, input.get("node_ref").is_some()) {
-        ("UNSUPPORTED", true) => Some(concat!(
-            "That node does not accept text. If it is an input's placeholder, tap it to focus ",
-            "the editor, observe again, then send text without node_ref to type into the focused ",
-            "editor."
-        )),
-        ("CAPABILITY_UNAVAILABLE", false) => Some(concat!(
-            "No editor has input focus. Observe, tap the input field, then send the text again ",
-            "without node_ref. If that still fails, call context status to check text input."
+    match code {
+        "CAPABILITY_UNAVAILABLE" => Some(concat!(
+            "No editor has input focus. Observe, tap the input field, then send the text again. ",
+            "If that still fails, call context status to check text input."
         )),
         _ => None,
     }
@@ -336,7 +331,7 @@ fn next_step(code: &str) -> Option<&'static str> {
         "STALE_REFERENCE" => concat!(
             "The screen changed after that observation, or that observation could not address the ",
             "screen (see its interact facts). Call visual observe again and act on the new ",
-            "observation's node_ref or coordinates; the old ones will not be accepted again."
+            "observation's coordinates; the old ones will not be accepted again."
         ),
         "STALE_AUTHORITY" => concat!(
             "The display or execution backend changed while this call was handled. Observe or ",

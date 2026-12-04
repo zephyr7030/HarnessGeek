@@ -3,8 +3,8 @@ use contract::{
     TaskTerminalResult, UuidV4,
 };
 use domain::{
-    AndroidRoute, DedupIndex, ExecutorRequest, FilesystemRoute, NetworkRoute, PackageInspectFact,
-    Preflight, TaskEvent, TaskLifecycle, VisualRoute,
+    AndroidRoute, DedupIndex, ExecutorRequest, FilesystemRoute, NetworkRoute, TaskEvent,
+    TaskLifecycle, VisualRoute,
 };
 use runtime::{
     AutomationExecutionRecord, AutomationRecord, ExecutionPayload, ExecutorRecord,
@@ -98,8 +98,6 @@ pub enum StoredRoute {
     Filesystem {
         route: StoredFilesystemRoute,
         target_type: contract::FileTargetType,
-        app_preflight: StoredPreflight,
-        shizuku_preflight: StoredPreflight,
     },
     Network {
         route: StoredNetworkRoute,
@@ -121,17 +119,8 @@ pub enum StoredFilesystemRoute {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StoredPreflight {
-    Positive,
-    Negative,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum StoredNetworkRoute {
     InspectOrDiagnose,
-    ReadOnlyRouteSupplement,
     Capture,
     Inject,
 }
@@ -146,21 +135,12 @@ pub enum StoredVisualRoute {
     CoordinateInput,
     KeyInput,
     FocusedText,
-    AccessibilityNode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StoredPackageInspectFact {
-    ExactSuccess,
-    VisibilityOrAbsent,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", content = "fact", rename_all = "snake_case")]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum StoredAndroidRoute {
-    PackageInspect(StoredPackageInspectFact),
+    PackageInspect,
     PackageList,
     PackageForceStop,
     LaunchOrIntent,
@@ -868,16 +848,9 @@ impl From<ExecutorRequest> for StoredRoute {
     fn from(value: ExecutorRequest) -> Self {
         match value {
             ExecutorRequest::Command(run_as) => Self::Command { run_as },
-            ExecutorRequest::Filesystem {
-                route,
-                target_type,
-                app_preflight,
-                shizuku_preflight,
-            } => Self::Filesystem {
+            ExecutorRequest::Filesystem { route, target_type } => Self::Filesystem {
                 route: route.into(),
                 target_type,
-                app_preflight: app_preflight.into(),
-                shizuku_preflight: shizuku_preflight.into(),
             },
             ExecutorRequest::Network(route) => Self::Network {
                 route: route.into(),
@@ -896,16 +869,9 @@ impl From<StoredRoute> for ExecutorRequest {
     fn from(value: StoredRoute) -> Self {
         match value {
             StoredRoute::Command { run_as } => Self::Command(run_as),
-            StoredRoute::Filesystem {
-                route,
-                target_type,
-                app_preflight,
-                shizuku_preflight,
-            } => Self::Filesystem {
+            StoredRoute::Filesystem { route, target_type } => Self::Filesystem {
                 route: route.into(),
                 target_type,
-                app_preflight: app_preflight.into(),
-                shizuku_preflight: shizuku_preflight.into(),
             },
             StoredRoute::Network { route } => Self::Network(route.into()),
             StoredRoute::Visual { route } => Self::Visual(route.into()),
@@ -926,33 +892,13 @@ macro_rules! mirror {
 }
 
 mirror!(FilesystemRoute, StoredFilesystemRoute, { InspectOrRead, Mutation });
-mirror!(Preflight, StoredPreflight, { Positive, Negative, Unknown });
-mirror!(NetworkRoute, StoredNetworkRoute, { InspectOrDiagnose, ReadOnlyRouteSupplement, Capture, Inject });
-mirror!(VisualRoute, StoredVisualRoute, { Display, Transform, Hierarchy, Image, CoordinateInput, KeyInput, FocusedText, AccessibilityNode });
-mirror!(PackageInspectFact, StoredPackageInspectFact, { ExactSuccess, VisibilityOrAbsent, Unknown });
-
-impl From<AndroidRoute> for StoredAndroidRoute {
-    fn from(value: AndroidRoute) -> Self {
-        match value {
-            AndroidRoute::PackageInspect(fact) => Self::PackageInspect(fact.into()),
-            AndroidRoute::PackageList => Self::PackageList,
-            AndroidRoute::PackageForceStop => Self::PackageForceStop,
-            AndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
-            AndroidRoute::Clipboard => Self::Clipboard,
-            AndroidRoute::Notification => Self::Notification,
-        }
-    }
-}
-
-impl From<StoredAndroidRoute> for AndroidRoute {
-    fn from(value: StoredAndroidRoute) -> Self {
-        match value {
-            StoredAndroidRoute::PackageInspect(fact) => Self::PackageInspect(fact.into()),
-            StoredAndroidRoute::PackageList => Self::PackageList,
-            StoredAndroidRoute::PackageForceStop => Self::PackageForceStop,
-            StoredAndroidRoute::LaunchOrIntent => Self::LaunchOrIntent,
-            StoredAndroidRoute::Clipboard => Self::Clipboard,
-            StoredAndroidRoute::Notification => Self::Notification,
-        }
-    }
-}
+mirror!(NetworkRoute, StoredNetworkRoute, { InspectOrDiagnose, Capture, Inject });
+mirror!(VisualRoute, StoredVisualRoute, { Display, Transform, Hierarchy, Image, CoordinateInput, KeyInput, FocusedText });
+mirror!(AndroidRoute, StoredAndroidRoute, {
+    PackageInspect,
+    PackageList,
+    PackageForceStop,
+    LaunchOrIntent,
+    Clipboard,
+    Notification,
+});

@@ -842,7 +842,7 @@ mod tests {
         let owner = RuntimeOwner {
             schema_version: 1,
             runtime_epoch: id(1),
-            host: RuntimeHost::ApkRuntime,
+            host: RuntimeHost::MagiskBackend,
             host_generation: 1,
         };
         store
@@ -852,7 +852,7 @@ mod tests {
             store
                 .acquire_lifetime(RuntimeLive {
                     runtime_epoch: id(1),
-                    host: RuntimeHost::ApkRuntime,
+                    host: RuntimeHost::MagiskBackend,
                     host_generation: 1,
                     runtime_instance_id: id(2),
                     boot_id: id(3),
