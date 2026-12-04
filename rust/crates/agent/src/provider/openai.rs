@@ -199,10 +199,13 @@ fn strip_dsml(text: &str) -> String {
     let mut rest = head;
     while let Some(tok) = rest.find(DSML_TOKEN) {
         let prefix = &rest[..tok];
-        let tag_start = prefix
-            .rfind('<')
-            .filter(|&i| !prefix[i..].contains('\n') && !prefix[i..].contains('>'))
-            .unwrap_or(tok);
+        let tag_start = if prefix.ends_with("</") {
+            tok - 2
+        } else if prefix.ends_with('<') {
+            tok - 1
+        } else {
+            tok
+        };
         cleaned.push_str(&rest[..tag_start]);
         let after_tok = &rest[tok + DSML_TOKEN.len()..];
         if let Some(gt) = after_tok.find('>') {
@@ -618,6 +621,7 @@ mod tests {
                 r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"uname -a | grep Linux\\n<｜DSML｜function_calls><｜DSML｜invoke name=\\\"read\\\">\"}}"}}]}}]}"#,
                 r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"id</｜DSML｜parameter>\"}}"}}]}}]}"#,
                 r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"c3","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"echo hi\"}}<｜DSML｜invoke name=\"extra\">"}}]},"finish_reason":"tool_calls"}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":3,"id":"c4","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"cat <in.txt ｜DSML｜parameter name=\\\"x\\\">\"}}"}}]}}]}"#,
             ],
         );
         let completion = stream.finish(None).unwrap();
@@ -633,6 +637,10 @@ mod tests {
         assert_eq!(
             completion.tool_calls[2].arguments,
             json!({"action": "run", "input": {"command": "echo hi"}})
+        );
+        assert_eq!(
+            completion.tool_calls[3].arguments,
+            json!({"action": "run", "input": {"command": "cat <in.txt"}})
         );
     }
 }
