@@ -2225,3 +2225,164 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
     drop(host);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_interjection_with_an_attachment_is_recorded_and_sent_to_the_model() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Condvar;
+
+    let dir = scratch();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let hit_count = Arc::new(Mutex::new(0usize));
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+
+    let gate_s = Arc::clone(&gate);
+    let hits_s = Arc::clone(&hit_count);
+    let bodies_s = Arc::clone(&bodies);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let gate_c = Arc::clone(&gate_s);
+            let hits_c = Arc::clone(&hits_s);
+            let bodies_c = Arc::clone(&bodies_s);
+            std::thread::spawn(move || {
+                let mut received = Vec::new();
+                let mut buffer = [0_u8; 65536];
+                let body_text = loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert_ne!(read, 0);
+                    received.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break text[end + 4..].to_owned();
+                        }
+                    }
+                };
+                if body_text.contains("Return only a short title") {
+                    let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Title\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    )
+                    .unwrap();
+                    return;
+                }
+                let seq = {
+                    let mut guard = hits_c.lock().unwrap();
+                    *guard += 1;
+                    *guard
+                };
+                if seq == 1 {
+                    let (lock, cvar) = &*gate_c;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                }
+                bodies_c.lock().unwrap().push(body_text);
+                let reply = if seq == 1 { "first" } else { "saw image" };
+                let sse = format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{reply}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .unwrap();
+            });
+        }
+    });
+
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": true, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+        }]}),
+    )
+    .unwrap();
+
+    let id = call("sessions.create", json!({"model": "ds/flash"})).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("chat.send", json!({"id": id, "text": "start"})).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while *hit_count.lock().unwrap() < 1 {
+        assert!(Instant::now() < deadline, "first turn request did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Minimal valid 1x1 transparent PNG.
+    const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let upload = call(
+        "attachments.begin",
+        json!({"id": id, "name": "interject.png", "image": true}),
+    )
+    .unwrap()["upload"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        "attachments.append",
+        json!({"id": id, "upload": upload, "offset": 0, "data": PNG_B64}),
+    )
+    .unwrap();
+    call("attachments.finish", json!({"id": id, "upload": upload})).unwrap();
+
+    let interject = call(
+        "chat.send",
+        json!({"id": id, "text": "look at this", "attachments": [upload]}),
+    )
+    .unwrap();
+    assert_eq!(interject["accepted"], true);
+
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    wait_idle(&host);
+
+    let snap = call("session.snapshot", json!({"id": id})).unwrap();
+    let records = snap["records"].as_array().unwrap();
+    assert!(records.iter().any(|record| {
+        record["body"]["kind"] == "user"
+            && record["body"]["source"] == "interjection"
+            && record["body"]["text"] == "look at this"
+            && record["body"]["attachments"] == json!([upload])
+    }));
+
+    let sent = bodies.lock().unwrap();
+    assert_eq!(sent.len(), 2, "expected 2 requests, got {}", sent.len());
+    assert!(sent[1].contains("look at this"));
+    assert!(sent[1].contains("image_url"));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}

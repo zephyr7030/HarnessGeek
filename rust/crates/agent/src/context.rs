@@ -52,14 +52,17 @@ pub fn messages(
                 source: UserSource::Answer,
                 answers_call,
                 text,
+                attachments,
                 ..
             } => {
                 let call_id = answers_call.clone().ok_or_else(|| {
                     DomainError::new(ErrorCode::InternalError, "an answer names no call")
                 })?;
+                let mut content: Vec<Part> = attachments.iter().map(|name| resolve(name)).collect();
+                content.push(Part::Text(text.clone()));
                 builder.results.push(ToolResult {
                     call_id,
-                    content: vec![Part::Text(text.clone())],
+                    content,
                     is_error: false,
                 });
             }

@@ -164,13 +164,20 @@ impl Model for HttpModel {
     }
 }
 
+/// One interjection queued while a turn is running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interjection {
+    pub text: String,
+    pub attachments: Vec<String>,
+}
+
 /// Stop, interjections and an early answer, from outside the running turn. What is still
 /// pending when the turn ends is the caller's to take ([Control::take_pending]).
 #[derive(Default)]
 pub struct Control {
     stop: AtomicBool,
     notify: Notify,
-    interjections: Mutex<Vec<String>>,
+    interjections: Mutex<Vec<Interjection>>,
     answer: Mutex<Option<String>>,
     compact_after: AtomicBool,
 }
@@ -182,8 +189,8 @@ impl Control {
     }
 
     /// Joins the turn before its next model request.
-    pub fn interject(&self, text: String) {
-        lock(&self.interjections).push(text);
+    pub fn interject(&self, text: String, attachments: Vec<String>) {
+        lock(&self.interjections).push(Interjection { text, attachments });
     }
 
     /// Answers this turn's `ask_user` call, possibly before the turn reaches it.
@@ -202,7 +209,7 @@ impl Control {
     }
 
     /// Interjections and the answer the turn did not take before it ended.
-    pub fn take_pending(&self) -> (Vec<String>, Option<String>) {
+    pub fn take_pending(&self) -> (Vec<Interjection>, Option<String>) {
         (
             std::mem::take(&mut *lock(&self.interjections)),
             lock(&self.answer).take(),
@@ -301,8 +308,11 @@ pub async fn run_turn(
     let mut continuations = 0;
     loop {
         let interjections = std::mem::take(&mut *lock(&session.control.interjections));
-        for text in interjections {
-            session.append(None, user_record(text, UserSource::Interjection))?;
+        for item in interjections {
+            session.append(
+                None,
+                user_record_with(item.text, item.attachments, UserSource::Interjection),
+            )?;
         }
         if session.control.stopped() {
             session.end(TurnEndStatus::Stopped, None)?;
@@ -773,9 +783,13 @@ pub fn answer_record(
 }
 
 pub fn user_record(text: String, source: UserSource) -> RecordBody {
+    user_record_with(text, Vec::new(), source)
+}
+
+pub fn user_record_with(text: String, attachments: Vec<String>, source: UserSource) -> RecordBody {
     RecordBody::User {
         text,
-        attachments: Vec::new(),
+        attachments,
         source,
         answers_call: None,
         config: None,

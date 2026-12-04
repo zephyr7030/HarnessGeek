@@ -646,10 +646,10 @@ private fun InputArea(
                         }
                     }
                 }),
-                // Attachments go with a new message only, never with an answer, an interjection or an edit.
+                // Attachments go with a new message or an interjection, never with an answer or an edit.
                 leading = {
                     AttachButton(
-                        enabled = !waiting && !state.running && editing == null,
+                        enabled = !waiting && editing == null,
                         vision = state.model?.vision == true,
                         pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                         pickFile = { openSheet("files") },

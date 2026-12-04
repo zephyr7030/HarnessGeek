@@ -796,7 +796,7 @@ async fn an_interjection_joins_before_the_next_request() {
         let fixture = Arc::clone(&fixture);
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            fixture.control.interject("also X".into());
+            fixture.control.interject("also X".into(), Vec::new());
         })
     };
     run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
@@ -818,6 +818,45 @@ async fn an_interjection_joins_before_the_next_request() {
             source: UserSource::Interjection,
             ..
         }
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interjection_with_attachments_joins_before_the_next_request() {
+    let fixture = Arc::new(Fixture::new("go"));
+    let model = Scripted::new(vec![reply("", &[("c", "command")]), reply("ok", &[])]);
+    let tools = tools(Duration::from_secs(10));
+    let interjector = {
+        let fixture = Arc::clone(&fixture);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fixture
+                .control
+                .interject("see image".into(), vec!["photo.png".into()]);
+        })
+    };
+    run_turn(&fixture.session(), &setup(true), &model, &model, &tools)
+        .await
+        .unwrap();
+    interjector.await.unwrap();
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(
+        requests[1].last().unwrap(),
+        &Message::User(vec![
+            Part::Text("[photo.png]".into()),
+            Part::Text("see image".into()),
+            Part::Text("[env]".into()),
+        ])
+    );
+    let records = fixture.transcript.lock().unwrap();
+    assert!(matches!(
+        &records.records()[4].body,
+        RecordBody::User {
+            text,
+            attachments,
+            source: UserSource::Interjection,
+            ..
+        } if text == "see image" && attachments == &vec!["photo.png".to_owned()]
     ));
 }
 

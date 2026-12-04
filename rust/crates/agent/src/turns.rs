@@ -8,7 +8,7 @@ use crate::prompt::{self, FixedFacts, TurnFacts};
 use crate::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
 use crate::runner::{
     self, BoxFuture, Control, Events, HttpModel, Model, Session, SessionState, ToolOutput, Tools,
-    TurnOutcome, TurnSetup, user_record,
+    TurnOutcome, TurnSetup, user_record, user_record_with,
 };
 use crate::sessions::default_title;
 use crate::settings::{ModelSpec, ProviderConfig, Settings};
@@ -124,13 +124,7 @@ impl AgentHost {
             }
         }
         if let Some(control) = lock(&live.run).as_ref() {
-            if !attachments.is_empty() {
-                return Err(DomainError::new(
-                    ErrorCode::RevisionConflict,
-                    "attachments wait for the turn to end",
-                ));
-            }
-            control.interject(text);
+            control.interject(text, attachments);
             return Ok(json!({"accepted": true}));
         }
         self.start(
@@ -422,35 +416,43 @@ impl AgentHost {
                 let mut next = Vec::new();
                 // Messages sent while the turn went on to ask are what the user said next: they
                 // answer the question rather than being dropped.
-                let answer = match (&outcome, answer) {
-                    (_, Some(answer)) => Some(answer),
+                let (answer, answer_attachments) = match (&outcome, answer) {
+                    (_, Some(answer)) => (Some(answer), Vec::new()),
                     (Ok(TurnOutcome::Waiting { .. }), None) if !messages.is_empty() => {
-                        Some(std::mem::take(&mut messages).join("\n\n"))
+                        let mut texts = Vec::with_capacity(messages.len());
+                        let mut attachments = Vec::new();
+                        for item in messages.drain(..) {
+                            texts.push(item.text);
+                            attachments.extend(item.attachments);
+                        }
+                        (Some(texts.join("\n\n")), attachments)
                     }
-                    _ => None,
+                    _ => (None, Vec::new()),
                 };
                 if let (Ok(TurnOutcome::Waiting { call_id }), Some(text)) = (&outcome, answer) {
                     next.push(contract::RecordBody::User {
                         text,
-                        attachments: Vec::new(),
+                        attachments: answer_attachments,
                         source: UserSource::Answer,
                         answers_call: Some(call_id.clone()),
                         config: None,
                     });
                     // Other messages join the resumed turn after the answer.
                     next.extend(
-                        messages
-                            .drain(..)
-                            .map(|text| user_record(text, UserSource::Interjection)),
+                        messages.drain(..).map(|item| {
+                            user_record_with(
+                                item.text,
+                                item.attachments,
+                                UserSource::Interjection,
+                            )
+                        }),
                     );
                 } else if outcome.is_ok()
                     && runner::session_state(transcript.records()) == SessionState::Idle
                 {
-                    next.extend(
-                        messages
-                            .into_iter()
-                            .map(|text| user_record(text, UserSource::User)),
-                    );
+                    next.extend(messages.into_iter().map(|item| {
+                        user_record_with(item.text, item.attachments, UserSource::User)
+                    }));
                 }
                 if next.is_empty() {
                     if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
@@ -871,8 +873,8 @@ impl AgentHost {
                 host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
             }
             host.sessions_changed();
-            for text in pending {
-                let _ = host.send(&id, text, Vec::new());
+            for item in pending {
+                let _ = host.send(&id, item.text, item.attachments);
             }
         });
         Ok(json!({"accepted": true}))
