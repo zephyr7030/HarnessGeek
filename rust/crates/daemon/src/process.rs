@@ -272,7 +272,6 @@ impl Daemon {
 
     fn lifecycle_activity(&self) -> (bool, Option<(u64, u64)>, LifecycleSnapshot) {
         let frontend = self.pusher.activity_snapshot();
-        let frontend_busy = frontend.visible || frontend.running != 0;
         let mut reasons = Vec::new();
         if frontend.visible {
             reasons.push("app_visible");
@@ -287,42 +286,14 @@ impl Daemon {
             .agent
             .get()
             .is_some_and(|agent| agent.keeps_daemon_active());
-        let slot = self.slot();
-        let (work, revision) = match slot.host.as_ref() {
-            None => {
-                reasons.push("host_unactivated");
-                (frontend_busy || agent_busy, None)
-            }
-            Some(host) => match host.idle_activity() {
-                Ok((Some(revision), runtime_reasons)) => {
-                    reasons.extend(runtime_reasons);
-                    if frontend_busy || agent_busy {
-                        (true, None)
-                    } else {
-                        (false, Some((frontend.revision, revision)))
-                    }
-                }
-                Ok((None, runtime_reasons)) => {
-                    reasons.extend(runtime_reasons);
-                    (true, None)
-                }
-                Err(error) => {
-                    reasons.push("runtime_check_failed");
-                    eprintln!(
-                        "harnessgeekd: cannot check background activity: {}",
-                        error.reason
-                    );
-                    (true, None)
-                }
-            },
-        };
-        let state = if work { "working" } else { "idle" };
-        let snapshot = LifecycleSnapshot {
-            state,
+        resolve_lifecycle_activity(
+            frontend.visible,
+            frontend.running != 0,
+            frontend.revision,
             reasons,
-            app_visible: frontend.visible,
-        };
-        (work, revision, snapshot)
+            agent_busy,
+            || self.slot().host.as_ref().map(MagiskHost::idle_activity),
+        )
     }
 
     fn try_idle_exit(&self, frontend: u64, runtime: u64) -> Option<Option<i64>> {
@@ -948,4 +919,107 @@ mod idle_tests {
             "2026-12-04T06:00:00.123Z harnessgeekd: lifecycle state=working reasons=[app_visible,runtime_network_watch] app_visible=true"
         );
     }
+
+    #[test]
+    fn b4_active_lifecycle_skips_runtime_store_polling() {
+        let mut polled = 0_usize;
+        let (work, revision, snapshot) = resolve_lifecycle_activity(
+            true,
+            false,
+            7,
+            vec!["app_visible"],
+            false,
+            || {
+                polled += 1;
+                Some(Ok((Some(1), Vec::new())))
+            },
+        );
+        assert!(work);
+        assert_eq!(revision, None);
+        assert_eq!(polled, 0);
+        assert_eq!(snapshot.state, "working");
+        assert_eq!(snapshot.reasons, vec!["app_visible"]);
+
+        let (work, revision, snapshot) = resolve_lifecycle_activity(
+            false,
+            false,
+            7,
+            Vec::new(),
+            true,
+            || {
+                polled += 1;
+                Some(Ok((Some(1), Vec::new())))
+            },
+        );
+        assert!(work);
+        assert_eq!(revision, None);
+        assert_eq!(polled, 0);
+
+        let (work, revision, idle_snap) = resolve_lifecycle_activity(
+            false,
+            false,
+            7,
+            Vec::new(),
+            false,
+            || {
+                polled += 1;
+                Some(Ok((Some(9), Vec::new())))
+            },
+        );
+        assert!(!work);
+        assert_eq!(revision, Some((7, 9)));
+        assert_eq!(polled, 1);
+        assert_eq!(idle_snap.state, "idle");
+        assert_eq!(snapshot.state, "working");
+    }
+}
+
+fn resolve_lifecycle_activity(
+    app_visible: bool,
+    frontend_running: bool,
+    frontend_revision: u64,
+    mut reasons: Vec<&'static str>,
+    agent_busy: bool,
+    query_runtime: impl FnOnce() -> Option<Result<(Option<u64>, Vec<&'static str>), DomainError>>,
+) -> (bool, Option<(u64, u64)>, LifecycleSnapshot) {
+    if app_visible || frontend_running || agent_busy {
+        return (
+            true,
+            None,
+            LifecycleSnapshot {
+                state: "working",
+                reasons,
+                app_visible,
+            },
+        );
+    }
+    let (work, revision) = match query_runtime() {
+        None => {
+            reasons.push("host_unactivated");
+            (false, None)
+        }
+        Some(Ok((Some(revision), runtime_reasons))) => {
+            reasons.extend(runtime_reasons);
+            (false, Some((frontend_revision, revision)))
+        }
+        Some(Ok((None, runtime_reasons))) => {
+            reasons.extend(runtime_reasons);
+            (true, None)
+        }
+        Some(Err(error)) => {
+            reasons.push("runtime_check_failed");
+            eprintln!(
+                "harnessgeekd: cannot check background activity: {}",
+                error.reason
+            );
+            (true, None)
+        }
+    };
+    let state = if work { "working" } else { "idle" };
+    let snapshot = LifecycleSnapshot {
+        state,
+        reasons,
+        app_visible,
+    };
+    (work, revision, snapshot)
 }
