@@ -588,3 +588,110 @@ async fn b1_element_cancels_promptly_while_observing() {
         TaskState::Cancelled
     );
 }
+
+#[tokio::test]
+async fn b1_element_cancel_does_not_wait_for_executor_ignoring_cancellation() {
+    let (core, persistence, executions) = make_core();
+    let gate = executions.pause_before_effect();
+    let execution = admitted(&core, element_call("WLAN", 10_000)).await;
+    let task_id = execution.summary.task_id.clone();
+    let clock = Arc::new(FakeClock::at(DUE));
+    *clock.hold.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
+
+    let run = {
+        let core = core.clone();
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move { core.run_automation_execution(execution, &*clock).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while executions.started().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("element starts visual.observe");
+
+    let cancelled = public(
+        &core,
+        2,
+        "task_control",
+        "cancel",
+        json!({"task_id": task_id}),
+    )
+    .await;
+    assert_eq!(cancelled["result"]["cancel_requested"], true, "{cancelled}");
+
+    // Do NOT release `gate`: even when the underlying executor ignores cancel, element cancellation
+    // finishes well inside 1 second and leaves synchronous executions terminal.
+    let summary = tokio::time::timeout(Duration::from_millis(900), run)
+        .await
+        .expect("cancelled element returned inside 1s despite blocked executor")
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.state, AutomationExecutionState::Cancelled);
+    assert_eq!(summary.error_code.as_deref(), Some("CANCELLED"));
+    assert_eq!(
+        persistence.snapshot().task(&task_id).unwrap().state(),
+        TaskState::Cancelled
+    );
+    assert!(
+        persistence
+            .snapshot()
+            .synchronous_executions
+            .iter()
+            .all(|exec| exec.state.is_terminal())
+    );
+    gate.add_permits(1);
+}
+
+#[tokio::test]
+async fn b1_element_interact_respects_step_wait_ms_when_executor_blocks() {
+    let (core, persistence, executions) = make_core();
+    let gate = executions.pause_before_effect();
+    // Permit the initial observe to succeed immediately; block only the subsequent interact.
+    gate.add_permits(1);
+    let execution = admitted(&core, element_call("设备名称", 1_500)).await;
+    let observed = json!({
+        "observation_id": uuid(0x9002),
+        "observed_at": DUE,
+        "display": {"width": 1080, "height": 2400, "rotation": 0},
+        "interact": {"coordinate": true, "ttl_ms": 300_000},
+        "nodes": [{
+            "class_name": "android.widget.TextView",
+            "text": "设备名称",
+            "bounds": {"left": 100, "top": 200, "right": 300, "bottom": 260},
+            "clickable": true,
+            "enabled": true,
+        }],
+    });
+    executions.push(Ok(ExecutionCompletion {
+        fence: fence(),
+        capability_generation: APP_GENERATION,
+        outcome: ExecutionOutcome::SynchronousCompleted {
+            result: observed,
+            encoded_bytes: 256,
+        },
+        cleanup_verified: true,
+    }));
+    let clock = FakeClock::at(DUE);
+
+    let summary = tokio::time::timeout(
+        Duration::from_secs(2),
+        core.run_automation_execution(execution, &clock),
+    )
+    .await
+    .expect("interact respects wait_ms inside step budget")
+    .unwrap();
+
+    assert_eq!(summary.state, AutomationExecutionState::Failed);
+    assert_eq!(summary.error_code.as_deref(), Some("TIMEOUT"));
+    assert_eq!(clock.sleeps(), vec![1_500, 1_500]);
+    assert!(
+        persistence
+            .snapshot()
+            .synchronous_executions
+            .iter()
+            .all(|exec| exec.state.is_terminal())
+    );
+    gate.add_permits(1);
+}

@@ -76,7 +76,7 @@ where
             return Err(stale("Magisk display admission has a different provider"));
         }
         let display: contract::DisplayGeometry =
-            serde_json::from_value(self.helper.display_snapshot().map_err(clean_failure)?)
+            serde_json::from_value(self.helper.display_snapshot(Some(claim)).map_err(clean_failure)?)
                 .map_err(|_| {
                     clean_failure(DomainError::new(
                         ErrorCode::IoError,
@@ -136,7 +136,7 @@ where
             std::process::id(),
             std::os::fd::AsRawFd::as_raw_fd(&source)
         ));
-        self.helper_image(execution, &path, region)
+        self.helper_image(execution, &path, region, claim)
     }
 
     fn interact(
@@ -193,7 +193,7 @@ where
                     "PNG screen capture display changed",
                 )));
             }
-            let encoded = self.helper_image(execution, &temporary.path, None)?;
+            let encoded = self.helper_image(execution, &temporary.path, None, claim)?;
             if encoded.width != width || encoded.height != height {
                 return Err(clean_failure(DomainError::new(
                     ErrorCode::IoError,
@@ -431,6 +431,7 @@ where
         execution: &AdmittedExecution,
         source: &Path,
         region: Option<Region>,
+        claim: &LocalExecutionClaim,
     ) -> Result<VisualEncodedImage, ExecutionFailure> {
         let output = ExecutionTempFile::create(
             &self.canonical_base,
@@ -441,7 +442,7 @@ where
         let result = (|| {
             let wire = self
                 .helper
-                .image_transform(source, &output.path, region.as_ref())
+                .image_transform(source, &output.path, region.as_ref(), Some(claim))
                 .map_err(clean_failure)?;
             let field = |name: &str| {
                 wire.get(name)

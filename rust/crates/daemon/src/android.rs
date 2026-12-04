@@ -3,7 +3,7 @@
 use crate::{
     HelperFamily,
     command::{PackageRootPrimitive, RootCommandGuard},
-    unix_transport::{receive_json, send_json},
+    unix_transport::{receive_json_cancellable, send_json},
 };
 use contract::{AndroidIntentInput, AndroidLaunchInput, ErrorCode};
 use domain::DomainError;
@@ -56,6 +56,17 @@ impl HelperConnection {
     }
 
     pub(crate) fn request(&self, request: &Value) -> Result<Value, DomainError> {
+        self.request_with_claim(request, None)
+    }
+
+    pub(crate) fn request_with_claim(
+        &self,
+        request: &Value,
+        claim: Option<&LocalExecutionClaim>,
+    ) -> Result<Value, DomainError> {
+        if let Some(claim) = claim {
+            claim.checkpoint()?;
+        }
         if self.is_broken() {
             return Err(helper_unavailable());
         }
@@ -65,13 +76,20 @@ impl HelperConnection {
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
         let exchange = (|| {
             stream
-                .set_read_timeout(Some(HELPER_OPERATION_TIMEOUT))
-                .and_then(|()| stream.set_write_timeout(Some(HELPER_OPERATION_TIMEOUT)))
+                .set_write_timeout(Some(HELPER_OPERATION_TIMEOUT))
                 .map_err(|_| DomainError::new(ErrorCode::IoError, "helper timeout setup failed"))?;
             send_json(&mut stream, request)?;
-            receive_json::<Value>(&mut stream)
+            receive_json_cancellable::<Value>(&mut stream, HELPER_OPERATION_TIMEOUT, || {
+                claim.map_or(Ok(()), LocalExecutionClaim::checkpoint)
+            })
         })();
         match exchange.and_then(|response| decode_operation_response(&response)) {
+            Err(error) if error.code == ErrorCode::Cancelled => {
+                // Aborting mid-exchange leaves an unread frame on the socket; replace the helper
+                // rather than letting a late reply desynchronize the next call.
+                self.broken.store(true, Ordering::Release);
+                Err(error)
+            }
             Err(error)
                 if error.code == ErrorCode::IoError
                     || error.code == ErrorCode::ProtocolIncompatible =>
@@ -180,10 +198,13 @@ impl HelperPort {
     }
 
     /// The default display's geometry, read from the framework instead of the App process.
-    pub(crate) fn display_snapshot(&self) -> Result<Value, DomainError> {
+    pub(crate) fn display_snapshot(
+        &self,
+        claim: Option<&LocalExecutionClaim>,
+    ) -> Result<Value, DomainError> {
         self.published()?
             .connection
-            .request(&serde_json::json!({"operation": "display_snapshot"}))
+            .request_with_claim(&serde_json::json!({"operation": "display_snapshot"}), claim)
     }
 
     /// The default network's DNS servers as `{"dns":[{"server":...}]}`.
@@ -199,13 +220,17 @@ impl HelperPort {
         source: &Path,
         output: &Path,
         region: Option<&contract::Region>,
+        claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
-        self.published()?.connection.request(&serde_json::json!({
-            "operation": "image_transform",
-            "source": source.to_string_lossy(),
-            "output": output.to_string_lossy(),
-            "region": region,
-        }))
+        self.published()?.connection.request_with_claim(
+            &serde_json::json!({
+                "operation": "image_transform",
+                "source": source.to_string_lossy(),
+                "output": output.to_string_lossy(),
+                "region": region,
+            }),
+            claim,
+        )
     }
 
     fn observe_denial(&self, family: HelperFamily, result: &Result<Value, DomainError>) {

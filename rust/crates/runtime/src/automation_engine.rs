@@ -486,25 +486,30 @@ where
                 for (index, interaction) in interactions.into_iter().enumerate() {
                     if index > 0 {
                         // The editor a press focused takes a moment to accept text.
-                        self.sleep_cancellable(FOCUS_SETTLE_MS).await?;
+                        let settle_ms = match remaining_step_ms(self.clock, input.wait_ms, deadline)? {
+                            Some(remaining) => FOCUS_SETTLE_MS.min(remaining),
+                            None => FOCUS_SETTLE_MS,
+                        };
+                        self.sleep_cancellable(settle_ms).await?;
                     }
-                    let mut input = serde_json::to_value(interaction).map_err(|_| {
+                    let wait_limit = remaining_step_ms(self.clock, input.wait_ms, deadline)?;
+                    let mut args = serde_json::to_value(interaction).map_err(|_| {
                         DomainError::new(
                             ErrorCode::InternalError,
                             "element interaction encoding failed",
                         )
                     })?;
                     if let Some(screen) = screen {
-                        input["lease_id"] = serde_json::json!(screen.id());
+                        args["lease_id"] = serde_json::json!(screen.id());
                     }
                     match self
                         .submit_bounded(
                             serde_json::json!({
                                 "tool": "visual",
                                 "action": "interact",
-                                "input": input,
+                                "input": args,
                             }),
-                            None,
+                            wait_limit,
                         )
                         .await?
                     {
@@ -514,7 +519,7 @@ where
                         BoundedSubmit::WaitExpired => {
                             return Err(DomainError::new(
                                 ErrorCode::Timeout,
-                                "Automation execution budget expired",
+                                "element interaction exceeded wait_ms",
                             ));
                         }
                     }
@@ -543,6 +548,24 @@ where
         }
         Ok(())
     }
+}
+
+fn remaining_step_ms<K: AutomationClock>(
+    clock: &K,
+    wait_ms: u64,
+    deadline: u64,
+) -> Result<Option<u64>, DomainError> {
+    if wait_ms == 0 {
+        return Ok(None);
+    }
+    let now = clock.boot_millis()?;
+    if now >= deadline {
+        return Err(DomainError::new(
+            ErrorCode::Timeout,
+            "element interaction exceeded wait_ms",
+        ));
+    }
+    Ok(Some(deadline - now))
 }
 
 enum BoundedSubmit {

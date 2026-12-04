@@ -30,6 +30,7 @@ use tokio::sync::{Mutex, Notify, OwnedMutexGuard, Semaphore, watch};
 pub(crate) const STORE_WRITE_FAILED: &str = "canonical store write failed";
 const STORE_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_millis(500);
 const STORE_RETRY_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+const SYNCHRONOUS_CANCEL_DETACH_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
 const MAX_TERMINAL_TASKS: usize = 500;
 const TASK_HISTORY_RETENTION_MS: u64 = 7 * 86_400_000;
@@ -70,6 +71,7 @@ pub struct SynchronousAdmission {
 struct SynchronousWaiter {
     notify: watch::Sender<()>,
     execution_id: UuidV4,
+    cancel: watch::Sender<bool>,
 }
 
 pub struct RuntimeCore<P, A, E, C, H> {
@@ -309,7 +311,7 @@ where
         ended_at: String,
         terminal_at_ms: u64,
     ) -> Result<serde_json::Value, PublicError> {
-        let (execution, permit) = loop {
+        let (execution, permit, mut wait_for_cancel) = loop {
             let wait_for_terminal;
             {
                 let _guard = self.mutation.lock().await;
@@ -352,9 +354,16 @@ where
                         wait_for_terminal = receiver;
                     }
                     DedupDecision::Admit => {
-                        let permit = self.leaf_permits.try_acquire().map_err(|_| {
-                            public_error(ErrorCode::ResourceLimit, &admission.operation, false)
-                        })?;
+                        let permit =
+                            Arc::clone(&self.leaf_permits)
+                                .try_acquire_owned()
+                                .map_err(|_| {
+                                    public_error(
+                                        ErrorCode::ResourceLimit,
+                                        &admission.operation,
+                                        false,
+                                    )
+                                })?;
                         let capability = self
                             .capabilities
                             .current()
@@ -413,6 +422,7 @@ where
                                 terminal_bytes: 0,
                             });
                         let (sender, _) = watch::channel(());
+                        let (cancel_tx, cancel_rx) = watch::channel(false);
                         self.synchronous_waiters
                             .lock()
                             .expect("synchronous waiter lock")
@@ -421,6 +431,7 @@ where
                                 SynchronousWaiter {
                                     notify: sender,
                                     execution_id: admission.execution_id.clone(),
+                                    cancel: cancel_tx,
                                 },
                             );
                         if let Err(error) = self.commit(state) {
@@ -430,7 +441,7 @@ where
                                 .remove(admission.request_id.as_str());
                             return Err(domain_error(&error, &admission.operation));
                         }
-                        break (execution, permit);
+                        break (execution, permit, cancel_rx);
                     }
                     DedupDecision::BypassForTaskCancel => {
                         return Err(public_error(
@@ -486,8 +497,63 @@ where
                     .await;
             }
         }
-        let completion = self.executions.claim_and_start(execution.clone()).await;
-        drop(permit);
+        let mut worker = tokio::spawn({
+            let core = self.clone();
+            let execution = execution.clone();
+            let request_id = admission.request_id.clone();
+            let operation = admission.operation.clone();
+            let ended_at = ended_at.clone();
+            async move {
+                let completion = core.executions.claim_and_start(execution.clone()).await;
+                drop(permit);
+                core.finish_synchronous_execution(
+                    &request_id,
+                    &execution,
+                    &operation,
+                    completion,
+                    ended_at,
+                    terminal_at_ms,
+                )
+                .await
+            }
+        });
+        tokio::select! {
+            biased;
+            joined = &mut worker => {
+                return joined
+                    .map_err(|_| public_error(ErrorCode::InternalError, &admission.operation, false))?;
+            }
+            _ = wait_for_cancel.wait_for(|cancelled| *cancelled) => {}
+        }
+        match tokio::time::timeout(SYNCHRONOUS_CANCEL_DETACH_GRACE, &mut worker).await {
+            Ok(joined) => joined
+                .map_err(|_| public_error(ErrorCode::InternalError, &admission.operation, false))?,
+            Err(_) => {
+                drop(worker);
+                self.settle_synchronous(
+                    &admission.request_id,
+                    ExecutionOutcome::Cancelled {
+                        error: public_error(ErrorCode::Cancelled, &admission.operation, false),
+                        encoded_bytes: RESERVE_FLOOR_BYTES,
+                    },
+                    true,
+                    ended_at,
+                    terminal_at_ms,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn finish_synchronous_execution(
+        &self,
+        request_id: &RequestId,
+        execution: &AdmittedExecution,
+        operation: &str,
+        completion: Result<crate::ExecutionCompletion, crate::ExecutionFailure>,
+        ended_at: String,
+        terminal_at_ms: u64,
+    ) -> Result<serde_json::Value, PublicError> {
         match completion {
             Ok(completion)
                 if completion.fence.runtime_epoch == execution.executor.fence.runtime_epoch
@@ -499,7 +565,7 @@ where
                         == execution.executor.capability_generation =>
             {
                 self.settle_synchronous(
-                    &admission.request_id,
+                    request_id,
                     completion.outcome,
                     completion.cleanup_verified,
                     ended_at,
@@ -509,7 +575,7 @@ where
             }
             Ok(completion) => {
                 self.settle_synchronous(
-                    &admission.request_id,
+                    request_id,
                     completion.outcome,
                     false,
                     ended_at,
@@ -518,11 +584,11 @@ where
                 .await
             }
             Err(failure) => {
-                log_failure(&admission.operation, &failure);
+                log_failure(operation, &failure);
                 self.settle_synchronous(
-                    &admission.request_id,
+                    request_id,
                     ExecutionOutcome::Failed {
-                        error: domain_error(&failure.error, &admission.operation),
+                        error: domain_error(&failure.error, operation),
                         encoded_bytes: RESERVE_FLOOR_BYTES,
                     },
                     failure.cleanup_verified,
@@ -1309,6 +1375,19 @@ where
             .state
             .is_terminal()
         {
+            if !cleanup_verified {
+                let record = &state.synchronous_executions[record_index];
+                self.host_control
+                    .cleanup_unverified(
+                        &domain::AdmissionFence {
+                            runtime_epoch: record.executor.fence.runtime_epoch.clone(),
+                            host_generation: record.executor.fence.host_generation,
+                            runtime_instance_id: record.executor.fence.runtime_instance_id.clone(),
+                        },
+                        &record.execution_id,
+                    )
+                    .map_err(|error| domain_error(&error, &record.operation))?;
+            }
             return synchronous_result(&state.synchronous_executions[record_index]);
         }
         if !cleanup_verified {
@@ -1424,16 +1503,28 @@ where
     /// Cancels an in-flight synchronous execution by its request id, returning whether it was
     /// registered and cancellation was delivered.
     pub(crate) async fn cancel_synchronous(&self, request_id: &RequestId) -> bool {
-        let execution_id = self
-            .synchronous_waiters
-            .lock()
-            .expect("synchronous waiter lock")
-            .get(request_id.as_str())
-            .map(|waiter| waiter.execution_id.clone());
+        let (execution_id, cancel) = {
+            let waiters = self
+                .synchronous_waiters
+                .lock()
+                .expect("synchronous waiter lock");
+            match waiters.get(request_id.as_str()) {
+                Some(waiter) => (Some(waiter.execution_id.clone()), Some(waiter.cancel.clone())),
+                None => (None, None),
+            }
+        };
         let Some(execution_id) = execution_id else {
             return false;
         };
-        let _ = self.executions.cancel(&execution_id).await;
+        let executions = Arc::clone(&self.executions);
+        let mut cancel_task = tokio::spawn(async move { executions.cancel(&execution_id).await });
+        // Let the spawned cancel run until its first yield so `cancel_requested` is visible
+        // immediately, then wait at most the grace window before detaching.
+        tokio::task::yield_now().await;
+        if let Some(cancel) = cancel {
+            let _ = cancel.send(true);
+        }
+        let _ = tokio::time::timeout(SYNCHRONOUS_CANCEL_DETACH_GRACE, &mut cancel_task).await;
         true
     }
 

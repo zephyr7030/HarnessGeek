@@ -3,10 +3,11 @@ use contract::ErrorCode;
 use domain::DomainError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     mem::{offset_of, size_of},
     os::fd::{AsRawFd, FromRawFd},
     os::unix::net::UnixStream,
+    time::{Duration, Instant},
 };
 
 pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
@@ -75,6 +76,15 @@ pub fn receive_json<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, D
     serde_json::from_slice(&body).map_err(|_| protocol_error("invalid IPC JSON"))
 }
 
+pub fn receive_json_cancellable<T: DeserializeOwned>(
+    stream: &mut UnixStream,
+    total_timeout: Duration,
+    on_idle: impl FnMut() -> Result<(), DomainError>,
+) -> Result<T, DomainError> {
+    let body = receive_body_until(stream, total_timeout, on_idle)?;
+    serde_json::from_slice(&body).map_err(|_| protocol_error("invalid IPC JSON"))
+}
+
 fn send_body(stream: &mut UnixStream, body: &[u8]) -> Result<(), DomainError> {
     if body.is_empty() || body.len() > MAX_FRAME_BYTES {
         return Err(DomainError::new(
@@ -106,6 +116,69 @@ fn receive_body(stream: &mut UnixStream) -> Result<Vec<u8>, DomainError> {
     stream.read_exact(&mut body).map_err(io_error)?;
     std::str::from_utf8(&body).map_err(|_| protocol_error("IPC JSON is not UTF-8"))?;
     Ok(body)
+}
+
+fn receive_body_until(
+    stream: &mut UnixStream,
+    total_timeout: Duration,
+    mut on_idle: impl FnMut() -> Result<(), DomainError>,
+) -> Result<Vec<u8>, DomainError> {
+    const SLICE: Duration = Duration::from_millis(100);
+    let deadline = Instant::now() + total_timeout;
+    let mut header = [0_u8; 4];
+    read_exact_until(stream, &mut header, deadline, SLICE, &mut on_idle, true)?;
+    let length = u32::from_be_bytes(header) as usize;
+    if length == 0 || length > MAX_FRAME_BYTES {
+        return Err(protocol_error("invalid IPC frame length"));
+    }
+    let mut body = vec![0_u8; length];
+    read_exact_until(stream, &mut body, deadline, SLICE, &mut on_idle, false)?;
+    std::str::from_utf8(&body).map_err(|_| protocol_error("IPC JSON is not UTF-8"))?;
+    Ok(body)
+}
+
+fn read_exact_until(
+    stream: &mut UnixStream,
+    buf: &mut [u8],
+    deadline: Instant,
+    slice: Duration,
+    on_idle: &mut impl FnMut() -> Result<(), DomainError>,
+    eof_is_disconnect: bool,
+) -> Result<(), DomainError> {
+    let mut offset = 0_usize;
+    while offset < buf.len() {
+        on_idle()?;
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(io_error(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "IPC response timed out",
+            )));
+        };
+        stream
+            .set_read_timeout(Some(slice.min(remaining).max(Duration::from_millis(1))))
+            .map_err(io_error)?;
+        match stream.read(&mut buf[offset..]) {
+            Ok(0) => {
+                if eof_is_disconnect && offset == 0 {
+                    return Err(DomainError::new(ErrorCode::IoError, "IPC peer disconnected"));
+                }
+                return Err(io_error(std::io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "IPC frame truncated",
+                )));
+            }
+            Ok(n) => offset += n,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                on_idle()?;
+                if Instant::now() >= deadline {
+                    return Err(io_error(error));
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    Ok(())
 }
 
 fn protocol_error(reason: &'static str) -> DomainError {
