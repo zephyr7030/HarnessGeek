@@ -192,6 +192,8 @@
     <string name="session_running">Running</string>
     <string name="session_queued">Queued</string>
     <string name="session_waiting">Waiting for your answer</string>
+    <string name="session_failed">Failed</string>
+    <string name="session_completed">Completed</string>
     <string name="session_automated">Started by an automation</string>
     <string name="chat_sending">Sending…</string>
     <string name="chat_waiting_model">Waiting for the model…</string>

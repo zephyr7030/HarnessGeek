@@ -106,4 +106,25 @@ class ChatModelTest {
         )
         assertEquals(listOf("geek"), agents.map { it.name })
     }
+
+    @Test
+    fun sessions_parse_five_status_lights_and_read_seq() {
+        val sessions = ChatViewModel.parseSessions(
+            Json.parseToJsonElement(
+                """{"sessions":[
+                    {"id":"s1","title":"Run","agent":"geek","updated_ms":5,"state":"running","source":"user","read_seq":2},
+                    {"id":"s2","title":"Wait","agent":"geek","updated_ms":4,"state":"waiting","source":"user","read_seq":1},
+                    {"id":"s3","title":"Fail","agent":"geek","updated_ms":3,"state":"failed","source":"automation","read_seq":0},
+                    {"id":"s4","title":"Done","agent":"geek","updated_ms":2,"state":"completed","source":"automation","read_seq":0},
+                    {"id":"s5","title":"Idle","agent":"geek","updated_ms":1,"state":"idle","source":"user"}
+                ]}""",
+            ).jsonObject,
+        )
+        assertEquals(
+            listOf("running", "waiting", "failed", "completed", "idle"),
+            sessions.map { it.state },
+        )
+        assertEquals(listOf(2L, 1L, 0L, 0L, null), sessions.map { it.readSeq })
+        assertEquals(listOf(false, false, true, true, false), sessions.map { it.automated })
+    }
 }

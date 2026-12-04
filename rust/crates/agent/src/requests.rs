@@ -38,6 +38,12 @@ impl AgentHost {
             "session.snapshot" => {
                 id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
             }
+            "session.mark_read" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| DomainError::invalid("seq is missing"))?;
+                self.mark_read(&id, seq)
+            }),
             "session.record" => id().and_then(|id| {
                 let seq = payload["seq"]
                     .as_u64()

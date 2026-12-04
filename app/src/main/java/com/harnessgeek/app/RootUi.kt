@@ -8,10 +8,13 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -114,12 +117,27 @@ fun RootUi(
             entryProvider = entryProvider {
                 entry<Chat> {
                     if (!state.ready) {
+                        chat.setVisible(false)
                         BackendGate(
                             state = state,
                             recheck = root::recheck,
                             clearStranded = root::clearStranded,
                         )
                         return@entry
+                    }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    val isTop = backStack.lastOrNull() == Chat
+                    DisposableEffect(lifecycleOwner, isTop) {
+                        fun updateVisibility() {
+                            chat.setVisible(isTop && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                        }
+                        val observer = LifecycleEventObserver { _, _ -> updateVisibility() }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        updateVisibility()
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                            chat.setVisible(false)
+                        }
                     }
                     ChatRoute(
                         viewModel = chat,

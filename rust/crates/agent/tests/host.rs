@@ -2503,3 +2503,162 @@ fn o3_per_model_thinking_switch_defaults_and_ignores_legacy_agent_thinking() {
     drop(host);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn o7_session_status_and_mark_read() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = scratch();
+    let fail_next = Arc::new(Mutex::new(false));
+    let fail_s = Arc::clone(&fail_next);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let fail_c = Arc::clone(&fail_s);
+            std::thread::spawn(move || {
+                let mut received = Vec::new();
+                let mut buffer = [0_u8; 65536];
+                let body_text = loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert_ne!(read, 0);
+                    received.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break text[end + 4..].to_owned();
+                        }
+                    }
+                };
+                if !body_text.contains("Return only a short title") && *fail_c.lock().unwrap() {
+                    let body = r#"{"error":{"message":"bad request"}}"#;
+                    write!(
+                        stream,
+                        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    return;
+                }
+                let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .unwrap();
+            });
+        }
+    });
+
+    let start_host = || {
+        AgentHost::new(
+            &dir.join("data"),
+            &dir.join("module"),
+            "0.1.0",
+            Arc::new(FakeRuntime {
+                calls: Mutex::default(),
+            }),
+            Arc::new(Device),
+            Arc::new(Sink::default()),
+        )
+        .unwrap()
+    };
+
+    let host = start_host();
+    let call = |h: &Arc<AgentHost>, op: &str, payload: Value| h.handle(op, &payload).unwrap();
+    call(
+        &host,
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+        }]}),
+    )
+    .unwrap();
+
+    // Legacy meta.json without `read_seq` lists as `idle`.
+    let store = agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+        "title": "Legacy",
+        "agent": "geek",
+        "created_ms": 1,
+    }))
+    .unwrap();
+    let legacy_id = store.create(&legacy_meta).unwrap();
+
+    // New automation run ends Completed -> unread ("completed"), then mark_read clears to "idle".
+    let auto_id = host.start_automation("geek", "run check").unwrap();
+    wait_idle(&host);
+    let list = call(&host, "sessions.list", json!({})).unwrap();
+    let find_state = |list: &Value, sid: &str| -> String {
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == sid)
+            .unwrap()["state"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(find_state(&list, legacy_id.as_str()), "idle");
+    assert_eq!(find_state(&list, auto_id.as_str()), "completed");
+
+    let snap = call(&host, "session.snapshot", json!({"id": auto_id.as_str()})).unwrap();
+    let seq = snap["seq"].as_u64().unwrap();
+    call(
+        &host,
+        "session.mark_read",
+        json!({"id": auto_id.as_str(), "seq": seq}),
+    )
+    .unwrap();
+    let after_read = call(&host, "sessions.list", json!({})).unwrap();
+    assert_eq!(find_state(&after_read, auto_id.as_str()), "idle");
+
+    // Failed turn on legacy session lights up "failed" and clears after mark_read & daemon restart.
+    *fail_next.lock().unwrap() = true;
+    call(
+        &host,
+        "chat.send",
+        json!({"id": legacy_id.as_str(), "text": "trigger error"}),
+    )
+    .unwrap();
+    wait_idle(&host);
+    let after_fail = call(&host, "sessions.list", json!({})).unwrap();
+    assert_eq!(find_state(&after_fail, legacy_id.as_str()), "failed");
+
+    let fail_seq = call(
+        &host,
+        "session.snapshot",
+        json!({"id": legacy_id.as_str()}),
+    )
+    .unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    call(
+        &host,
+        "session.mark_read",
+        json!({"id": legacy_id.as_str(), "seq": fail_seq}),
+    )
+    .unwrap();
+
+    drop(host);
+    let reopened = start_host();
+    let persisted = call(&reopened, "sessions.list", json!({})).unwrap();
+    assert_eq!(find_state(&persisted, auto_id.as_str()), "idle");
+    assert_eq!(find_state(&persisted, legacy_id.as_str()), "idle");
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -31,11 +31,11 @@ impl AgentHost {
             let open = lock(&self.live).get(id.as_str()).cloned();
             let (state, updated_ms, source, error) = match open {
                 Some(live) => {
-                    let state = self.state_name(&live);
+                    let active = self.active_run(&live);
                     let transcript = lock(&live.transcript);
                     let records = transcript.records();
                     (
-                        state,
+                        list_state_name(active, records, meta.read_seq),
                         records.last().map(|record| record.at_ms),
                         first_source(records),
                         None,
@@ -43,10 +43,7 @@ impl AgentHost {
                 }
                 None => match self.sessions.read_records(&id) {
                     Ok(records) => (
-                        match runner::session_state(&records) {
-                            SessionState::Waiting { .. } => "waiting",
-                            SessionState::Idle | SessionState::Interrupted { .. } => "idle",
-                        },
+                        list_state_name(None, &records, meta.read_seq),
                         records.last().map(|record| record.at_ms),
                         first_source(&records),
                         None,
@@ -59,6 +56,7 @@ impl AgentHost {
                 "title": meta.title,
                 "agent": meta.agent,
                 "model": meta.model,
+                "read_seq": meta.read_seq,
                 "created_ms": meta.created_ms,
                 "updated_ms": updated_ms.unwrap_or(meta.created_ms),
                 "state": state,
@@ -89,11 +87,32 @@ impl AgentHost {
             agent: agent.unwrap_or_else(|| DEFAULT_AGENT.to_owned()),
             model,
             thinking: None,
+            read_seq: Some(0),
             created_ms: runner::now_ms(),
         };
         let id = self.sessions.create(&meta)?;
         self.sessions_changed();
         Ok(id)
+    }
+
+    pub(crate) fn mark_read(&self, id: &UuidV4, seq: u64) -> Result<Value, DomainError> {
+        let mut effective_seq = self.sessions.meta(id)?.read_seq.unwrap_or(0);
+        let mut changed = false;
+        self.sessions.change_meta(id, |meta| {
+            let next = meta.read_seq.map_or(seq, |prev| prev.max(seq));
+            if meta.read_seq == Some(next) {
+                effective_seq = next;
+                return false;
+            }
+            meta.read_seq = Some(next);
+            effective_seq = next;
+            changed = true;
+            true
+        })?;
+        if changed {
+            self.sessions_changed();
+        }
+        Ok(json!({"saved": true, "read_seq": effective_seq}))
     }
 
     pub(crate) fn configure(
@@ -405,21 +424,52 @@ impl AgentHost {
         Ok(session)
     }
 
+    fn active_run(&self, live: &Live) -> Option<bool> {
+        let run = lock(&live.run);
+        run.as_ref().map(|_| *lock(&live.running))
+    }
+
     /// Takes the run lock before the transcript's, the order every path that starts or ends a
     /// run uses; callers must not hold the transcript.
     pub(crate) fn state_name(&self, live: &Live) -> &'static str {
-        let run = lock(&live.run);
-        if run.is_some() {
-            return if *lock(&live.running) {
-                "running"
-            } else {
-                "queued"
-            };
+        if let Some(running) = self.active_run(live) {
+            return if running { "running" } else { "queued" };
         }
         match runner::session_state(lock(&live.transcript).records()) {
             SessionState::Waiting { .. } => "waiting",
             SessionState::Idle | SessionState::Interrupted { .. } => "idle",
         }
+    }
+}
+
+/// Status shown for a session in `sessions.list` (architecture.md §6, ui.md §3).
+/// Legacy `meta.json` files without `read_seq` treat everything recorded so far as read.
+pub fn list_state_name(
+    active: Option<bool>,
+    records: &[TranscriptRecord],
+    read_seq: Option<u64>,
+) -> &'static str {
+    if let Some(running) = active {
+        return if running { "running" } else { "queued" };
+    }
+    match runner::session_state(records) {
+        SessionState::Waiting { .. } => return "waiting",
+        SessionState::Idle | SessionState::Interrupted { .. } => {}
+    }
+    let Some(read_seq) = read_seq else {
+        return "idle";
+    };
+    let last_end = crate::store::effective(records)
+        .into_iter()
+        .rev()
+        .find_map(|record| match &record.body {
+            contract::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
+            _ => None,
+        });
+    match last_end {
+        Some((seq, contract::TurnEndStatus::Failed)) if seq > read_seq => "failed",
+        Some((seq, contract::TurnEndStatus::Completed)) if seq > read_seq => "completed",
+        _ => "idle",
     }
 }
 
@@ -585,5 +635,77 @@ mod tests {
         assert!(serde_json::to_string(&cut).unwrap().len() <= 16_384);
         assert!(cut.contains("[cut at"));
         assert_eq!(cut_json_text("plain", 100), "plain");
+    }
+
+    #[test]
+    fn list_state_derives_five_statuses_and_clears_when_marked_read() {
+        let rec = |seq: u64, body: contract::RecordBody| TranscriptRecord {
+            seq,
+            at_ms: 0,
+            model: None,
+            body,
+        };
+        let end = |seq: u64, status: contract::TurnEndStatus| {
+            rec(
+                seq,
+                contract::RecordBody::TurnEnd {
+                    status,
+                    error: None,
+                    cause: None,
+                },
+            )
+        };
+        let completed = vec![
+            rec(1, runner::user_record("hi".into(), UserSource::Automation)),
+            end(2, contract::TurnEndStatus::Completed),
+        ];
+        // Active run / queued always wins over transcript state.
+        assert_eq!(list_state_name(Some(true), &completed, Some(2)), "running");
+        assert_eq!(list_state_name(Some(false), &completed, Some(2)), "queued");
+        // Completed unread vs read.
+        assert_eq!(list_state_name(None, &completed, Some(0)), "completed");
+        assert_eq!(list_state_name(None, &completed, Some(2)), "idle");
+        // Legacy meta (`read_seq == None`) treats everything as read.
+        assert_eq!(list_state_name(None, &completed, None), "idle");
+
+        // Waiting for answer.
+        let waiting = vec![
+            rec(1, runner::user_record("hi".into(), UserSource::User)),
+            rec(
+                2,
+                contract::RecordBody::Assistant {
+                    thinking: vec![],
+                    text: String::new(),
+                    complete: true,
+                    thinking_ms: None,
+                    usage: None,
+                },
+            ),
+            rec(
+                3,
+                contract::RecordBody::ToolCall {
+                    call_id: "q1".into(),
+                    tool: "ask_user".into(),
+                    arguments: json!({"action": "ask", "input": {"question": "Ok?"}}),
+                },
+            ),
+        ];
+        assert_eq!(list_state_name(None, &waiting, Some(0)), "waiting");
+        assert_eq!(list_state_name(None, &waiting, None), "waiting");
+
+        // Failed unread vs read.
+        let failed = vec![
+            rec(1, runner::user_record("hi".into(), UserSource::User)),
+            end(2, contract::TurnEndStatus::Failed),
+        ];
+        assert_eq!(list_state_name(None, &failed, Some(0)), "failed");
+        assert_eq!(list_state_name(None, &failed, Some(2)), "idle");
+
+        // Stopped / interrupted are idle (no light).
+        let stopped = vec![
+            rec(1, runner::user_record("hi".into(), UserSource::User)),
+            end(2, contract::TurnEndStatus::Stopped),
+        ];
+        assert_eq!(list_state_name(None, &stopped, Some(0)), "idle");
     }
 }

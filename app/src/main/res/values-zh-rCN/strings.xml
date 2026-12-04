@@ -186,6 +186,8 @@
     <string name="session_running">运行中</string>
     <string name="session_queued">排队中</string>
     <string name="session_waiting">等待回答</string>
+    <string name="session_failed">出错</string>
+    <string name="session_completed">已完成</string>
     <string name="session_automated">自动化发起</string>
     <string name="chat_sending">发送中…</string>
     <string name="chat_waiting_model">等待模型回复…</string>

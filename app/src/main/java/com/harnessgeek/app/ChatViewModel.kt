@@ -35,9 +35,10 @@ data class SessionSummary(
     val agent: String,
     val model: String?,
     val updatedMs: Long,
-    /** `running`, `queued`, `waiting` or `idle`. */
+    /** `running`, `queued`, `waiting`, `failed`, `completed` or `idle`. */
     val state: String,
     val automated: Boolean,
+    val readSeq: Long? = null,
 )
 
 data class ModelSpec(
@@ -203,11 +204,14 @@ class ChatViewModel(
     }
 
     private var snapshotLoad: SnapshotLoad? = null
+    private var chatVisible = false
+    private var markReadSent: Pair<String, Long>? = null
 
     init {
         viewModelScope.launch {
             connection.generation.collect { generation ->
                 if (generation > 0) {
+                    markReadSent = null
                     refreshImages()
                     reloadAll()
                     state.value.sessionId?.let(::loadSnapshot)
@@ -215,6 +219,35 @@ class ChatViewModel(
             }
         }
         viewModelScope.launch { connection.events.collect(::onEvent) }
+    }
+
+    /** Tracks whether the conversation screen is foregrounded for marking finished runs read (architecture.md §6). */
+    fun setVisible(visible: Boolean) {
+        chatVisible = visible
+        if (visible) maybeMarkRead()
+    }
+
+    private fun maybeMarkRead() {
+        if (!chatVisible) return
+        val current = state.value
+        val id = current.sessionId ?: return
+        if (current.loading) return
+        val seq = current.timeline.lastSeq
+        if (seq <= 0L) return
+        val summary = current.session
+        val needsMark = summary?.readSeq?.let { seq > it }
+            ?: (summary?.state == "completed" || summary?.state == "failed")
+        if (!needsMark) return
+        val target = id to seq
+        if (markReadSent == target) return
+        markReadSent = target
+        viewModelScope.launch {
+            runCatching {
+                connection.call("session.mark_read", buildJsonObject { put("id", id); put("seq", seq) })
+            }.onFailure {
+                if (markReadSent == target) markReadSent = null
+            }
+        }
     }
 
     private fun onEvent(event: LinkEvent) {
@@ -284,6 +317,7 @@ class ChatViewModel(
             }
         }
         webEvent?.let { mutableWebEvents.tryEmit(it) }
+        if (event.event == "record") maybeMarkRead()
     }
 
     fun refresh() {
@@ -309,18 +343,7 @@ class ChatViewModel(
 
     private suspend fun reloadSessions() {
         val reply = runCatching { connection.call("sessions.list") }.getOrNull() ?: return
-        val sessions = (reply["sessions"] as? JsonArray).orEmpty().mapNotNull { element ->
-            val value = element as? JsonObject ?: return@mapNotNull null
-            SessionSummary(
-                id = value.text("id") ?: return@mapNotNull null,
-                title = value.text("title").orEmpty(),
-                agent = value.text("agent") ?: ChatState.DEFAULT_AGENT,
-                model = value.text("model"),
-                updatedMs = value.long("updated_ms") ?: 0,
-                state = value.text("state") ?: "idle",
-                automated = value.text("source") == "automation",
-            )
-        }
+        val sessions = parseSessions(reply)
         val previous = state.value
         val next = mutableState.updateAndGet { current ->
             // A session deleted elsewhere closes here too.
@@ -342,6 +365,7 @@ class ChatViewModel(
         } else if (next.sessionId != null && next.session?.state != previous.session?.state) {
             mutableWebEvents.tryEmit(WebBridgeMessages.streamState(next.view, next.session?.state ?: "idle"))
         }
+        maybeMarkRead()
     }
 
     fun open(id: String) {
@@ -471,6 +495,7 @@ class ChatViewModel(
                     )
                 }
                 buildWebSyncMessages(updated).forEach { mutableWebEvents.tryEmit(it) }
+                maybeMarkRead()
             }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
                 mutableState.update { it.copy(loading = false) }
@@ -779,6 +804,21 @@ class ChatViewModel(
                     description = value.text("description").orEmpty(),
                     model = value.text("model"),
                     builtin = value.bool("builtin") ?: false,
+                )
+            }
+
+        fun parseSessions(reply: JsonObject): List<SessionSummary> =
+            (reply["sessions"] as? JsonArray).orEmpty().mapNotNull { element ->
+                val value = element as? JsonObject ?: return@mapNotNull null
+                SessionSummary(
+                    id = value.text("id") ?: return@mapNotNull null,
+                    title = value.text("title").orEmpty(),
+                    agent = value.text("agent") ?: ChatState.DEFAULT_AGENT,
+                    model = value.text("model"),
+                    updatedMs = value.long("updated_ms") ?: 0,
+                    state = value.text("state") ?: "idle",
+                    automated = value.text("source") == "automation",
+                    readSeq = value.long("read_seq"),
                 )
             }
     }

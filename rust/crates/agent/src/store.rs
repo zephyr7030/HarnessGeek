@@ -71,6 +71,9 @@ pub struct SessionMeta {
     /// Legacy session-level thinking switch (kept to deserialize old meta.json files; ignored).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<bool>,
+    /// Last transcript seq seen by the user while visible (`None` in legacy files = all read).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_seq: Option<u64>,
     pub created_ms: i64,
 }
 
@@ -532,6 +535,7 @@ mod tests {
             agent: "geek".into(),
             model: Some("deepseek/deepseek-flash".into()),
             thinking: None,
+            read_seq: Some(0),
             created_ms: 1,
         };
         let id = store.create(&meta).unwrap();

@@ -315,6 +315,7 @@ impl AgentHost {
                     "the session is waiting for an answer",
                 ));
             }
+            let needs_read_init = meta.read_seq.is_none();
             let config = if opens_turn || model.is_some() {
                 if let Some(model) = &model {
                     meta.model = Some(model.clone());
@@ -329,10 +330,21 @@ impl AgentHost {
             {
                 return Err(error.clone());
             }
-            if let Some(model) = model {
+            if model.is_some() || needs_read_init {
+                let prior_seq = kept.last().map_or(0, |record| record.seq);
                 self.sessions.change_meta(id, |meta| {
-                    meta.model = Some(model);
-                    true
+                    let mut changed = false;
+                    if let Some(model) = &model
+                        && meta.model.as_ref() != Some(model)
+                    {
+                        meta.model = Some(model.clone());
+                        changed = true;
+                    }
+                    if meta.read_seq.is_none() {
+                        meta.read_seq = Some(prior_seq);
+                        changed = true;
+                    }
+                    changed
                 })?;
             }
             if opens_turn

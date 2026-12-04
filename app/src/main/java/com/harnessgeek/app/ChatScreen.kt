@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
@@ -88,8 +89,12 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -102,14 +107,11 @@ import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Circle
-import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
@@ -178,9 +180,11 @@ private val NEW_CHAT_SWIPE = 120.dp
 @ReadOnlyComposable
 internal fun darkTheme(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-/** Waiting for an answer is shown in orange (ui.md §3). */
-// At least 3:1 against the drawer in either theme (WCAG 2.2, non-text contrast).
-private val WaitingColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFF57C00) else Color(0xFFE65100)
+/** Status dot colours against the drawer surface (ui.md §3; >= 3:1 contrast in light & dark). */
+private val RunningColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+private val WaitingColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFFBBF24) else Color(0xFFD97706)
+private val FailedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFF87171) else Color(0xFFDC2626)
+private val CompletedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFF4ADE80) else Color(0xFF16A34A)
 
 @Composable
 fun ChatRoute(
@@ -1171,17 +1175,34 @@ private fun Drawer(
 }
 
 @Composable
-private fun SessionBadge(session: SessionSummary) {
-    // The badge's meaning is read out with the row, not only shown as a colour.
-    val (icon, tint, meaning) = when {
-        session.state == "running" -> Triple(Icons.Filled.Circle, MaterialTheme.colorScheme.primary, R.string.session_running)
-        session.state == "queued" -> Triple(Icons.Filled.Circle, MaterialTheme.colorScheme.primary, R.string.session_queued)
-        session.state == "waiting" -> Triple(Icons.Filled.Contrast, WaitingColor, R.string.session_waiting)
-        session.automated -> Triple(Icons.Outlined.Schedule, MaterialTheme.colorScheme.onSurfaceVariant, R.string.session_automated)
+private fun SessionStatusLight(state: String) {
+    val (tint, breathing, meaning) = when (state) {
+        "running" -> Triple(RunningColor, true, R.string.session_running)
+        "queued" -> Triple(RunningColor, true, R.string.session_queued)
+        "waiting" -> Triple(WaitingColor, true, R.string.session_waiting)
+        "failed" -> Triple(FailedColor, false, R.string.session_failed)
+        "completed" -> Triple(CompletedColor, false, R.string.session_completed)
         else -> return
     }
-    Icon(icon, stringResource(meaning), Modifier.size(if (icon == Icons.Filled.Circle) 10.dp else 16.dp), tint = tint)
+    val label = stringResource(meaning)
+    val alpha = if (breathing) {
+        val pulse = rememberInfiniteTransition(label = "status-pulse")
+        pulse.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "status-alpha",
+        ).value
+    } else {
+        1f
+    }
     Spacer(Modifier.width(10.dp))
+    Box(
+        Modifier
+            .size(10.dp)
+            .background(tint.copy(alpha = alpha), CircleShape)
+            .semantics { contentDescription = label },
+    )
 }
 
 private val DrawerActionsWidth = 144.dp
@@ -1210,7 +1231,7 @@ private fun SwipeSessionRow(
     val renameLabel = stringResource(R.string.chat_rename)
     val compactLabel = stringResource(R.string.chat_compact)
     val deleteLabel = stringResource(R.string.chat_delete)
-    val canCompact = session.state == "idle"
+    val canCompact = session.state != "running" && session.state != "queued" && session.state != "waiting"
     LaunchedEffect(revealed, width, dragging) {
         if (!dragging) {
             animate(offset, if (revealed) width else 0f) { value, _ -> offset = value }
@@ -1276,13 +1297,14 @@ private fun SwipeSessionRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SessionBadge(session)
             Text(
                 session.title.ifEmpty { stringResource(R.string.chat_untitled) },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f),
             )
+            SessionStatusLight(session.state)
         }
     }
 }
