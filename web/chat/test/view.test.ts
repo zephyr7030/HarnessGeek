@@ -1,0 +1,427 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  applyAppMessage,
+  createInitialBridgeState,
+  type ChatBridgeState,
+  type TranscriptRecord,
+} from "../src/bridge.ts";
+import { getChatStrings } from "../src/strings.ts";
+import {
+  attachmentLabel,
+  deriveActivity,
+  deriveActiveTool,
+  deriveChatView,
+  isImageAttachment,
+  toolSummary,
+  type AskItem,
+  type EndedItem,
+  type FoldedItem,
+  type ReplyItem,
+  type ToolItem,
+  type UserItem,
+} from "../src/view.ts";
+
+function buildSessionState(records: TranscriptRecord[], sessionState = "idle"): ChatBridgeState {
+  let state = createInitialBridgeState();
+  state = applyAppMessage(state, {
+    type: "session",
+    generation: 1,
+    session_id: "s-1",
+    state: sessionState,
+    records,
+    has_older: false,
+  });
+  return state;
+}
+
+function user(seq: number, text: string, source: "user" | "interjection" | "answer" | "continuation" = "user", answers_call?: string): TranscriptRecord {
+  return {
+    seq,
+    at_ms: 0,
+    model: null,
+    body: {
+      kind: "user",
+      text,
+      source,
+      ...(answers_call ? { answers_call } : {}),
+    },
+  };
+}
+
+function assistant(seq: number, text: string, options?: { thinking?: string; complete?: boolean; thinking_ms?: number }): TranscriptRecord {
+  return {
+    seq,
+    at_ms: 0,
+    model: "p/m",
+    body: {
+      kind: "assistant",
+      text,
+      complete: options?.complete ?? true,
+      ...(options?.thinking ? { thinking: [{ type: "thinking", text: options.thinking }] } : {}),
+      ...(options?.thinking_ms !== undefined ? { thinking_ms: options.thinking_ms } : {}),
+    },
+  };
+}
+
+function toolCall(seq: number, call_id: string, tool = "command", args: Record<string, unknown> = { action: "run", input: { command: "ls" } }): TranscriptRecord {
+  return {
+    seq,
+    at_ms: 0,
+    model: null,
+    body: {
+      kind: "tool_call",
+      call_id,
+      tool,
+      arguments: args as never,
+    },
+  };
+}
+
+function toolResult(seq: number, call_id: string, outcome: "ok" | "error" | "cancelled" = "ok", output = "x"): TranscriptRecord {
+  return {
+    seq,
+    at_ms: 0,
+    model: null,
+    body: {
+      kind: "tool_result",
+      call_id,
+      outcome,
+      output,
+    },
+  };
+}
+
+function turnEnd(seq: number, status: "completed" | "stopped" | "failed" | "interrupted", error?: string, cause?: string): TranscriptRecord {
+  return {
+    seq,
+    at_ms: 0,
+    model: null,
+    body: {
+      kind: "turn_end",
+      status,
+      ...(error !== undefined ? { error } : {}),
+      ...(cause !== undefined ? { cause } : {}),
+    },
+  };
+}
+
+describe("chat view derivation", () => {
+  it("turns a stopped turn into bubble, thinking, tool row with diff, and reply", () => {
+    const state = buildSessionState([
+      user(1, "hi"),
+      assistant(2, "", { thinking: "hmm", thinking_ms: 1200 }),
+      toolCall(3, "c1", "filesystem", { action: "write", input: { path: "/a.sh", content: "x" } }),
+      { seq: 4, at_ms: 0, model: null, body: { kind: "diff", call_id: "c1", path: "/a.sh", change: { type: "text", added: 6, removed: 2 } } },
+      toolResult(5, "c1", "ok", "done"),
+      assistant(6, "ok"),
+      turnEnd(7, "stopped"),
+    ]);
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "t2", "c3", "r6"],
+    );
+    const tool = view.items[2] as ToolItem;
+    assert.equal(tool.result?.outcome, "ok");
+    assert.equal(tool.diffs[0].change.added, 6);
+    assert.equal(toolSummary(tool.arguments), "write /a.sh");
+    assert.equal(
+      toolSummary({ action: "write", input: { content: "#!/bin/sh", mode: "create", target: { type: "path", value: "/b.sh" } } }),
+      "write /b.sh",
+    );
+  });
+
+  it("shows output-limit completed turn error without retry", () => {
+    const state = buildSessionState([
+      user(1, "hi"),
+      assistant(2, "long"),
+      turnEnd(3, "completed", "the reply reached the maximum output length"),
+    ]);
+    const view = deriveChatView(state);
+    const ended = view.items[view.items.length - 1] as EndedItem;
+    assert.equal(ended.type, "ended");
+    assert.equal(ended.status, "completed");
+    assert.equal(ended.retry, false);
+  });
+
+  it("streams deltas until committed record arrives and drops repeats", () => {
+    let state = buildSessionState([user(1, "hi")], "running");
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "thinking", seq: 2, text: "a" } });
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 2, text: "he" } });
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 2, text: "llo" } });
+    let view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "t2", "r2"],
+    );
+    assert.equal((view.items[2] as ReplyItem).text, "hello");
+
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [assistant(2, "hello")] });
+    assert.equal(state.streaming, null);
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [assistant(2, "other")] });
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 1, text: "late" } });
+    view = deriveChatView(state);
+    assert.equal((view.items[1] as ReplyItem).text, "hello");
+  });
+
+  it("shows ask answer and rewind voids later records", () => {
+    let state = buildSessionState([
+      user(1, "go"),
+      toolCall(2, "q", "ask_user", { action: "ask", input: { question: "Clean?", options: ["Yes", "No"] } }),
+    ]);
+    let view = deriveChatView(state);
+    const openAsk = view.items[view.items.length - 1] as AskItem;
+    assert.deepEqual(openAsk.options, ["Yes", "No"]);
+    assert.equal(openAsk.answer, null);
+    assert.equal(deriveActiveTool(state), "ask_user");
+
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [user(3, "Yes", "answer", "q")] });
+    view = deriveChatView(state);
+    assert.equal((view.items[view.items.length - 1] as AskItem).answer, "Yes");
+    assert.equal(deriveActiveTool(state), null);
+
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [{ seq: 4, at_ms: 0, model: null, body: { kind: "rewind", to_seq: 1 } }] });
+    view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1"],
+    );
+    assert.equal(state.lastSeq, 4);
+  });
+
+  it("offers retry only on the last failed turn", () => {
+    const state = buildSessionState([
+      user(1, "a"),
+      turnEnd(2, "failed", "401"),
+      user(3, "b"),
+      turnEnd(4, "interrupted"),
+    ]);
+    const view = deriveChatView(state);
+    const ended = view.items.filter((i): i is EndedItem => i.type === "ended");
+    assert.deepEqual(
+      ended.map((e) => e.retry),
+      [false, true],
+    );
+    assert.equal(ended[0].error, "401");
+  });
+
+  it("does not bring back voided records from older pages after rewind", () => {
+    let state = buildSessionState([user(10, "ten"), assistant(11, "r11")]);
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [{ seq: 12, at_ms: 0, model: null, body: { kind: "rewind", to_seq: 7 } }] });
+    state = applyAppMessage(state, { type: "records", generation: 1, records: [user(13, "edited")] });
+    state = applyAppMessage(state, {
+      type: "older",
+      generation: 1,
+      records: [user(5, "five"), assistant(6, "r6"), user(7, "seven"), assistant(8, "r8"), user(9, "nine")],
+      has_older: false,
+    });
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u5", "r6", "u7", "u13"],
+    );
+  });
+
+  it("drops streamed attempt on retry and preserves error cause", () => {
+    let state = buildSessionState([user(1, "hi")], "running");
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 2, text: "par" } });
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "retry", attempt: 1, delay_ms: 5000, cause: "overloaded" } });
+    assert.equal(state.streaming, null);
+    assert.equal(state.retry?.cause, "overloaded");
+
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 2, text: "whole" } });
+    assert.equal(state.retry, null);
+
+    state = applyAppMessage(state, {
+      type: "records",
+      generation: 1,
+      records: [
+        assistant(2, "cut"),
+        user(3, "go on", "continuation"),
+        turnEnd(4, "failed", "model API returned 401: no", "auth"),
+      ],
+    });
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "r2", "e4"],
+    );
+    const ended = view.items[view.items.length - 1] as EndedItem;
+    assert.equal(ended.cause, "auth");
+    assert.equal(ended.retry, true);
+  });
+
+  it("folds completed and running finished tools, but leaves stopped turns open", () => {
+    let state = buildSessionState([
+      user(1, "go"),
+      assistant(2, "", { thinking: "hm" }),
+      toolCall(3, "a"),
+      toolResult(4, "a"),
+      toolCall(5, "b"),
+      toolResult(6, "b"),
+      assistant(7, "done"),
+      turnEnd(8, "completed"),
+    ]);
+    let view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "ft2", "r7"],
+    );
+    assert.equal((view.items[1] as FoldedItem).tools, 2);
+
+    state = applyAppMessage(state, {
+      type: "records",
+      generation: 1,
+      records: [user(9, "again"), toolCall(10, "c"), toolResult(11, "c"), toolCall(12, "d")],
+    });
+    view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "ft2", "r7", "u9", "fc10", "c12"],
+    );
+
+    state = applyAppMessage(state, {
+      type: "records",
+      generation: 1,
+      records: [toolResult(13, "d"), turnEnd(14, "interrupted")],
+    });
+    view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "ft2", "r7", "u9", "c10", "c12", "e14"],
+    );
+  });
+
+  it("never collapses thinking or streaming reply while running (O10)", () => {
+    let state = buildSessionState(
+      [
+        user(1, "go"),
+        assistant(2, "", { thinking: "planning" }),
+        toolCall(3, "a"),
+        toolResult(4, "a"),
+        toolCall(5, "b"),
+        toolResult(6, "b"),
+      ],
+      "running",
+    );
+    state = applyAppMessage(state, {
+      type: "stream",
+      generation: 1,
+      event: { kind: "thinking", seq: 7, text: "live thinking" },
+    });
+    state = applyAppMessage(state, {
+      type: "stream",
+      generation: 1,
+      event: { kind: "text", seq: 7, text: "streaming answer" },
+    });
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "t2", "fc3", "t7", "r7"],
+    );
+    assert.equal((view.items[2] as FoldedItem).tools, 2);
+  });
+
+  it("folds active finished tools, splits completed turns by interjections, and clears combined pending answers", () => {
+    let state = buildSessionState(
+      [
+        user(1, "go"),
+        assistant(2, "looking"),
+        toolCall(3, "a"),
+        toolResult(4, "a"),
+        toolCall(5, "q", "ask_user", { action: "ask", input: { question: "Which?" } }),
+        user(6, "A", "answer", "q"),
+        assistant(7, "half"),
+        user(8, "also B", "interjection"),
+        toolCall(9, "b"),
+        toolResult(10, "b"),
+        assistant(11, "done"),
+        turnEnd(12, "completed"),
+      ],
+    );
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "fr2", "a5", "r7", "u8", "fc9", "r11"],
+    );
+    assert.deepEqual(
+      (view.items[1] as FoldedItem).items.map((i) => i.key),
+      ["r2", "c3"],
+    );
+    assert.equal((view.items[4] as UserItem).awaiting, false);
+
+    // Interjections combined into an answer clear both pending bubbles
+    let waiting = buildSessionState([
+      user(1, "go"),
+      toolCall(2, "q", "ask_user", { action: "ask", input: { question: "Which?" } }),
+    ], "running");
+    waiting = applyAppMessage(waiting, {
+      type: "stream",
+      generation: 1,
+      event: {
+        kind: "pending",
+        sending: false,
+        items: [
+          { id: 1, text: "first", attachments: [], after_seq: 1, interjection: true },
+          { id: 2, text: "second", attachments: [], after_seq: 1, interjection: true },
+        ],
+      },
+    });
+    waiting = applyAppMessage(waiting, {
+      type: "records",
+      generation: 1,
+      records: [user(3, "first\n\nsecond", "answer", "q")],
+    });
+    assert.equal(waiting.pending.length, 0);
+    const waitView = deriveChatView(waiting);
+    const ask = waitView.items.find((i): i is AskItem => i.type === "ask");
+    assert.equal(ask?.answer, "first\n\nsecond");
+  });
+
+  it("handles pending interjections awaiting reply until model delta arrives", () => {
+    let state = buildSessionState([user(1, "go")], "running");
+    state = applyAppMessage(state, {
+      type: "stream",
+      generation: 1,
+      event: {
+        kind: "pending",
+        sending: false,
+        items: [{ id: 1, text: "also B", attachments: [], after_seq: 1, interjection: true }],
+      },
+    });
+    let view = deriveChatView(state);
+    const sent = view.items[view.items.length - 1] as UserItem;
+    assert.equal(sent.pending, true);
+    assert.equal(sent.awaiting, true);
+
+    state = applyAppMessage(state, {
+      type: "records",
+      generation: 1,
+      records: [user(2, "also B", "interjection")],
+    });
+    view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "u2"],
+    );
+    assert.equal((view.items[view.items.length - 1] as UserItem).awaiting, true);
+
+    state = applyAppMessage(state, { type: "stream", generation: 1, event: { kind: "text", seq: 3, text: "ok" } });
+    view = deriveChatView(state);
+    assert.equal((view.items[1] as UserItem).awaiting, false);
+  });
+
+  it("formats attachment labels, image prefixes, and activity status", () => {
+    assert.equal(isImageAttachment("img-1234abcd-photo.png"), true);
+    assert.equal(isImageAttachment("att-1234abcd-doc.txt"), false);
+    assert.equal(attachmentLabel("img-1234abcd-photo.png"), "photo.png");
+    assert.equal(attachmentLabel("/sdcard/test.txt"), "/sdcard/test.txt");
+
+    const strings = getChatStrings("zh-CN");
+    const running = buildSessionState([user(1, "hi")], "running");
+    const act = deriveActivity(running, null, strings);
+    assert.equal(act?.label, "等待模型回复…");
+    assert.equal(act?.waitingDots, true);
+  });
+});
