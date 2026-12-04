@@ -6,17 +6,9 @@ import java.io.IOException
 import java.util.UUID
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -150,13 +142,6 @@ data class ChatState(
     }
 }
 
-internal data class ConversationRows(
-    val view: Int = -1,
-    val history: List<ChatItem> = emptyList(),
-    val turnEnds: Set<String> = emptySet(),
-    val activeTool: String? = null,
-)
-
 /** The conversation page and drawer: the daemon owns every fact shown here (architecture.md §6). */
 class ChatViewModel(
     private val connection: DaemonConnection,
@@ -164,23 +149,7 @@ class ChatViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = mutableState.asStateFlow()
-    internal val thumbnails = ChatThumbnailReader(connection)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    internal val rows = state
-        .map { it.view to it.timeline.records }
-        .distinctUntilChanged { previous, next -> previous.first == next.first && previous.second === next.second }
-        .mapLatest { (view, records) ->
-            withContext(Dispatchers.Default) {
-                val timeline = Timeline(records = records)
-                val history = timeline.recordedItems()
-                val endings = history.indices.filter { index ->
-                    history[index] is ChatItem.Reply &&
-                        history.getOrNull(index + 1).let { it == null || it is ChatItem.User || it is ChatItem.Ended || it is ChatItem.Summary }
-                }.mapTo(mutableSetOf()) { history[it].key }
-                ConversationRows(view, history, endings, timeline.activeTool())
-            }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), ConversationRows())
+    private val sessionImages = SessionImageReader(connection)
 
     private val mutableMessages = Channel<String>(Channel.BUFFERED)
     private val mutableWebEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 512)
@@ -221,7 +190,7 @@ class ChatViewModel(
     }
 
     internal suspend fun readSessionImage(sessionId: String, seq: Long, index: Int): SessionImageBytes =
-        thumbnails.readRaw(sessionId, seq, index)
+        sessionImages.readRaw(sessionId, seq, index)
 
     internal suspend fun rawRecord(seq: Long): JsonObject? {
         val id = state.value.sessionId ?: return null
@@ -651,7 +620,13 @@ class ChatViewModel(
     }
 
     /** How many of the user's later messages an edit or a regeneration from [seq] would remove. */
-    fun turnsAfter(seq: Long): Int = state.value.timeline.items().count { it is ChatItem.User && it.seq > seq }
+    fun turnsAfter(seq: Long): Int = state.value.timeline.records.count { record ->
+        val body = record.body
+        record.seq > seq &&
+            body is RecordBody.User &&
+            body.answersCall == null &&
+            body.source != "continuation"
+    }
 
     /** Runs the turn of the reply at [seq] again, with [model] when one is chosen. */
     fun regenerate(seq: Long, model: String?) = sessionCall("chat.regenerate") {

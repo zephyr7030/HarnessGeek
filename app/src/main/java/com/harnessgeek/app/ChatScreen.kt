@@ -1,18 +1,12 @@
 package com.harnessgeek.app
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -29,11 +23,6 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material3.SmallFloatingActionButton
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -162,6 +151,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -179,13 +169,13 @@ enum class BackendStatus { Normal, Starting, NotRunning, Faulty, Updated }
 /** Wide windows keep the drawer open beside the conversation (ui.md §1). */
 private val PERMANENT_DRAWER_WIDTH = 840.dp
 
-/** How far from the end the reader may be and still follow new content. */
-private const val FOLLOW_SLACK_PX = 48
-
-private const val RETRY_TICK_MILLIS = 250L
-
 /** How far a swipe away from the drawer goes before it brings a new conversation in. */
 private val NEW_CHAT_SWIPE = 120.dp
+
+/** Whether the theme is dark, read from its surface: colours that carry meaning need a variant per theme. */
+@Composable
+@ReadOnlyComposable
+internal fun darkTheme(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
 /** Waiting for an answer is shown in orange (ui.md §3). */
 // At least 3:1 against the drawer in either theme (WCAG 2.2, non-text contrast).
@@ -395,8 +385,7 @@ private fun ChatPage(
                 },
         ) {
             val timeline = state.timeline
-            val transient = remember(timeline.streaming, timeline.pending) { timeline.transientItems() }
-            val showEmpty = timeline.records.isEmpty() && transient.isEmpty() && !state.loading
+            val showEmpty = timeline.records.isEmpty() && timeline.streaming == null && timeline.pending.isEmpty() && !state.loading
             Box(
                 Modifier
                     .fillMaxSize()
@@ -454,80 +443,6 @@ private fun ChatPage(
 }
 
 @Composable
-private fun Conversation(
-    rows: ConversationRows,
-    transient: List<ChatItem>,
-    state: ChatState,
-    viewModel: ChatViewModel,
-    openDiff: (List<Long>) -> Unit,
-    inputSpace: Dp,
-    focusAnswer: () -> Unit,
-) {
-    val list = rememberLazyListState()
-    val imageOwner = state.sessionId?.let { ChatImageOwner(it, state.view, state.imageRevision) }
-    // The list runs bottom-up, so new content stays in view while the reader is at the end.
-    val reversed = remember(rows.history) { rows.history.asReversed() }
-    val newest = remember(transient) { transient.asReversed() }
-    // Read before the new items are laid out: a reader at the end follows new content, which the
-    // list would otherwise keep below by anchoring on the item that was in view.
-    // A reader who is scrolling is left alone: the request would cancel their scroll.
-    val follow = remember(reversed, newest) {
-        !list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < FOLLOW_SLACK_PX
-    }
-    LaunchedEffect(reversed, newest) { if (follow) list.requestScrollToItem(0) }
-    val away by remember {
-        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset >= FOLLOW_SLACK_PX }
-    }
-    val activity = activityLabel(state, rows.activeTool)
-    val scope = rememberCoroutineScope()
-    val firstRecord by rememberUpdatedState(state.timeline.firstSeq)
-    LaunchedEffect(list, state.more) {
-        if (state.more) snapshotFlow {
-            val layout = list.layoutInfo
-            val visible = layout.visibleItemsInfo
-            val last = visible.maxByOrNull { it.index } ?: return@snapshotFlow null
-            val averageHeight = visible.map { it.size }.average()
-            val remaining = (layout.totalItemsCount - last.index - 1) * averageHeight +
-                (last.offset + last.size - layout.viewportEndOffset).coerceAtLeast(0)
-            firstRecord.takeIf { remaining <= layout.viewportSize.height }
-        }.collect { first -> if (first != null) viewModel.loadOlder() }
-    }
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = list,
-            reverseLayout = true,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = inputSpace + 12.dp),
-            // Content shorter than the screen starts at the top: a new conversation's first message
-            // stays up there and its reply unfolds below it.
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Top),
-        ) {
-            // What the run is doing sits under the newest message.
-            activity?.let { label -> item(key = "activity") { ActivityRow(label) } }
-            items(newest, key = { it.key }, contentType = { it.javaClass }) { item ->
-                ChatItemView(item, state.running, viewModel, imageOwner, openDiff, focusAnswer)
-            }
-            items(reversed, key = { it.key }, contentType = { it.javaClass }) { item ->
-                val shown = state.timeline.withStreamingStatus(item)
-                ChatItemView(shown, state.running, viewModel, imageOwner, openDiff, focusAnswer, endsTurn = item.key in rows.turnEnds)
-            }
-        }
-        // Away from the newest message, one tap brings it back (and following resumes).
-        AnimatedVisibility(
-            visible = away,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = inputSpace + 8.dp),
-        ) {
-            SmallFloatingActionButton(
-                onClick = { scope.launch { list.animateScrollToItem(0) } },
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            ) { Icon(Icons.Filled.ArrowDownward, stringResource(R.string.chat_to_latest)) }
-        }
-    }
-}
-
-@Composable
 private fun EmptyChat(modifier: Modifier) {
     Column(
         modifier.fillMaxSize(),
@@ -541,64 +456,6 @@ private fun EmptyChat(modifier: Modifier) {
         }
         Spacer(Modifier.size(12.dp))
         Text(stringResource(R.string.chat_empty), style = MaterialTheme.typography.titleMedium)
-    }
-}
-
-/**
- * What the run is doing, said under the newest message only when nothing there shows it: a reply
- * or thinking that streams, or a tool call that spins, says it already.
- */
-@Composable
-private fun activityLabel(state: ChatState, activeTool: String?): String? {
-    val timeline = state.timeline
-    val streaming = timeline.streaming
-    val retry = timeline.retry
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    if (retry != null) {
-        LaunchedEffect(retry) {
-            while (true) {
-                now = System.currentTimeMillis()
-                delay(RETRY_TICK_MILLIS)
-            }
-        }
-    }
-    val writing = streaming?.tools?.lastOrNull()
-    return when {
-        retry != null -> stringResource(
-            R.string.chat_retrying,
-            causeText(retry.cause),
-            ((retry.atMillis - now + 999) / 1000).coerceAtLeast(0),
-            retry.attempt,
-        )
-        state.sending && !state.running -> stringResource(R.string.chat_sending)
-        state.session?.state == "queued" -> stringResource(R.string.chat_queued)
-        !state.running -> null
-        writing != null -> stringResource(R.string.chat_running_tool, writing)
-        streaming != null && (streaming.text.isNotEmpty() || streaming.thinking.isNotEmpty()) -> null
-        activeTool != null -> null
-        else -> stringResource(R.string.chat_waiting_model)
-    }
-}
-
-@Composable
-private fun ActivityRow(label: String) {
-    val pulse = rememberInfiniteTransition(label = "activity")
-    val dot by pulse.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(ACTIVITY_PULSE_MILLIS), RepeatMode.Reverse),
-        label = "dot",
-    )
-    Row(
-        Modifier
-            .padding(vertical = 4.dp)
-            // Read out as it changes, without taking the reader's place.
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Filled.Circle, null, Modifier.size(8.dp).graphicsLayer { alpha = dot }, tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -1014,7 +871,6 @@ private val ATTACHMENTS_MAX_HEIGHT = 96.dp
 private const val INPUT_MORPH_MILLIS = 240
 private const val OPEN_FADE_MILLIS = 220
 private const val NEW_CHAT_SLIDE_MILLIS = 220
-private const val ACTIVITY_PULSE_MILLIS = 700
 /** A keyboard height change larger than this in one step, with no animation running, came without one. */
 private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220

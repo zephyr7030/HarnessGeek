@@ -1,6 +1,7 @@
 // Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
 import { memo, useEffect, useMemo, useReducer, useState } from "react";
 import { postToApp } from "../bridge.ts";
+import { CheckIcon, CopyIcon } from "../components/Icons.tsx";
 import type { ChatStrings } from "../strings.ts";
 import { getHighlightLang, isHighlightLoaded, loadHighlight } from "./highlight.ts";
 import Prism from "./prism-init.ts";
@@ -48,13 +49,15 @@ export const CodeBlock = memo(function CodeBlock({
           <button
             type="button"
             className="md-code-copy-btn"
+            aria-label={copied ? strings.copied : strings.copy}
+            title={copied ? strings.copied : strings.copy}
             onClick={() => {
               postToApp({ type: "copy", text: code });
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1500);
             }}
           >
-            {copied ? strings.copied : strings.copy}
+            {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
           </button>
         </div>
       </div>

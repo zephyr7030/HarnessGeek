@@ -1,5 +1,12 @@
 package com.harnessgeek.app
 
+import java.io.IOException
+import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -11,6 +18,58 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+
+private const val SESSION_IMAGE_TIMEOUT_MILLIS = 15_000L
+
+internal sealed interface SessionImageBytes {
+    data class Ready(val bytes: ByteArray) : SessionImageBytes
+    data object NotFound : SessionImageBytes
+    data class Unavailable(val reason: String? = null) : SessionImageBytes
+}
+
+internal class SessionImageReader(private val connection: DaemonConnection) {
+    private val slots = Semaphore(4)
+
+    suspend fun readRaw(sessionId: String, seq: Long, index: Int): SessionImageBytes = withContext(Dispatchers.IO) {
+        slots.withPermit {
+            withTimeoutOrNull(SESSION_IMAGE_TIMEOUT_MILLIS) {
+                try {
+                    SessionImageBytes.Ready(read(sessionId, seq, index))
+                } catch (error: LinkRefusal) {
+                    if (error.code == "NOT_FOUND") SessionImageBytes.NotFound else SessionImageBytes.Unavailable(error.reason)
+                } catch (error: IOException) {
+                    SessionImageBytes.Unavailable(error.localizedMessage)
+                } catch (error: IllegalArgumentException) {
+                    SessionImageBytes.Unavailable(error.localizedMessage)
+                }
+            } ?: SessionImageBytes.Unavailable()
+        }
+    }
+
+    private suspend fun read(sessionId: String, seq: Long, index: Int): ByteArray {
+        var bytes: ByteArray? = null
+        var offset = 0
+        while (true) {
+            val reply = connection.call("session.image", buildJsonObject {
+                put("id", sessionId)
+                put("seq", seq)
+                put("index", index)
+                put("offset", offset)
+            })
+            val total = reply.text("total_bytes")?.toIntOrNull()
+                ?.takeIf { it in 1..AttachmentReader.LIMIT_BYTES }
+                ?: throw IOException("Invalid image size")
+            val destination = bytes ?: ByteArray(total).also { bytes = it }
+            val chunk = Base64.getDecoder().decode(reply.text("data") ?: throw IOException("Missing image data"))
+            if (total != destination.size || chunk.isEmpty() || chunk.size > total - offset) {
+                throw IOException("Invalid image chunk")
+            }
+            chunk.copyInto(destination, offset)
+            offset += chunk.size
+            if (offset == total) return destination
+        }
+    }
+}
 
 internal const val CHAT_WEB_HOST = "appassets.androidplatform.net"
 internal const val CHAT_WEB_ORIGIN = "https://$CHAT_WEB_HOST"

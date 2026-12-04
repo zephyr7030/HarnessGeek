@@ -15,6 +15,7 @@ import {
   type ThinkingItem,
   type ToolItem,
 } from "../view.ts";
+import { CheckIcon, CopyIcon, RefreshIcon, ShareIcon } from "./Icons.tsx";
 import { SessionThumbnail, UserBubble } from "./UserBubble.tsx";
 
 function prettyJson(value: JsonValue): string {
@@ -47,13 +48,15 @@ const CopyCodeBox = memo(function CopyCodeBox({
         <button
           type="button"
           className="md-code-copy-btn"
+          aria-label={copied ? strings.copied : strings.copy}
+          title={copied ? strings.copied : strings.copy}
           onClick={() => {
             postToApp({ type: "copy", text });
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1500);
           }}
         >
-          {copied ? strings.copied : strings.copy}
+          {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}
         </button>
       </div>
       <pre className="code-box-pre">{text}</pre>
@@ -453,31 +456,36 @@ const ReplyView = memo(function ReplyView({
         <div className="reply-actions">
           <button
             type="button"
-            className="reply-action-btn"
-            aria-label={strings.copy}
+            className={clsx("reply-icon-btn", copied && "added")}
+            aria-label={copied ? strings.copied : strings.copy}
+            title={copied ? strings.copied : strings.copy}
             onClick={() => {
               postToApp({ type: "copy", text: item.text });
               setCopied(true);
               window.setTimeout(() => setCopied(false), 1500);
             }}
           >
-            {copied ? strings.copied : strings.copy}
+            {copied ? <CheckIcon /> : <CopyIcon />}
           </button>
           {!running ? (
             <button
               type="button"
-              className="reply-action-btn"
+              className="reply-icon-btn"
+              aria-label={strings.regenerate}
+              title={strings.regenerate}
               onClick={() => postToApp({ type: "regenerate", generation, seq: item.seq })}
             >
-              {strings.regenerate}
+              <RefreshIcon />
             </button>
           ) : null}
           <button
             type="button"
-            className="reply-action-btn"
+            className="reply-icon-btn"
+            aria-label={strings.exportMarkdown}
+            title={strings.exportMarkdown}
             onClick={() => postToApp({ type: "export", generation, seq: item.seq })}
           >
-            {strings.exportMarkdown}
+            <ShareIcon />
           </button>
         </div>
       ) : null}
