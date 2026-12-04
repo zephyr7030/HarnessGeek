@@ -585,16 +585,25 @@ impl RuntimeTools {
             .min_by_key(|(skill, _)| (skill.source, skill.name.as_str()));
         let results = if let Some((skill, script)) = provider {
             self.search_script(skill, script, &input.query, control)
-                .await?
+                .await
         } else {
             let port = Arc::clone(&self.port);
             tokio::select! {
                 result = tokio::task::spawn_blocking(move || port.web_search(input)) => result
                     .map_err(|_| "the frontend search was abandoned".to_owned())?
-                    .map_err(|error| error.peer_reason.unwrap_or_else(|| error.reason.to_owned()))?,
+                    .map_err(|error| error.peer_reason.unwrap_or_else(|| error.reason.to_owned())),
                 () = control.wait_stop() => return Err("the user stopped the search".into()),
             }
-        };
+        }
+        .map_err(|reason| {
+            if control.stopped() {
+                reason
+            } else {
+                format!(
+                    "web search is unavailable ({reason}); you can use fetch to open a search page directly"
+                )
+            }
+        })?;
         validate_search_results(results)
     }
 
@@ -1426,5 +1435,45 @@ mod tests {
                 .contains("nonexistent-skill"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn b9_failed_web_search_suggests_fetch() {
+        struct OfflineSearch;
+        impl RuntimePort for OfflineSearch {
+            fn submit(&self, _: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+                unreachable!()
+            }
+            fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+                unreachable!()
+            }
+            fn web_search(&self, _: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+                Err(DomainError {
+                    code: ErrorCode::IoError,
+                    reason: "frontend failed",
+                    os_error: None,
+                    peer_reason: Some("Bing page failed to load (-2)".into()),
+                })
+            }
+        }
+        let tools = RuntimeTools {
+            port: Arc::new(OfflineSearch),
+            blobs: PathBuf::new(),
+            foreground_wait: Duration::from_secs(1),
+            workspace: None,
+        };
+        let err = tools
+            .web_search(
+                &[],
+                WebSearchInput {
+                    query: "android".into(),
+                },
+                &Control::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("web search is unavailable"), "{err}");
+        assert!(err.contains("Bing page failed to load (-2)"), "{err}");
+        assert!(err.contains("fetch"), "{err}");
     }
 }
