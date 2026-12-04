@@ -223,13 +223,21 @@ impl Daemon {
         )?;
         let _ = self.agent.set(Arc::clone(&agent));
         self.maintain_host();
-        if let Err(error) = grant_frontend_permission(self.identity) {
-            eprintln!(
-                "harnessgeekd: cannot grant frontend notification permission: {}",
-                error.reason
-            );
-        }
         write_startup_line(DAEMON_READY_LINE)?;
+        let identity = self.identity;
+        if let Err(error) = thread::Builder::new()
+            .name("grant-frontend-notif".to_owned())
+            .spawn(move || {
+                if let Err(error) = grant_frontend_permission(identity) {
+                    eprintln!(
+                        "harnessgeekd: cannot grant frontend notification permission: {}",
+                        error.reason
+                    );
+                }
+            })
+        {
+            eprintln!("harnessgeekd: cannot start frontend notification permission check: {error}");
+        }
         let mut idle = IdlePeriod::default();
         let mut last_lifecycle: Option<LifecycleSnapshot> = None;
         let mut next_screenshot_sweep = Instant::now();
