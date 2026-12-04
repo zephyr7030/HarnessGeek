@@ -53,6 +53,17 @@ pub(crate) struct TurnConfig {
     model_ref: String,
     provider: ProviderConfig,
     spec: ModelSpec,
+    thinking: bool,
+}
+
+impl TurnConfig {
+    fn record_config(&self) -> contract::TurnRunConfig {
+        contract::TurnRunConfig {
+            agent: self.meta.agent.clone(),
+            model: Some(self.model_ref.clone()),
+            thinking: Some(self.thinking),
+        }
+    }
 }
 
 impl AgentHost {
@@ -129,6 +140,7 @@ impl AgentHost {
                 attachments,
                 source: UserSource::User,
                 answers_call: None,
+                config: None,
             },
         )
     }
@@ -227,6 +239,7 @@ impl AgentHost {
             attachments,
             source: UserSource::User,
             answers_call: None,
+            config: None,
         };
         self.begin(id, Some(seq - 1), Some(record), None)
     }
@@ -278,7 +291,7 @@ impl AgentHost {
         self: &Arc<Self>,
         id: &UuidV4,
         rewind_to: Option<u64>,
-        record: Option<contract::RecordBody>,
+        mut record: Option<contract::RecordBody>,
         model: Option<String>,
     ) -> Result<Value, DomainError> {
         let live = self.open(id)?;
@@ -293,25 +306,30 @@ impl AgentHost {
             // A delete can win after open() returns and before this lock is taken.
             let mut meta = self.sessions.meta(id)?;
             let mut transcript = lock(&live.transcript);
-            if let Some(contract::RecordBody::User { source, .. }) = &record
-                && *source != UserSource::Answer
-            {
-                let kept: Vec<TranscriptRecord> = crate::store::effective(transcript.records())
-                    .into_iter()
-                    .filter(|earlier| rewind_to.is_none_or(|to| earlier.seq <= to))
-                    .cloned()
-                    .collect();
-                if runner::session_state(&kept) != SessionState::Idle {
-                    return Err(DomainError::new(
-                        ErrorCode::RevisionConflict,
-                        "the session is waiting for an answer",
-                    ));
+            let kept: Vec<TranscriptRecord> = crate::store::effective(transcript.records())
+                .into_iter()
+                .filter(|earlier| rewind_to.is_none_or(|to| earlier.seq <= to))
+                .cloned()
+                .collect();
+            let opens_turn = matches!(
+                &record,
+                Some(contract::RecordBody::User { source, .. }) if *source != UserSource::Answer
+            );
+            if opens_turn && runner::session_state(&kept) != SessionState::Idle {
+                return Err(DomainError::new(
+                    ErrorCode::RevisionConflict,
+                    "the session is waiting for an answer",
+                ));
+            }
+            let config = if opens_turn || model.is_some() {
+                if let Some(model) = &model {
+                    meta.model = Some(model.clone());
                 }
-            }
-            if let Some(model) = &model {
-                meta.model = Some(model.clone());
-            }
-            let config = self.turn_config(meta);
+                self.turn_config(meta)
+            } else {
+                let saved = turn_opening_config(&kept);
+                self.resolve_turn_config(meta, saved.as_ref())
+            };
             if let Err(error) = &config
                 && error.reason == MISSING_SESSION_AGENT
             {
@@ -322,6 +340,14 @@ impl AgentHost {
                     meta.model = Some(model);
                     true
                 })?;
+            }
+            if opens_turn
+                && let Ok(resolved) = &config
+                && let Some(contract::RecordBody::User {
+                    config: slot, ..
+                }) = &mut record
+            {
+                *slot = Some(resolved.record_config());
             }
             if let Some(to_seq) = rewind_to {
                 let appended = transcript.append(
@@ -409,6 +435,7 @@ impl AgentHost {
                         attachments: Vec::new(),
                         source: UserSource::Answer,
                         answers_call: Some(call_id.clone()),
+                        config: None,
                     });
                     // Other messages join the resumed turn after the answer.
                     next.extend(
@@ -438,6 +465,19 @@ impl AgentHost {
                     }
                     break outcome;
                 }
+                if !matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
+                    config = host
+                        .sessions
+                        .meta(&id)
+                        .and_then(|meta| host.turn_config(meta));
+                    if let Ok(resolved) = &config
+                        && let Some(contract::RecordBody::User {
+                            config: slot, ..
+                        }) = next.first_mut()
+                    {
+                        *slot = Some(resolved.record_config());
+                    }
+                }
                 let mut failure = None;
                 for body in next {
                     match transcript.append(runner::now_ms(), None, body) {
@@ -450,12 +490,6 @@ impl AgentHost {
                 }
                 if let Some(error) = failure {
                     break Err(error);
-                }
-                if !matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
-                    config = host
-                        .sessions
-                        .meta(&id)
-                        .and_then(|meta| host.turn_config(meta));
                 }
                 control = Arc::new(Control::default());
                 *run = Some(Arc::clone(&control));
@@ -483,6 +517,23 @@ impl AgentHost {
         });
     }
 
+    fn resolve_turn_config(
+        &self,
+        mut meta: SessionMeta,
+        saved: Option<&contract::TurnRunConfig>,
+    ) -> Result<TurnConfig, DomainError> {
+        if let Some(saved) = saved {
+            meta.agent = saved.agent.clone();
+            if saved.model.is_some() {
+                meta.model = saved.model.clone();
+            }
+            if saved.thinking.is_some() {
+                meta.thinking = saved.thinking;
+            }
+        }
+        self.turn_config(meta)
+    }
+
     fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, DomainError> {
         let settings = self.config.settings()?;
         let providers = self.config.providers()?;
@@ -502,6 +553,7 @@ impl AgentHost {
         let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
             DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
+        let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
         Ok(TurnConfig {
             meta,
             agent,
@@ -509,6 +561,7 @@ impl AgentHost {
             model_ref,
             provider: provider.clone(),
             spec: spec.clone(),
+            thinking,
         })
     }
 
@@ -526,6 +579,7 @@ impl AgentHost {
             model_ref,
             provider,
             spec,
+            thinking,
         } = config;
         let model = self.http_model(provider, spec);
         // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
@@ -544,7 +598,7 @@ impl AgentHost {
             )
             .await?;
         }
-        let thinking = meta.thinking.or(agent.thinking).unwrap_or(false);
+        let thinking = *thinking;
         let skills_roots = self.skill_roots(agent);
         let (skills, _) = catalog::skills(&skills_roots);
         let skills: Vec<catalog::Skill> = skills
@@ -1070,6 +1124,21 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
             _ => None,
         })
         .unwrap_or(UserSource::User)
+}
+
+/// The run configuration recorded on the opening `user` record of the latest effective turn.
+fn turn_opening_config(records: &[TranscriptRecord]) -> Option<contract::TurnRunConfig> {
+    crate::store::effective(records)
+        .iter()
+        .rev()
+        .find_map(|record| match &record.body {
+            contract::RecordBody::User {
+                source: UserSource::User | UserSource::Automation | UserSource::Session,
+                config,
+                ..
+            } => config.clone(),
+            _ => None,
+        })
 }
 
 struct TitleInput {

@@ -353,6 +353,7 @@ mod tests {
             attachments: vec![],
             source: UserSource::User,
             answers_call: None,
+            config: None,
         }
     }
 

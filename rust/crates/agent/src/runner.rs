@@ -477,6 +477,7 @@ pub async fn run_turn(
                         attachments: Vec::new(),
                         source: UserSource::Answer,
                         answers_call: Some(call_id),
+                        config: None,
                     },
                 )?;
                 continue;
@@ -762,6 +763,7 @@ pub fn answer_record(
             attachments: Vec::new(),
             source: UserSource::Answer,
             answers_call: Some(call_id),
+            config: None,
         }),
         _ => Err(DomainError::new(
             ErrorCode::StaleReference,
@@ -776,6 +778,7 @@ pub fn user_record(text: String, source: UserSource) -> RecordBody {
         attachments: Vec::new(),
         source,
         answers_call: None,
+        config: None,
     }
 }
 

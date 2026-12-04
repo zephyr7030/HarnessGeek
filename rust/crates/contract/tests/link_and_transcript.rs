@@ -1,6 +1,7 @@
 use contract::{
     FileChange, LinkFrame, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus,
-    Usage, UserSource, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
+    TurnRunConfig, Usage, UserSource, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
+    WebSearchResult,
 };
 use serde_json::{Value, json};
 
@@ -119,10 +120,16 @@ fn transcript_records_keep_their_wire_shape() {
                 attachments: vec![],
                 source: UserSource::User,
                 answers_call: None,
+                config: Some(TurnRunConfig {
+                    agent: "geek".into(),
+                    model: Some("ds/flash".into()),
+                    thinking: Some(true),
+                }),
             },
         ),
         json!({"seq": 1, "at_ms": 1_764_000_000_000_i64,
-               "body": {"kind": "user", "text": "fix it", "source": "user"}}),
+               "body": {"kind": "user", "text": "fix it", "source": "user",
+                        "config": {"agent": "geek", "model": "ds/flash", "thinking": true}}}),
     );
     round_trip(
         &record(
@@ -164,6 +171,7 @@ fn transcript_records_keep_their_wire_shape() {
                 attachments: vec![],
                 source: UserSource::Answer,
                 answers_call: Some("call_1".into()),
+                config: None,
             },
         ),
         json!({"seq": 3, "at_ms": 1_764_000_000_000_i64,

@@ -274,6 +274,7 @@ mod tests {
             attachments: vec![],
             source,
             answers_call: None,
+            config: None,
         }
     }
 
@@ -324,6 +325,7 @@ mod tests {
                 attachments: vec![],
                 source: UserSource::Answer,
                 answers_call: Some("b".into()),
+                config: None,
             },
             user("also check logs", UserSource::Interjection),
             assistant("done", true),
@@ -380,6 +382,7 @@ mod tests {
                 attachments: vec!["a.txt".into()],
                 source: UserSource::User,
                 answers_call: None,
+                config: None,
             },
         ]);
         let messages = messages(&records, &resolve, 0).unwrap();
@@ -458,6 +461,7 @@ mod compaction_tests {
                 attachments: vec![],
                 source: contract::UserSource::User,
                 answers_call: None,
+                config: None,
             }),
             record(RecordBody::Assistant {
                 thinking: vec![],

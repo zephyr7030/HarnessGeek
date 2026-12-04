@@ -407,6 +407,7 @@ fn a_recorded_question_with_cut_off_arguments_is_recovered_not_awaited() {
                 attachments: vec![],
                 source: UserSource::User,
                 answers_call: None,
+                config: None,
             },
         },
         TranscriptRecord {

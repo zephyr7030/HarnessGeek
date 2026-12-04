@@ -29,6 +29,10 @@ pub enum RecordBody {
         /// The `ask_user` call this record answers; present exactly when `source` is `answer`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers_call: Option<String>,
+        /// Run configuration captured when this record opened a turn; absent on interjections,
+        /// answers, and transcripts written before D15.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<TurnRunConfig>,
     },
     Assistant {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -75,6 +79,16 @@ pub enum RecordBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurnRunConfig {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

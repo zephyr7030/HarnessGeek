@@ -1673,6 +1673,7 @@ fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
                 attachments: vec![photo.into(), file.into(), "/screen.png".into()],
                 source: UserSource::User,
                 answers_call: None,
+                config: None,
             },
         )
         .unwrap()
@@ -1851,6 +1852,7 @@ fn stopping_manual_compaction_keeps_the_transcript_intact() {
                     attachments: Vec::new(),
                     source: UserSource::User,
                     answers_call: None,
+                    config: None,
                 },
             )
             .unwrap();
@@ -1884,4 +1886,342 @@ fn stopping_manual_compaction_keeps_the_transcript_intact() {
     assert_eq!(snapshot(), before);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
+    use std::io::{Read, Write};
+    use std::sync::{Condvar, Mutex as StdMutex};
+
+    let dir = scratch();
+    let gate = Arc::new((StdMutex::new(false), Condvar::new()));
+    let hit_count = Arc::new(StdMutex::new(0usize));
+    let captured = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let gate_srv = Arc::clone(&gate);
+    let hits_srv = Arc::clone(&hit_count);
+    let cap_srv = Arc::clone(&captured);
+    std::thread::spawn(move || {
+        // Answer holder turns, S5 turns, and background title-generation requests until dropped.
+        loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let gate_c = Arc::clone(&gate_srv);
+            let hits_c = Arc::clone(&hits_srv);
+            let cap_c = Arc::clone(&cap_srv);
+            std::thread::spawn(move || {
+                let mut received = Vec::new();
+                let mut buffer = [0_u8; 65536];
+                let body_text = loop {
+                    let read = stream.read(&mut buffer).unwrap();
+                    assert_ne!(read, 0);
+                    received.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break text[end + 4..].to_owned();
+                        }
+                    }
+                };
+                let parsed: Value = serde_json::from_str(&body_text).unwrap();
+                let is_holder = body_text.contains("\"hold-slot\"");
+                if is_holder {
+                    {
+                        let mut count = hits_c.lock().unwrap();
+                        *count += 1;
+                    }
+                    let (lock, cvar) = &*gate_c;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = cvar.wait(open).unwrap();
+                    }
+                } else if !body_text.contains("Return only a short title") {
+                    cap_c.lock().unwrap().push((body_text, parsed));
+                }
+                let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                    sse.len()
+                )
+                .unwrap();
+            });
+        }
+    });
+
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "agents.save",
+        json!({"text": "---\nname: alpha\n---\nALPHA_PROMPT_MARKER\n"}),
+    )
+    .unwrap();
+    call(
+        "agents.save",
+        json!({"text": "---\nname: beta\n---\nBETA_PROMPT_MARKER\n"}),
+    )
+    .unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [
+                {"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+                {"name": "pro", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+            ],
+        }]}),
+    )
+    .unwrap();
+
+    // Occupy all 4 concurrency slots.
+    for _ in 0..4 {
+        let holder = call("sessions.create", json!({"agent": "alpha", "model": "ds/flash"}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        call("chat.send", json!({"id": holder, "text": "hold-slot"})).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while *hit_count.lock().unwrap() < 4 {
+        assert!(Instant::now() < deadline, "holder turns did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Enqueue S5 with alpha + ds/flash + thinking=true.
+    let s5 = call("sessions.create", json!({"agent": "alpha", "model": "ds/flash"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("sessions.configure", json!({"id": s5, "thinking": true})).unwrap();
+    call("chat.send", json!({"id": s5, "text": "queued-turn"})).unwrap();
+
+    // Verify admitted config was captured immediately on the opening user record.
+    let snap = call("session.snapshot", json!({"id": s5})).unwrap();
+    assert_eq!(
+        snap["records"][0]["body"]["config"],
+        json!({"agent": "alpha", "model": "ds/flash", "thinking": true})
+    );
+
+    // Reconfigure S5 while it is still queued waiting for a permit.
+    call(
+        "sessions.configure",
+        json!({"id": s5, "agent": "beta", "model": "ds/pro", "thinking": false}),
+    )
+    .unwrap();
+
+    // Release the 4 slots and wait for S5 to finish its queued turn.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    wait_idle(&host);
+
+    // Now start a second turn on S5; it should pick up the new configuration.
+    call("chat.send", json!({"id": s5, "text": "next-turn"})).unwrap();
+    wait_idle(&host);
+
+    let reqs = captured.lock().unwrap();
+    assert_eq!(reqs.len(), 2, "expected 2 S5 requests, got {}", reqs.len());
+    assert_eq!(reqs[0].1["model"], "flash");
+    assert_eq!(reqs[0].1["thinking"], json!({"type": "enabled"}));
+    assert!(reqs[0].0.contains("ALPHA_PROMPT_MARKER"));
+
+    assert_eq!(reqs[1].1["model"], "pro");
+    assert_eq!(reqs[1].1["thinking"], json!({"type": "disabled"}));
+    assert!(reqs[1].0.contains("BETA_PROMPT_MARKER"));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
+    use agent::store::SessionStore;
+    use contract::{RecordBody, UserSource};
+
+    let dir = scratch();
+    let (release, hold) = std::sync::mpsc::channel();
+    let ask_sse = vec![
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"q1","function":{"name":"ask_user","arguments":"{\"question\":\"Pick?\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "[DONE]",
+    ];
+    let ok_sse = vec![
+        r#"{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}"#,
+        "[DONE]",
+    ];
+    let (base_url, bodies) = serve_script(
+        vec![ask_sse, ok_sse.clone(), ok_sse.clone(), ok_sse],
+        None,
+        Some(hold),
+    );
+    let host = AgentHost::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Arc::new(FakeRuntime {
+            calls: Mutex::default(),
+        }),
+        Arc::new(Device),
+        Arc::new(Sink::default()),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
+    call(
+        "agents.save",
+        json!({"text": "---\nname: alpha\n---\nALPHA_MARKER\n"}),
+    )
+    .unwrap();
+    call(
+        "agents.save",
+        json!({"text": "---\nname: beta\n---\nBETA_MARKER\n"}),
+    )
+    .unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [
+                {"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+                {"name": "pro", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000},
+            ],
+        }]}),
+    )
+    .unwrap();
+
+    // 1) Start turn with alpha + ds/flash + thinking=true.
+    let s1 = call("sessions.create", json!({"agent": "alpha", "model": "ds/flash"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("sessions.configure", json!({"id": s1, "thinking": true})).unwrap();
+    call("chat.send", json!({"id": s1, "text": "ask me"})).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bodies.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "first request never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Reconfigure session while the turn is running (before it pauses in Waiting).
+    call(
+        "sessions.configure",
+        json!({"id": s1, "agent": "beta", "model": "ds/pro", "thinking": false}),
+    )
+    .unwrap();
+    release.send(()).unwrap();
+    wait_idle(&host);
+    assert_eq!(
+        call("session.snapshot", json!({"id": s1})).unwrap()["state"],
+        "waiting"
+    );
+
+    // Answering the waiting question must still use the opening turn's config (alpha/flash/true).
+    call("chat.answer", json!({"id": s1, "text": "Yes"})).unwrap();
+    wait_idle(&host);
+
+    // Once the turn completes, a brand new turn uses the reconfigured meta (beta/pro/false).
+    call("chat.send", json!({"id": s1, "text": "after-wait"})).unwrap();
+    wait_idle(&host);
+
+    // 2) Legacy transcript without `config` falls back to session meta when answering.
+    let store = SessionStore::new(&dir.join("data"));
+    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+        "title": "Legacy",
+        "agent": "beta",
+        "model": "ds/pro",
+        "thinking": false,
+        "created_ms": 1,
+    }))
+    .unwrap();
+    let s2 = store.create(&legacy_meta).unwrap();
+    {
+        let mut transcript = store.open_transcript(&s2).unwrap();
+        transcript
+            .append(
+                1,
+                None,
+                RecordBody::User {
+                    text: "legacy open".into(),
+                    attachments: Vec::new(),
+                    source: UserSource::User,
+                    answers_call: None,
+                    config: None,
+                },
+            )
+            .unwrap();
+        transcript
+            .append(
+                2,
+                Some("ds/flash".into()),
+                RecordBody::Assistant {
+                    thinking: Vec::new(),
+                    text: String::new(),
+                    complete: true,
+                    thinking_ms: None,
+                    usage: None,
+                },
+            )
+            .unwrap();
+        transcript
+            .append(
+                3,
+                Some("ds/flash".into()),
+                RecordBody::ToolCall {
+                    call_id: "q_old".into(),
+                    tool: "ask_user".into(),
+                    arguments: json!({"question": "Old?"}),
+                },
+            )
+            .unwrap();
+    }
+    call(
+        "chat.answer",
+        json!({"id": s2.as_str(), "text": "Legacy answer", "call_id": "q_old"}),
+    )
+    .unwrap();
+    wait_idle(&host);
+
+    let sent = bodies.lock().unwrap();
+    assert_eq!(sent.len(), 4, "expected 4 requests, got {}", sent.len());
+    let req1: Value = serde_json::from_str(&sent[1]).unwrap();
+    assert_eq!(req1["model"], "flash");
+    assert_eq!(req1["thinking"], json!({"type": "enabled"}));
+    assert!(sent[1].contains("ALPHA_MARKER"));
+
+    let req2: Value = serde_json::from_str(&sent[2]).unwrap();
+    assert_eq!(req2["model"], "pro");
+    assert_eq!(req2["thinking"], json!({"type": "disabled"}));
+    assert!(sent[2].contains("BETA_MARKER"));
+
+    let req3: Value = serde_json::from_str(&sent[3]).unwrap();
+    assert_eq!(req3["model"], "pro");
+    assert_eq!(req3["thinking"], json!({"type": "disabled"}));
+    assert!(sent[3].contains("BETA_MARKER"));
+
+    drop(host);
+    let _ = std::fs::remove_dir_all(dir);
 }
