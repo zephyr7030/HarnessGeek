@@ -1,0 +1,36 @@
+{
+  "name": "harnessgeek-chat-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "clsx": "2.1.1",
+    "katex": "0.16.22",
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm": "3.1.0",
+    "mdast-util-math": "3.0.0",
+    "micromark-extension-gfm": "3.0.0",
+    "micromark-extension-llm-math": "3.1.0",
+    "prismjs": "1.30.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/katex": "0.16.8",
+    "@types/mdast": "4.0.4",
+    "@types/node": "24.19.4",
+    "@types/prismjs": "1.26.6",
+    "@types/react": "18.3.32",
+    "@types/react-dom": "18.3.7",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

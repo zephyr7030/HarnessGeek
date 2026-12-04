@@ -211,4 +211,6 @@
     <string name="notice_question">智能体正在等待你的回答</string>
     <string name="notice_completed">本轮对话已完成</string>
     <string name="notice_failed">本轮对话出错</string>
+    <string name="chat_web_error">对话视图渲染失败</string>
+    <string name="chat_web_reload">重载</string>
 </resources>

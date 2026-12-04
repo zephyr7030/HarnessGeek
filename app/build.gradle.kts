@@ -5,6 +5,15 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.provider.Property
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.DefaultTask
+import javax.inject.Inject
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.process.ExecOperations
 import java.io.File
 import java.net.URI
 import java.net.HttpURLConnection
@@ -100,6 +109,7 @@ android {
 
     sourceSets.named("main") {
         assets.srcDir(layout.buildDirectory.dir("generated/productInfoAssets").get().asFile)
+        assets.srcDir(layout.buildDirectory.dir("generated/chatWeb").get().asFile)
     }
 }
 
@@ -111,6 +121,7 @@ kotlin {
 
 dependencies {
     implementation(project(":ui-common"))
+    implementation(libs.androidx.webkit)
     implementation(libs.compose.material.icons.extended)
     implementation(libs.navigation3.runtime)
     implementation(libs.navigation3.ui)
@@ -121,6 +132,57 @@ dependencies {
     testImplementation(libs.junit4)
 }
 
+@DisableCachingByDefault(because = "Runs npm ci against web/chat lockfile")
+abstract class BuildChatWebTask @Inject constructor(
+    private val execOperations: ExecOperations,
+) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val buildConfigs: ConfigurableFileCollection
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:InputDirectory
+    abstract val webRootDir: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val workDir = webRootDir.get().asFile
+        val outChatDir = outputDir.get().asFile.resolve("chat")
+        val isWindows = System.getProperty("os.name").lowercase().contains("win")
+        val npm = if (isWindows) "npm.cmd" else "npm"
+        execOperations.exec {
+            workingDir = workDir
+            commandLine(npm, "ci")
+        }
+        execOperations.exec {
+            workingDir = workDir
+            commandLine("node", "build.mjs", "--outdir=${outChatDir.absolutePath}")
+        }
+    }
+}
+
+val buildChatWeb by tasks.registering(BuildChatWebTask::class) {
+    group = "build"
+    description = "Builds the chat WebView assets from web/chat."
+    val webDir = rootProject.file("web/chat")
+    webRootDir.set(webDir)
+    sourceDir.set(webDir.resolve("src"))
+    buildConfigs.from(
+        webDir.resolve("package.json"),
+        webDir.resolve("package-lock.json"),
+        webDir.resolve("tsconfig.json"),
+        webDir.resolve("build.mjs"),
+        webDir.resolve(".node-version"),
+    )
+    outputDir.set(layout.buildDirectory.dir("generated/chatWeb"))
+}
+
 // Licenses and third-party notices ship from the same provenance the release checks use.
 val copyProductInfoAssets by tasks.registering(Copy::class) {
     from(rootProject.file("tools/third-party-direct.tsv"))
@@ -128,7 +190,10 @@ val copyProductInfoAssets by tasks.registering(Copy::class) {
     into(layout.buildDirectory.dir("generated/productInfoAssets"))
 }
 
-tasks.named("preBuild").configure { dependsOn(copyProductInfoAssets) }
+tasks.named("preBuild").configure {
+    dependsOn(copyProductInfoAssets)
+    dependsOn(buildChatWeb)
+}
 
 val sdkPath = androidComponents.sdkComponents.sdkDirectory.get().asFile
 val ndkPath = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath

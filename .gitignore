@@ -4,6 +4,8 @@
 local.properties
 **/build/
 rust/target/
+node_modules/
+web/chat/dist/
 *.apk
 *.aab
 *.zip

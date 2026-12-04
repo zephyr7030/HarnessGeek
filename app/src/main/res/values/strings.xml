@@ -217,4 +217,6 @@
     <string name="notice_question">The agent is waiting for your answer</string>
     <string name="notice_completed">The turn is complete</string>
     <string name="notice_failed">The turn ended with an error</string>
+    <string name="chat_web_error">Chat view failed to render</string>
+    <string name="chat_web_reload">Reload</string>
 </resources>

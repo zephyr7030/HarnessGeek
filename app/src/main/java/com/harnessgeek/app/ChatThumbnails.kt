@@ -47,36 +47,55 @@ internal sealed interface Thumbnail {
 private const val THUMBNAIL_EDGE_PX = 384
 private const val THUMBNAIL_TIMEOUT_MILLIS = 15_000L
 
+internal sealed interface SessionImageBytes {
+    data class Ready(val bytes: ByteArray) : SessionImageBytes
+    data object NotFound : SessionImageBytes
+    data class Unavailable(val reason: String? = null) : SessionImageBytes
+}
+
 internal class ChatThumbnailReader(private val connection: DaemonConnection) {
     // Several images can enter composition together when a folded group opens.
     private val slots = Semaphore(2)
 
-    suspend fun load(owner: ChatImageOwner, seq: Long, index: Int): Thumbnail = withContext(Dispatchers.IO) {
+    suspend fun readRaw(sessionId: String, seq: Long, index: Int): SessionImageBytes = withContext(Dispatchers.IO) {
         slots.withPermit {
             withTimeoutOrNull(THUMBNAIL_TIMEOUT_MILLIS) {
                 try {
-                    val bytes = read(owner.sessionId, seq, index)
-                    val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                        val size = info.size
-                        val edge = maxOf(size.width, size.height)
-                        if (edge > THUMBNAIL_EDGE_PX) {
-                            val scale = THUMBNAIL_EDGE_PX.toFloat() / edge
-                            decoder.setTargetSize(
-                                (size.width * scale).toInt().coerceAtLeast(1),
-                                (size.height * scale).toInt().coerceAtLeast(1),
-                            )
-                        }
-                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    }
-                    Thumbnail.Ready(bitmap.asImageBitmap())
+                    SessionImageBytes.Ready(read(sessionId, seq, index))
                 } catch (error: LinkRefusal) {
-                    if (error.code == "NOT_FOUND") Thumbnail.Cleared else Thumbnail.Unavailable(error.reason)
+                    if (error.code == "NOT_FOUND") SessionImageBytes.NotFound else SessionImageBytes.Unavailable(error.reason)
                 } catch (error: IOException) {
-                    Thumbnail.Unavailable(error.localizedMessage)
+                    SessionImageBytes.Unavailable(error.localizedMessage)
                 } catch (error: IllegalArgumentException) {
-                    Thumbnail.Unavailable(error.localizedMessage)
+                    SessionImageBytes.Unavailable(error.localizedMessage)
                 }
-            } ?: Thumbnail.Unavailable()
+            } ?: SessionImageBytes.Unavailable()
+        }
+    }
+
+    suspend fun load(owner: ChatImageOwner, seq: Long, index: Int): Thumbnail = withContext(Dispatchers.IO) {
+        when (val result = readRaw(owner.sessionId, seq, index)) {
+            is SessionImageBytes.Ready -> try {
+                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(result.bytes))) { decoder, info, _ ->
+                    val size = info.size
+                    val edge = maxOf(size.width, size.height)
+                    if (edge > THUMBNAIL_EDGE_PX) {
+                        val scale = THUMBNAIL_EDGE_PX.toFloat() / edge
+                        decoder.setTargetSize(
+                            (size.width * scale).toInt().coerceAtLeast(1),
+                            (size.height * scale).toInt().coerceAtLeast(1),
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                Thumbnail.Ready(bitmap.asImageBitmap())
+            } catch (error: IOException) {
+                Thumbnail.Unavailable(error.localizedMessage)
+            } catch (error: IllegalArgumentException) {
+                Thumbnail.Unavailable(error.localizedMessage)
+            }
+            SessionImageBytes.NotFound -> Thumbnail.Cleared
+            is SessionImageBytes.Unavailable -> Thumbnail.Unavailable(result.reason)
         }
     }
 

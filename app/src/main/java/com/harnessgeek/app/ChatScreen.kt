@@ -329,10 +329,14 @@ private fun ChatPage(
         // The input floats over the conversation, which scrolls on beneath it: only its own
         // rounded shape is drawn, so the messages show around its corners.
         var inputHeight by remember { mutableIntStateOf(0) }
-        val inputSpace = with(LocalDensity.current) { inputHeight.toDp() }
+        val density = LocalDensity.current
+        val inputSpace = with(density) { inputHeight.toDp() }
         // The list and the input take the keyboard's room from one source in the same layout
-        // pass, so they move together; the list's padding covers only the input itself.
+        // pass, so they move together; the WebView keeps a fixed viewport and receives insets.
         val keyboard = rememberKeyboardInset()
+        val webBottomInsetCssPx by remember(keyboard, density) {
+            derivedStateOf { (inputHeight + keyboard.bottom(density)) / density.density }
+        }
         // How far a swipe has pulled the conversation aside; the new one follows it in.
         val offset = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
@@ -390,25 +394,38 @@ private fun ChatPage(
                     }
                 },
         ) {
-            val calculated by viewModel.rows.collectAsStateWithLifecycle()
-            val rows = calculated.takeIf { it.view == state.view } ?: ConversationRows()
             val timeline = state.timeline
             val transient = remember(timeline.streaming, timeline.pending) { timeline.transientItems() }
+            val showEmpty = timeline.records.isEmpty() && transient.isEmpty() && !state.loading
             Box(
                 Modifier
                     .fillMaxSize()
-                    .keyboardPadding(keyboard)
                     .graphicsLayer {
                         translationX = offset.value
                         alpha = shown.value
                     },
             ) {
-                if (timeline.records.isEmpty() && transient.isEmpty() && !state.loading) {
+                ChatWebView(
+                    viewModel = viewModel,
+                    state = state,
+                    bottomInsetCssPx = webBottomInsetCssPx,
+                    visible = !showEmpty,
+                    onOpenDiff = openDiff,
+                    onAnswerOther = { answerFocus++ },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (showEmpty) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .keyboardPadding(keyboard)
+                        .graphicsLayer {
+                            translationX = offset.value
+                            alpha = shown.value
+                        },
+                ) {
                     EmptyChat(Modifier.padding(bottom = inputSpace))
-                } else {
-                    key(state.view) {
-                        Conversation(rows, transient, state, viewModel, openDiff, inputSpace) { answerFocus++ }
-                    }
                 }
             }
             if (pulling && !state.emptyNewChat) {
