@@ -27,11 +27,18 @@ struct QueuedNotice {
 impl NoticeQueue {
     pub(crate) fn start(
         frontend: Arc<ReverseFrontend>,
+        identity: ModuleIdentity,
         permits: impl Fn(&SessionNotification) -> Result<bool, DomainError> + Send + 'static,
     ) -> Self {
         let (queue, notices) = mpsc::sync_channel::<QueuedNotice>(QUEUE_CAPACITY);
         let worker = Arc::clone(&frontend);
         thread::spawn(move || {
+            if let Err(error) = grant_frontend_permission(identity) {
+                eprintln!(
+                    "harnessgeekd: cannot grant frontend notification permission: {}",
+                    error.reason
+                );
+            }
             for task in notices {
                 if let Err(error) = deliver(&worker, &task.notice, &permits) {
                     eprintln!(

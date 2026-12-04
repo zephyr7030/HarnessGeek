@@ -234,7 +234,7 @@ impl Daemon {
             self.identity,
             Arc::clone(&self.pusher),
         ));
-        let notices = NoticeQueue::start(Arc::clone(&frontend), move |notice| {
+        let notices = NoticeQueue::start(Arc::clone(&frontend), self.identity, move |notice| {
             let Some(daemon) = daemon.upgrade() else {
                 return Ok(false);
             };
@@ -258,21 +258,6 @@ impl Daemon {
             }),
         )?;
         let _ = self.agent.set(Arc::clone(&agent));
-
-        let identity = self.identity;
-        if let Err(error) = thread::Builder::new()
-            .name("grant-frontend-notif".to_owned())
-            .spawn(move || {
-                if let Err(error) = grant_frontend_permission(identity) {
-                    eprintln!(
-                        "harnessgeekd: cannot grant frontend notification permission: {}",
-                        error.reason
-                    );
-                }
-            })
-        {
-            eprintln!("harnessgeekd: cannot start frontend notification permission check: {error}");
-        }
         let mut idle = IdlePeriod::default();
         let mut last_lifecycle: Option<LifecycleSnapshot> = None;
         let mut ready = false;

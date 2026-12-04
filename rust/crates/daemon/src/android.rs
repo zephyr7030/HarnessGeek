@@ -99,16 +99,16 @@ impl HelperConnection {
         request: &Value,
         claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
+        let mut stream = self
+            .stream
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
         if let Some(claim) = claim {
             claim.checkpoint()?;
         }
         if self.is_broken() {
             return Err(helper_unavailable());
         }
-        let mut stream = self
-            .stream
-            .lock()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
         let exchange = (|| {
             stream
                 .set_write_timeout(Some(HELPER_OPERATION_TIMEOUT))
@@ -612,5 +612,38 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
                 .map_err(clean),
             _ => Err(stale()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, sync::mpsc};
+
+    #[test]
+    fn a_request_waiting_on_a_broken_connection_cannot_consume_a_stale_reply() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let connection = Arc::new(
+            HelperConnection::new(stream, Arc::new(crate::recycle::Recycle::default())).unwrap(),
+        );
+        let inflight = connection.stream.lock().unwrap();
+        let (entered, waiting) = mpsc::sync_channel(0);
+        let worker = {
+            let connection = Arc::clone(&connection);
+            thread::spawn(move || {
+                entered.send(()).unwrap();
+                connection.request(&serde_json::json!({"operation": "display_snapshot"}))
+            })
+        };
+        waiting.recv().unwrap();
+        send_json(&mut peer, &serde_json::json!({"ok": true, "result": "stale reply"})).unwrap();
+        connection.broken.store(true, Ordering::Release);
+        drop(inflight);
+
+        let error = worker.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::CapabilityUnavailable);
+        let error = peer.read(&mut [0]).unwrap_err();
+        assert!(matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut));
     }
 }
