@@ -174,6 +174,77 @@ pub struct Stream {
     usage: Option<Usage>,
 }
 
+const DSML_TOKEN: &str = "\u{FF5C}DSML\u{FF5C}";
+
+/// Strips leaked DeepSeek internal DSML markers (`<｜DSML｜...>`) from text or command arguments.
+fn strip_dsml(text: &str) -> String {
+    if !text.contains(DSML_TOKEN) {
+        return text.to_owned();
+    }
+    let mut cut = text.len();
+    for marker in [
+        "<\u{FF5C}DSML\u{FF5C}function_calls",
+        "</\u{FF5C}DSML\u{FF5C}function_calls",
+        "<\u{FF5C}DSML\u{FF5C}invoke",
+        "</\u{FF5C}DSML\u{FF5C}invoke",
+        "\u{FF5C}DSML\u{FF5C}function_calls",
+        "\u{FF5C}DSML\u{FF5C}invoke",
+    ] {
+        if let Some(pos) = text.find(marker) {
+            cut = cut.min(pos);
+        }
+    }
+    let head = &text[..cut];
+    let mut cleaned = String::with_capacity(head.len());
+    let mut rest = head;
+    while let Some(tok) = rest.find(DSML_TOKEN) {
+        let prefix = &rest[..tok];
+        let tag_start = prefix
+            .rfind('<')
+            .filter(|&i| !prefix[i..].contains('\n') && !prefix[i..].contains('>'))
+            .unwrap_or(tok);
+        cleaned.push_str(&rest[..tag_start]);
+        let after_tok = &rest[tok + DSML_TOKEN.len()..];
+        if let Some(gt) = after_tok.find('>') {
+            rest = &after_tok[gt + 1..];
+        } else if let Some(nl) = after_tok.find('\n') {
+            rest = &after_tok[nl..];
+        } else {
+            rest = "";
+        }
+    }
+    cleaned.push_str(rest);
+    cleaned.trim_end().to_owned()
+}
+
+fn clean_dsml_in_value(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if text.contains(DSML_TOKEN) {
+                *text = strip_dsml(text);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(clean_dsml_in_value),
+        Value::Object(map) => map.values_mut().for_each(clean_dsml_in_value),
+        _ => {}
+    }
+}
+
+fn clean_dsml_arguments(raw: &str) -> Value {
+    let mut parsed = parse_arguments(raw);
+    if parsed.is_object() {
+        clean_dsml_in_value(&mut parsed);
+        return parsed;
+    }
+    if raw.contains(DSML_TOKEN) {
+        let stripped = strip_dsml(raw);
+        let mut retried = parse_arguments(&stripped);
+        clean_dsml_in_value(&mut retried);
+        return retried;
+    }
+    parsed
+}
+
 impl Stream {
     fn completion(&mut self, thinking_ms: Option<u64>) -> Completion {
         let thinking = if self.reasoning.is_empty() {
@@ -186,14 +257,14 @@ impl Stream {
         };
         Completion {
             thinking,
-            text: std::mem::take(&mut self.text),
+            text: strip_dsml(&std::mem::take(&mut self.text)),
             tool_calls: self
                 .calls
                 .drain(..)
                 .map(|call| super::ToolCall {
                     id: call.id,
                     name: call.name,
-                    arguments: parse_arguments(&call.arguments),
+                    arguments: clean_dsml_arguments(&call.arguments),
                 })
                 .collect(),
             usage: self.usage,
@@ -534,6 +605,34 @@ mod tests {
         assert_eq!(
             stream.finish(None).unwrap().tool_calls[0].arguments,
             json!("{oops")
+        );
+    }
+
+    #[test]
+    fn leaked_dsml_markers_are_stripped_from_commands_and_text() {
+        let mut stream = Stream::default();
+        feed(
+            &mut stream,
+            &[
+                r#"{"choices":[{"index":0,"delta":{"content":"Done\n<｜DSML｜function_calls><｜DSML｜invoke name=\"x\"></｜DSML｜invoke>"}}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"uname -a | grep Linux\\n<｜DSML｜function_calls><｜DSML｜invoke name=\\\"read\\\">\"}}"}}]}}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"c2","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"id</｜DSML｜parameter>\"}}"}}]}}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"c3","function":{"name":"command","arguments":"{\"action\":\"run\",\"input\":{\"command\":\"echo hi\"}}<｜DSML｜invoke name=\"extra\">"}}]},"finish_reason":"tool_calls"}]}"#,
+            ],
+        );
+        let completion = stream.finish(None).unwrap();
+        assert_eq!(completion.text, "Done");
+        assert_eq!(
+            completion.tool_calls[0].arguments,
+            json!({"action": "run", "input": {"command": "uname -a | grep Linux"}})
+        );
+        assert_eq!(
+            completion.tool_calls[1].arguments,
+            json!({"action": "run", "input": {"command": "id"}})
+        );
+        assert_eq!(
+            completion.tool_calls[2].arguments,
+            json!({"action": "run", "input": {"command": "echo hi"}})
         );
     }
 }
