@@ -171,5 +171,15 @@ class ChatModelTest {
         val custom = analyzeProviderUrl("https://proxy.example.com/custom/chat/completions", "openai")
         assertEquals("https://proxy.example.com/custom", custom.normalizedUrl)
         assertNull(custom.detectedProtocol)
+
+        val dsAnthropic = analyzeProviderUrl("https://api.deepseek.com/anthropic/v1/messages")
+        assertEquals("https://api.deepseek.com/anthropic", dsAnthropic.normalizedUrl)
+        assertEquals("anthropic", dsAnthropic.detectedProtocol)
+        assertEquals("DeepSeek", dsAnthropic.recognizedVendor)
+
+        val zenAnthropic = analyzeProviderUrl("https://opencode.ai/inference/anthropic/v1/messages")
+        assertEquals("https://opencode.ai/inference/anthropic", zenAnthropic.normalizedUrl)
+        assertEquals("anthropic", zenAnthropic.detectedProtocol)
+        assertEquals("OpenCode Zen", zenAnthropic.recognizedVendor)
     }
 }

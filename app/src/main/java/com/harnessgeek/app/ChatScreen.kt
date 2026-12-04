@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable

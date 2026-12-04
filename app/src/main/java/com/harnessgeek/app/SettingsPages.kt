@@ -533,10 +533,14 @@ internal fun analyzeProviderUrl(raw: String, currentProtocol: String = "openai")
     val host = uri?.host?.lowercase().orEmpty()
     val rawPath = uri?.path?.lowercase().orEmpty()
 
+    val anthropicPath = "/anthropic" in rawPath || rawPath.endsWith("/messages") || rawPath.endsWith("/complete")
     val (detectedProtocol, vendor) = when {
-        host == "opencode.ai" && "/go/" in rawPath -> "openai" to "OpenCode Go"
-        host == "opencode.ai" -> "openai" to "OpenCode Zen"
-        host == "api.deepseek.com" || host.endsWith(".deepseek.com") -> "openai" to "DeepSeek"
+        host == "opencode.ai" && "/go/" in rawPath ->
+            (if (anthropicPath) "anthropic" else "openai") to "OpenCode Go"
+        host == "opencode.ai" ->
+            (if (anthropicPath) "anthropic" else "openai") to "OpenCode Zen"
+        host == "api.deepseek.com" || host.endsWith(".deepseek.com") ->
+            (if (anthropicPath) "anthropic" else "openai") to "DeepSeek"
         host == "api.openai.com" || host.endsWith(".openai.com") -> "openai" to "OpenAI"
         host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "openai" to "OpenRouter"
         host == "api.groq.com" -> "openai" to "OpenAI"
@@ -758,10 +762,16 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                                 if (active) {
                                     selectedPreset = null
                                 } else {
+                                    val changed = selectedPreset != preset.name
                                     selectedPreset = preset.name
                                     name = preset.name
                                     baseUrl = preset.url
                                     recognizedVendor = null
+                                    if (changed) {
+                                        models.clear()
+                                        offered = null
+                                        fetchFailure = null
+                                    }
                                     switchProtocol(preset.protocol, clearRecognition = true)
                                 }
                             },
@@ -912,8 +922,8 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                                     Text(stringResource(if (allChosen) R.string.provider_clear_selection else R.string.provider_select_all))
                                 }
                             }
-                            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-                                list.forEach { candidate ->
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
+                                items(list, key = { it.name }) { candidate ->
                                     val checked = models.any { it.name == candidate.name }
                                     val toggle: () -> Unit = {
                                         if (checked) models.removeAll { it.name == candidate.name }
