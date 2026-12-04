@@ -152,11 +152,15 @@ data class Timeline(
                 listOfNotNull(candidates.firstOrNull { it.text == body.text })
             } else {
                 var end = 0
+                var first = true
                 candidates.filter { it.interjection }.takeWhile { message ->
-                    val start = if (end == 0) 0 else end + 2
-                    val separatorMatches = end == 0 || body.text.startsWith("\n\n", end)
+                    val start = if (first) 0 else end + 2
+                    val separatorMatches = first || body.text.startsWith("\n\n", end)
                     val matches = separatorMatches && body.text.startsWith(message.text, start)
-                    if (matches) end = start + message.text.length
+                    if (matches) {
+                        end = start + message.text.length
+                        first = false
+                    }
                     matches
                 }.takeIf { end == body.text.length }.orEmpty()
             }

@@ -262,12 +262,14 @@ function matchArrivedPending(
     return match ? new Set([match.id]) : new Set();
   }
   let end = 0;
+  let first = true;
   const matched: number[] = [];
   for (const message of candidates.filter((item) => item.interjection)) {
-    const start = end === 0 ? 0 : end + 2;
-    const separatorMatches = end === 0 || body.text.startsWith("\n\n", end);
+    const start = first ? 0 : end + 2;
+    const separatorMatches = first || body.text.startsWith("\n\n", end);
     if (!separatorMatches || !body.text.startsWith(message.text, start)) break;
     end = start + message.text.length;
+    first = false;
     matched.push(message.id);
   }
   return end === body.text.length ? new Set(matched) : new Set();

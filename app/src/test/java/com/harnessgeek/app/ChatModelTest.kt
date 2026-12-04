@@ -88,6 +88,16 @@ class ChatModelTest {
             """{"seq":3,"at_ms":0,"body":{"kind":"user","text":"first\n\nsecond","source":"answer","answers_call":"q"}}""",
         ))
         assertTrue(answered.pending.isEmpty())
+
+        val blankFirstWaiting = timeline(
+            """{"seq":1,"at_ms":0,"body":{"kind":"user","text":"go","source":"user"}}""",
+            """{"seq":2,"at_ms":0,"body":{"kind":"tool_call","call_id":"q","tool":"ask_user","arguments":{"action":"ask","input":{"question":"Which?"}}}}""",
+        ).withPending(PendingMessage(1, "", listOf("a.png"), 1, true))
+            .withPending(PendingMessage(2, "follow-up", emptyList(), 1, true))
+        val blankFirstAnswered = blankFirstWaiting.withRecord(record(
+            """{"seq":3,"at_ms":0,"body":{"kind":"user","text":"\n\nfollow-up","attachments":["a.png"],"source":"answer","answers_call":"q"}}""",
+        ))
+        assertTrue(blankFirstAnswered.pending.isEmpty())
     }
 
     @Test
