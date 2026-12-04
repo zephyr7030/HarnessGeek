@@ -326,8 +326,9 @@ impl ArtifactStore {
 
     pub fn metadata(&self, artifact_ref: &str) -> Result<ArtifactMetadata, DomainError> {
         self.path_for_ref(artifact_ref)?;
-        let state = self.state_store.load(&self.lease)?;
-        state
+        let snapshot = self.state_store.load_snapshot(&self.lease)?;
+        snapshot
+            .state
             .artifact_manifest
             .iter()
             .find(|record| record.artifact_ref == artifact_ref)
@@ -347,8 +348,8 @@ impl ArtifactStore {
     }
 
     pub fn reconcile(&self) -> Result<ArtifactReconciliation, DomainError> {
-        let state = self.state_store.load(&self.lease)?;
-        let manifest = &state.artifact_manifest;
+        let snapshot = self.state_store.load_snapshot(&self.lease)?;
+        let manifest = &snapshot.state.artifact_manifest;
         let expected = manifest
             .iter()
             .map(|record| {
@@ -508,13 +509,13 @@ impl RuntimeArtifactPort {
         })?;
         let id = UuidV4::parse(uuid::Uuid::new_v4().to_string())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))?;
-        let mut state = self.state_store.load(&self.lease)?;
+        let mut snapshot = self.state_store.load_snapshot(&self.lease)?;
         let mut owner = execution_id
-            .map(|execution_id| Self::resolve_execution_owner(&state, execution_id))
+            .map(|execution_id| Self::resolve_execution_owner(&snapshot.state, execution_id))
             .transpose()?;
-        let eligible = Self::eligible_terminal_refs(&state);
+        let eligible = Self::eligible_terminal_refs(&snapshot.state);
         let admission = plan_artifact_admission(
-            &state.artifact_manifest,
+            &snapshot.state.artifact_manifest,
             kind,
             bytes.len() as u64,
             created_at_ms,
@@ -522,7 +523,7 @@ impl RuntimeArtifactPort {
         )?;
         if !admission.evict.is_empty() {
             let evict = admission.evict.clone();
-            self.commit_manifest(state.store_revision, |candidate| {
+            self.commit_manifest(snapshot.state.store_revision, |candidate| {
                 candidate
                     .artifact_manifest
                     .retain(|item| !evict.contains(&item.artifact_ref));
@@ -531,9 +532,9 @@ impl RuntimeArtifactPort {
             for artifact_ref in &admission.evict {
                 self.store.delete(artifact_ref)?;
             }
-            state = self.state_store.load(&self.lease)?;
+            snapshot = self.state_store.load_snapshot(&self.lease)?;
             owner = execution_id
-                .map(|execution_id| Self::resolve_execution_owner(&state, execution_id))
+                .map(|execution_id| Self::resolve_execution_owner(&snapshot.state, execution_id))
                 .transpose()?;
         }
         let publish = ArtifactPublish {
@@ -555,7 +556,7 @@ impl RuntimeArtifactPort {
             request_id: owner.as_ref().map(|owner| owner.request_id.clone()),
         };
         let record = self.store.publish(publish)?;
-        let expected_revision = state.store_revision;
+        let expected_revision = snapshot.state.store_revision;
         let record_for_commit = record.clone();
         let execution_id_for_commit = execution_id.cloned();
         let owner_for_commit = owner.clone();
@@ -635,14 +636,14 @@ impl RuntimeArtifactPort {
             .iter()
             .filter(|record| {
                 record.task_id.as_ref().is_some_and(|task_id| {
-                    state.tasks.iter().any(|task| {
+                    // A missing Task was removed from history after it reached a terminal state.
+                    !state.tasks.iter().any(|task| {
                         &task.task_id == task_id
                             && matches!(
                                 task.state,
-                                contract::TaskState::Completed
-                                    | contract::TaskState::Failed
-                                    | contract::TaskState::Cancelled
-                                    | contract::TaskState::Interrupted
+                                contract::TaskState::Created
+                                    | contract::TaskState::Queued
+                                    | contract::TaskState::Running
                             )
                     })
                 })
@@ -709,8 +710,9 @@ impl runtime::ArtifactPort for RuntimeArtifactPort {
             .mutation
             .lock()
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "artifact lock failed"))?;
-        let state = self.state_store.load(&self.lease)?;
-        if !state
+        let snapshot = self.state_store.load_snapshot(&self.lease)?;
+        if !snapshot
+            .state
             .artifact_manifest
             .iter()
             .any(|record| record.artifact_ref == artifact_ref)
@@ -721,7 +723,7 @@ impl runtime::ArtifactPort for RuntimeArtifactPort {
             ));
         }
         let artifact_ref_for_commit = artifact_ref.to_owned();
-        self.commit_manifest(state.store_revision, |candidate| {
+        self.commit_manifest(snapshot.state.store_revision, |candidate| {
             candidate
                 .artifact_manifest
                 .retain(|record| record.artifact_ref != artifact_ref_for_commit);

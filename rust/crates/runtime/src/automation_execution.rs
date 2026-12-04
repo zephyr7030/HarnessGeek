@@ -25,7 +25,6 @@ pub const AUTOMATION_EVENT_NAMES: [&str; 2] =
     [RUNTIME_READY_EVENT, crate::NETWORK_DEFAULT_CHANGED_EVENT];
 pub const MAX_NON_TERMINAL_AUTOMATION_EXECUTIONS: usize = 320;
 pub const MAX_TERMINAL_EXECUTIONS_PER_AUTOMATION: usize = 100;
-pub const MAX_TERMINAL_AUTOMATION_EXECUTIONS: usize = 2_000;
 pub const AUTOMATION_EXECUTION_RECORD_BYTES: u64 = 1_024;
 
 /// The immutable definition snapshot an admitted AutomationExecution runs (S-AUTO-002).
@@ -75,7 +74,7 @@ where
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
         let wall_now = timestamp_instant(&timestamp)?;
-        self.state_transition(|state, capability| {
+        self.state_transition(crate::core::history_millis(&timestamp)?, |state, capability| {
             admit_due(state, capability, automation_id, &timestamp, wall_now)
         })
         .await
@@ -101,7 +100,7 @@ where
         automation_id: &AutomationId,
         timestamp: String,
     ) -> Result<AutomationAdmission, DomainError> {
-        self.state_transition(|state, capability| {
+        self.state_transition(crate::core::history_millis(&timestamp)?, |state, capability| {
             admit_requested(state, capability, automation_id, &timestamp)
         })
         .await
@@ -112,8 +111,10 @@ where
         execution_id: &ExecutionId,
         timestamp: String,
     ) -> Result<AutomationExecutionSummary, DomainError> {
-        self.state_transition(|state, _| start(state, execution_id, &timestamp).map(|s| (s, true)))
-            .await
+        self.state_transition(crate::core::history_millis(&timestamp)?, |state, _| {
+            start(state, execution_id, &timestamp).map(|summary| (summary, true))
+        })
+        .await
     }
 
     pub async fn settle_automation_execution(
@@ -122,11 +123,12 @@ where
         outcome: AutomationExecutionOutcome,
         timestamp: String,
     ) -> Result<AutomationExecutionSummary, DomainError> {
+        let now_ms = crate::core::history_millis(&timestamp)?;
         self.until_stored(|| {
             let outcome = outcome.clone();
             let timestamp = timestamp.clone();
             async move {
-                self.state_transition(|state, _| {
+                self.state_transition(now_ms, |state, _| {
                     settle_automation_in_state(state, execution_id, outcome, &timestamp)
                         .map(|summary| (summary, true))
                 })
@@ -204,10 +206,11 @@ where
                     .collect::<Vec<_>>())
             })
             .await?;
+        let now_ms = crate::core::history_millis(&timestamp)?;
         let mut admissions = Vec::with_capacity(candidates.len());
         for automation_id in candidates {
             admissions.push(
-                self.state_transition(|state, capability| {
+                self.state_transition(now_ms, |state, capability| {
                     admit_event(state, capability, &automation_id, event, &facts, &timestamp)
                 })
                 .await?,
@@ -687,38 +690,26 @@ pub(crate) fn interrupt_old_instance_automation_executions(
     Ok(execution_ids.len())
 }
 
-/// Removes the oldest terminal summaries of one Automation beyond 100, then globally beyond
-/// 2,000, by ascending `(triggered_at, execution_id)` (S-PERSIST-006).
+/// Keeps the per-Automation ceiling before the canonical commit applies global retention.
 fn prune_execution_history(state: &mut RuntimeState, automation_id: &AutomationId) {
-    let mut removed = HashSet::new();
     let mut own = state
         .automation_executions
         .iter()
         .filter(|execution| execution.is_terminal() && &execution.automation_id == automation_id)
         .map(history_key)
         .collect::<Vec<_>>();
-    own.sort();
     let excess = own
         .len()
         .saturating_sub(MAX_TERMINAL_EXECUTIONS_PER_AUTOMATION);
-    removed.extend(own.into_iter().take(excess).map(|(_, id)| id));
-
-    let mut global = state
-        .automation_executions
-        .iter()
-        .filter(|execution| execution.is_terminal())
-        .map(history_key)
-        .filter(|(_, id)| !removed.contains(id))
-        .collect::<Vec<_>>();
-    global.sort();
-    let excess = global
-        .len()
-        .saturating_sub(MAX_TERMINAL_AUTOMATION_EXECUTIONS);
-    removed.extend(global.into_iter().take(excess).map(|(_, id)| id));
-
-    if removed.is_empty() {
+    if excess == 0 {
         return;
     }
+    own.sort_unstable();
+    let removed = own
+        .into_iter()
+        .take(excess)
+        .map(|(_, id)| id)
+        .collect::<HashSet<_>>();
     let before = state.automation_executions.len();
     state
         .automation_executions

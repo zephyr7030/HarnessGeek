@@ -14,7 +14,7 @@ use crate::{
         MagiskCaptureBackend, MagiskNetworkSource, NativeNetworkDefaultEventSource,
         NativeNetworkPort,
     },
-    recycle::CleanupWatch,
+    recycle::{CleanupWatch, Recycle},
     reprobe_families,
     unix_transport::{peer_uid, receive_json},
     visual::MagiskVisualPort,
@@ -63,6 +63,8 @@ pub(crate) struct MagiskHost {
     helper_port: HelperPort,
     family_probes: [bool; 3],
     family_probed_at: Instant,
+    helper_retry_at: Instant,
+    recycle: Arc<Recycle>,
     guard_ready: bool,
     module_ready: bool,
     wake_alarm_ready: bool,
@@ -172,6 +174,7 @@ type MagiskFilesystemSurface =
 const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
 /// How often a helper family whose probe failed is probed again while the helper lives.
 const FAMILY_REPROBE_EVERY: Duration = Duration::from_secs(60);
+const HELPER_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// The Magisk host's own capture backend and observation source, so this host owns every
 /// `network.inspect` field family and the raw capture/injection primitive (S-NET-001, S-NET-005).
@@ -295,9 +298,17 @@ impl MagiskHost {
             capability_generation.current(),
         )?;
         let helper = framework_boot_completed()
-            .then(|| FrameworkHelper::start(module_root, sdk_int, helper_generation.current()).ok())
+            .then(|| {
+                FrameworkHelper::start(
+                    module_root,
+                    sdk_int,
+                    helper_generation.current(),
+                    Arc::clone(&services.recycle),
+                )
+                .ok()
+            })
             .flatten();
-        let helper_port = HelperPort::default();
+        let helper_port = HelperPort::new(Arc::clone(&services.recycle));
         let family_probes = helper.as_ref().map_or([false; 3], |helper| {
             helper_port.publish(Arc::clone(&helper.connection), helper.jar.clone());
             name_device(&vertical);
@@ -333,7 +344,7 @@ impl MagiskHost {
             canonical_base.to_path_buf(),
             boot_id.clone(),
             capabilities.clone(),
-            services.recycle,
+            Arc::clone(&services.recycle),
         );
         // Guards this start found unsettled may still write their verdicts.
         if !recovery.guards_are_clean() {
@@ -344,6 +355,7 @@ impl MagiskHost {
         let command_output = Arc::new(crate::command::CommandOutputs::default());
         let host_control = MagiskHostControl {
             agent: services.agent,
+            recycle: Arc::clone(&services.recycle),
             command_output: Arc::clone(&command_output),
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
@@ -425,11 +437,11 @@ impl MagiskHost {
             .enable_all()
             .build()
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "Runtime executor failed"))?;
+        let now = Utc::now();
+        let terminal_at_ms = u64::try_from(now.timestamp_millis()).map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "system time is invalid")
+        })?;
         if !recovery.prior_instances().is_empty() {
-            let now = Utc::now();
-            let terminal_at_ms = u64::try_from(now.timestamp_millis()).map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "system time is invalid")
-            })?;
             let ended_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
             for old_instance_id in recovery.prior_instances() {
                 async_runtime.block_on(core.recover_old_instance(
@@ -439,6 +451,7 @@ impl MagiskHost {
                 ))?;
             }
         }
+        async_runtime.block_on(core.prune_history_at(terminal_at_ms))?;
         let mut mechanics = FilesystemMagiskGuardRecovery::new(canonical_base, &store, &lease);
         if execute_guard_recovery(&recovery, &mut mechanics).is_err() {
             guard_ready = false;
@@ -479,6 +492,7 @@ impl MagiskHost {
             wake_alarm_ready,
             Arc::clone(&automation_fault),
             Arc::clone(&next_due),
+            Arc::clone(&services.recycle),
         );
         stop_watch.disarm();
         let submitter = HostSubmitter {
@@ -499,6 +513,8 @@ impl MagiskHost {
             helper_port,
             family_probes,
             family_probed_at: Instant::now(),
+            helper_retry_at: Instant::now() + HELPER_RETRY_DELAY,
+            recycle: services.recycle,
             guard_ready,
             module_ready: true,
             wake_alarm_ready,
@@ -582,6 +598,19 @@ impl MagiskHost {
         drop(submitter);
         async_runtime.shutdown_timeout(Duration::from_secs(5));
         drop(lease);
+    }
+
+    pub(crate) fn next_fact_retry(&self) -> Option<Instant> {
+        if !self.module_ready || !self.guard_ready {
+            return None;
+        }
+        if self.helper.is_none() {
+            return Some(self.helper_retry_at);
+        }
+        self.family_probes
+            .iter()
+            .any(|ready| !ready)
+            .then(|| self.family_probed_at + FAMILY_REPROBE_EVERY)
     }
 
     pub(crate) fn refresh_runtime_facts(
@@ -679,13 +708,23 @@ impl MagiskHost {
             self.helper_port.withdraw();
             self.executor = self.executor.without_helper();
             self.publish_helper_state(false)?;
+            self.helper_retry_at = Instant::now() + HELPER_RETRY_DELAY;
             return Ok(());
         }
-        if !self.module_ready || !self.guard_ready || !framework_boot_completed() {
+        if !self.module_ready || !self.guard_ready || Instant::now() < self.helper_retry_at {
+            return Ok(());
+        }
+        self.helper_retry_at = Instant::now() + HELPER_RETRY_DELAY;
+        if !framework_boot_completed() {
             return Ok(());
         }
         let helper_generation = self.helper_generation.advance()?;
-        if let Ok(helper) = FrameworkHelper::start(module_root, sdk_int, helper_generation) {
+        if let Ok(helper) = FrameworkHelper::start(
+            module_root,
+            sdk_int,
+            helper_generation,
+            Arc::clone(&self.recycle),
+        ) {
             self.helper_port
                 .publish(Arc::clone(&helper.connection), helper.jar.clone());
             name_device(&self.vertical);
@@ -839,6 +878,7 @@ fn spawn_automation_scheduler(
     wake_alarm_ready: bool,
     fault: Arc<StdMutex<Option<DomainError>>>,
     next_due: Arc<AtomicI64>,
+    recycle: Arc<Recycle>,
 ) {
     // A failed pass is retried by the loop itself; the supervisor keeps this stderr line.
     let report: FaultReport = Arc::new(|error: &DomainError| {
@@ -869,6 +909,7 @@ fn spawn_automation_scheduler(
                 Ok(mut slot) => *slot = Some(error),
                 Err(poisoned) => *poisoned.into_inner() = Some(error),
             }
+            recycle.changed();
         }
     });
 }
@@ -969,7 +1010,12 @@ impl Drop for FrameworkHelperLaunch {
 }
 
 impl FrameworkHelper {
-    fn start(module_root: &Path, sdk_int: u32, generation: u64) -> Result<Self, DomainError> {
+    fn start(
+        module_root: &Path,
+        sdk_int: u32,
+        generation: u64,
+        recycle: Arc<Recycle>,
+    ) -> Result<Self, DomainError> {
         let mut registry = HelperRegistry::new(sdk_int, generation)?;
         let run_directory = module_root.join("run");
         fs::create_dir_all(&run_directory)
@@ -1061,10 +1107,11 @@ impl FrameworkHelper {
             peer_uid(&stream).map_err(|_| io_error("cannot authenticate framework helper"))?;
         let hello: HelperHello = receive_json(&mut stream)?;
         registry.accept_hello(uid, hello)?;
+        let connection = Arc::new(HelperConnection::new(stream, recycle)?);
         let (child, socket_path) = launch.finish();
         Ok(Self {
             child,
-            connection: Arc::new(HelperConnection::new(stream)),
+            connection,
             jar,
             socket_path,
         })
@@ -1111,6 +1158,7 @@ impl Drop for FrameworkHelper {
 
 #[derive(Clone)]
 struct MagiskHostControl {
+    recycle: Arc<Recycle>,
     agent: std::sync::Weak<agent::host::AgentHost>,
     command_output: Arc<crate::command::CommandOutputs>,
     store: Arc<StateStore>,
@@ -1121,6 +1169,10 @@ struct MagiskHostControl {
 }
 
 impl HostControlPort for MagiskHostControl {
+    fn task_activity_changed(&self, _active_tasks: usize, _canonical_revision: u64) {
+        self.recycle.changed();
+    }
+
     fn running_command_output(
         &self,
         execution_id: &UuidV4,
@@ -1191,6 +1243,7 @@ impl HostControlPort for MagiskHostControl {
                 failed.code
             );
         }
+        self.recycle.changed();
     }
 
     fn store_write_recovered(&self) {

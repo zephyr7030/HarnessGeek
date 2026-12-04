@@ -72,6 +72,7 @@ const TOOLKIT: [&str; 13] = [
 pub trait EventPort: Send + Sync {
     fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value);
     fn notify(&self, _notice: SessionNotification) {}
+    fn activity_changed(&self) {}
 }
 
 /// Device facts the prompt needs, read by the daemon.
@@ -1391,6 +1392,7 @@ impl AgentHost {
         input: TitleInput,
     ) {
         self.title_requests.fetch_add(1, Ordering::AcqRel);
+        self.events.activity_changed();
         let title_request = PendingTitle(Arc::clone(self));
         self.reactor.spawn(async move {
             let pending = title_request;
@@ -2207,6 +2209,7 @@ struct PendingTitle(Arc<AgentHost>);
 impl Drop for PendingTitle {
     fn drop(&mut self) {
         self.0.title_requests.fetch_sub(1, Ordering::AcqRel);
+        self.0.events.activity_changed();
     }
 }
 

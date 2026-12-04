@@ -101,6 +101,11 @@ fn i4_g01_crash_injection_keeps_atomic_truth_and_one_writer() {
             |candidate| candidate == point,
         );
         assert_eq!(result.unwrap_err().code, ErrorCode::IoError);
+        let in_memory = store.load(&lease).unwrap();
+        assert_eq!(in_memory.store_revision, 0);
+        assert!(in_memory.request_records.is_empty());
+        drop(lease);
+        let lease = store.acquire_lifetime(live(4)).unwrap();
         let recovered = store.load(&lease).unwrap();
         if point == CrashPoint::AfterRename {
             assert_eq!(recovered.store_revision, 1);
@@ -640,7 +645,7 @@ async fn i8_task_g02_cancel_round_trips_through_the_canonical_store() {
 }
 
 #[tokio::test]
-async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admission() {
+async fn i8_task_g04_real_store_prunes_legacy_tasks_without_readmitting_retained_requests() {
     use contract::{ExecutionClass, MotherTool, PublicError, RunAs, TaskState};
     use runtime::{
         ExecutionPayload, ExecutorRecord, ProviderToken, RecoveryProof, RuntimeCore, TaskAdmission,
@@ -744,67 +749,80 @@ async fn i8_task_g04_real_store_full_retention_replays_then_expiry_releases_admi
         now_ms,
     };
 
-    let mut replay_admission = admission(1, BASE_MS + 1);
-    replay_admission.task_id = id(90_001);
-    replay_admission.execution_id = id(88_001);
-    let replay = core.admit_task(replay_admission).await.unwrap();
-    let TaskAdmissionResult::Replay(replayed) = replay else {
-        panic!("retained Task request was admitted again")
-    };
-    assert_eq!(replayed.task_id, id(10_004));
-    assert_eq!(replayed.state, TaskState::Cancelled);
-    assert!(replayed.cancel_requested);
-
-    let queued_id = id(11_501);
-    let cancelled_at_capacity = core
-        .cancel_task(
-            &queued_id,
-            "2026-09-08T00:00:01.000Z".to_owned(),
-            BASE_MS + 2,
-        )
-        .await
-        .unwrap();
-    assert_eq!(cancelled_at_capacity.state, TaskState::Cancelled);
-    assert!(cancelled_at_capacity.cancel_requested);
-    let full = store.load(&lease).unwrap();
-    assert!(full.reservations.is_empty());
-    assert_eq!(full.tasks.len(), 500);
+    core.prune_history_at(BASE_MS).await.unwrap();
+    let upgraded = store.load(&lease).unwrap();
     assert_eq!(
-        core.admit_task(admission(501, BASE_MS + 1))
+        upgraded
+            .tasks
+            .iter()
+            .filter(|task| task.state == TaskState::Cancelled)
+            .count(),
+        200
+    );
+    assert_eq!(upgraded.tasks.len(), 201);
+    assert_eq!(upgraded.reservations.len(), 1);
+    assert_eq!(upgraded.request_records.len(), 500);
+    let expired_result = upgraded
+        .request_records
+        .iter()
+        .find(|record| record.request_id == admission(1, BASE_MS).request_id)
+        .unwrap();
+    assert!(expired_result.task_id.is_none());
+    assert_eq!(expired_result.expires_at_ms, Some(BASE_MS + RETENTION_MS));
+    assert_eq!(
+        core.admit_task(admission(1, BASE_MS + 1))
             .await
             .unwrap_err()
             .code,
-        ErrorCode::ResourceLimit
+        ErrorCode::NotFound,
+    );
+    assert_eq!(
+        store.load(&lease).unwrap().store_revision,
+        upgraded.store_revision
     );
 
-    let after_expiry = BASE_MS + RETENTION_MS + 3;
-    let replacement = admission(501, after_expiry);
-    assert!(matches!(
-        core.admit_task(replacement.clone()).await.unwrap(),
-        TaskAdmissionResult::Admitted(_)
-    ));
+    let replay = core.admit_task(admission(499, BASE_MS + 1)).await.unwrap();
+    let TaskAdmissionResult::Replay(replayed) = replay else {
+        panic!("retained Task request was admitted again")
+    };
+    assert_eq!(replayed.task_id, admission(499, BASE_MS).task_id);
+    assert_eq!(replayed.state, TaskState::Cancelled);
+
+    let queued_id = id(11_501);
     let cancelled = core
-        .cancel_task(
-            &replacement.task_id,
-            "2026-09-09T00:00:01.000Z".to_owned(),
-            after_expiry + 1,
-        )
+        .cancel_task(&queued_id, "2026-09-08T02:00:00.000Z".to_owned(), BASE_MS + 2)
         .await
         .unwrap();
     assert_eq!(cancelled.state, TaskState::Cancelled);
-    assert!(cancelled.cancel_requested);
+    assert_eq!(store.load(&lease).unwrap().tasks.len(), 200);
+
+    let after_expiry = BASE_MS + RETENTION_MS + 3;
+    core.prune_history_at(after_expiry).await.unwrap();
+    assert!(store.load(&lease).unwrap().request_records.is_empty());
+    assert!(matches!(
+        core.admit_task(admission(1, after_expiry)).await.unwrap(),
+        TaskAdmissionResult::Admitted(_)
+    ));
+    // A seven-day history entry can outlive its one-day request association.
     let canonical = store.load(&lease).unwrap();
-    assert_eq!(canonical.tasks.len(), 500);
-    assert!(
-        canonical
-            .tasks
-            .iter()
-            .all(|task| task.task_id != id(10_004))
-    );
-    assert!(canonical.tasks.iter().any(|task| {
-        task.task_id == replacement.task_id
-            && task.state == TaskState::Cancelled
-            && task.cancel_requested
+    let historical = admission(499, after_expiry).task_id;
+    assert!(canonical.tasks.iter().any(|task| task.task_id == historical));
+    let mut reused = admission(499, after_expiry + 2);
+    reused.task_id = id(90_499);
+    reused.execution_id = id(88_499);
+    reused.payload_sha256 = "a9".repeat(32);
+    assert!(matches!(
+        core.admit_task(reused.clone()).await.unwrap(),
+        TaskAdmissionResult::Admitted(_)
+    ));
+    let TaskAdmissionResult::Replay(latest) = core.admit_task(reused.clone()).await.unwrap() else {
+        panic!("the new request must own the replay");
+    };
+    assert_eq!(latest.task_id, reused.task_id);
+    let canonical = store.load(&lease).unwrap();
+    assert!(canonical.tasks.iter().any(|task| task.task_id == historical));
+    assert!(canonical.request_records.iter().any(|request| {
+        request.request_id == reused.request_id && request.task_id == Some(reused.task_id.clone())
     }));
 }
 
@@ -1031,6 +1049,8 @@ fn i4_g06_realistic_capacity_fixtures_are_exact_and_instrumented() {
     }
     let (_directory, store, lease) = initialized_store("instrumentation");
     let timing = store.compare_and_commit(&lease, 0, |_| Ok(())).unwrap();
+    let cached = store.compare_and_commit(&lease, 1, |_| Ok(())).unwrap();
+    assert_eq!(cached.parse_ns, 0);
     let phases = [
         timing.lock_wait_ns,
         timing.parse_ns,

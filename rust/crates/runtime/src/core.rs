@@ -32,8 +32,8 @@ const STORE_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_milli
 const STORE_RETRY_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 const SYNCHRONOUS_CANCEL_DETACH_GRACE: std::time::Duration = std::time::Duration::from_millis(150);
 
-const MAX_TERMINAL_TASKS: usize = 500;
-const TASK_HISTORY_RETENTION_MS: u64 = 7 * 86_400_000;
+const MAX_TERMINAL_HISTORY: usize = 200;
+const HISTORY_RETENTION_MS: u64 = 7 * 86_400_000;
 
 #[derive(Clone, Debug)]
 pub struct TaskAdmission {
@@ -173,7 +173,8 @@ where
         if !self.store_failed.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.state_transition(|_, _| Ok(((), true))).await
+        let (_, now_ms) = crate::BoottimeClock.wall()?;
+        self.state_transition(now_ms, |_, _| Ok(((), true))).await
     }
 
     /// Repeats a settlement whose outcome is known until the store takes it. Only a failed
@@ -434,7 +435,7 @@ where
                                     cancel: cancel_tx,
                                 },
                             );
-                        if let Err(error) = self.commit(state) {
+                        if let Err(error) = self.commit(state, admission.now_ms) {
                             self.synchronous_waiters
                                 .lock()
                                 .expect("synchronous waiter lock")
@@ -615,13 +616,13 @@ where
         )? {
             DedupDecision::Replay => {
                 let existing = state
-                    .tasks
-                    .iter()
-                    .find(|task| task.request_id() == Some(&admission.request_id))
+                    .dedup
+                    .task_id(&admission.request_id)
+                    .and_then(|task_id| state.task(task_id))
                     .ok_or_else(|| {
                         DomainError::new(
-                            ErrorCode::InternalError,
-                            "retained Task request has no canonical Task",
+                            ErrorCode::NotFound,
+                            "the result of this retained Task request has expired",
                         )
                     })?;
                 return Ok(TaskAdmissionResult::Replay(existing.snapshot()));
@@ -633,18 +634,6 @@ where
                     "Task admission cannot bypass dedup",
                 ));
             }
-        }
-        prune_task_history(&mut state, admission.now_ms)?;
-        let pinned_tasks = state
-            .tasks
-            .iter()
-            .filter(|task| task_is_pinned(&state, task, admission.now_ms))
-            .count();
-        if pinned_tasks >= MAX_TERMINAL_TASKS {
-            return Err(DomainError::new(
-                ErrorCode::ResourceLimit,
-                "Task replay retention capacity is full",
-            ));
         }
         let capability = self.capabilities.current()?;
         require_ready(capability.context.readiness)?;
@@ -697,7 +686,11 @@ where
             reserved_bytes: reservation,
         });
         let snapshot = state.tasks.last().expect("Task was appended").snapshot();
-        self.commit(state)?;
+        state.dedup.bind_task(
+            state.tasks.last().and_then(TaskRecord::request_id).expect("request owns Task"),
+            snapshot.task_id.clone(),
+        )?;
+        self.commit(state, admission.now_ms)?;
         Ok(TaskAdmissionResult::Admitted(snapshot))
     }
 
@@ -765,6 +758,7 @@ where
                     .await;
             }
             state.tasks[task_index].lifecycle.apply(TaskEvent::Start)?;
+            let now_ms = history_millis(&started_at)?;
             state.tasks[task_index].started_at = Some(started_at);
             let execution = AdmittedExecution {
                 execution_id: state.tasks[task_index].execution_id.clone(),
@@ -772,7 +766,7 @@ where
                 executor: admitted_executor,
                 payload: *payload,
             };
-            self.commit(state)?;
+            self.commit(state, now_ms)?;
             let completion = self.executions.claim_and_start(execution.clone());
             (execution, completion)
         };
@@ -832,24 +826,15 @@ where
         let (execution_id, operation) = {
             let _guard = self.mutation.lock().await;
             let mut state = self.persistence.load()?;
-            let pruned = prune_task_history(&mut state, terminal_at_ms)?;
-            let task_index = match state.tasks.iter().position(|task| &task.task_id == task_id) {
-                Some(index) => index,
-                None => {
-                    if pruned {
-                        self.commit(state)?;
-                    }
-                    return Err(DomainError::new(ErrorCode::NotFound, "Task not found"));
-                }
-            };
+            let task_index = state
+                .tasks
+                .iter()
+                .position(|task| &task.task_id == task_id)
+                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"))?;
             if state.tasks[task_index].lifecycle.is_terminal()
                 || state.tasks[task_index].lifecycle.cancel_requested()
             {
-                let snapshot = state.tasks[task_index].snapshot();
-                if pruned {
-                    self.commit(state)?;
-                }
-                return Ok(snapshot);
+                return Ok(state.tasks[task_index].snapshot());
             }
             state.tasks[task_index]
                 .lifecycle
@@ -881,8 +866,7 @@ where
                     .task(task_id)
                     .map(TaskRecord::snapshot)
                     .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"))?;
-                prune_task_history(&mut state, terminal_at_ms)?;
-                self.commit(state)?;
+                self.commit(state, terminal_at_ms)?;
                 // Wake the running execution only after its cancel request is durable.
                 self.request_automation_cancellation(&execution_id);
                 return Ok(snapshot);
@@ -927,13 +911,12 @@ where
                     state.dedup.settle(request_id, terminal_at_ms)?;
                 }
                 let snapshot = state.tasks[task_index].snapshot();
-                prune_task_history(&mut state, terminal_at_ms)?;
-                self.commit(state)?;
+                self.commit(state, terminal_at_ms)?;
                 return Ok(snapshot);
             }
             let execution_id = state.tasks[task_index].execution_id.clone();
             let operation = task_operation(&state.tasks[task_index]);
-            self.commit(state)?;
+            self.commit(state, terminal_at_ms)?;
             (execution_id, operation)
         };
         let cancel_outcome = self.executions.cancel(&execution_id).await.map_err(|_| {
@@ -1062,9 +1045,7 @@ where
                 interrupted += 1;
             }
         }
-        prune_task_history(&mut state, terminal_at_ms)?;
-        prune_synchronous_history(&mut state, terminal_at_ms);
-        self.commit(state)?;
+        self.commit(state, terminal_at_ms)?;
         Ok(interrupted)
     }
 
@@ -1098,12 +1079,11 @@ where
     pub async fn get_task(
         &self,
         task_id: &TaskId,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<TaskSnapshot, DomainError> {
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load()?;
-        let pruned = prune_task_history(&mut state, now_ms)?;
-        let snapshot = state
+        let state = self.persistence.load()?;
+        state
             .task(task_id)
             .map(|task| {
                 let mut snapshot = task.snapshot();
@@ -1113,25 +1093,20 @@ where
                 }
                 snapshot
             })
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"));
-        if pruned {
-            self.commit(state)?;
-        }
-        snapshot
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"))
     }
 
     pub async fn list_tasks(
         &self,
         states: Option<&[TaskState]>,
         limit: usize,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<Vec<TaskSummary>, DomainError> {
         if !(1..=500).contains(&limit) || states.is_some_and(|states| states.len() > 7) {
             return Err(DomainError::invalid("Task list input is out of bounds"));
         }
         let _guard = self.mutation.lock().await;
-        let mut state = self.persistence.load()?;
-        let pruned = prune_task_history(&mut state, now_ms)?;
+        let state = self.persistence.load()?;
         let mut tasks = state
             .tasks
             .iter()
@@ -1144,10 +1119,7 @@ where
                 .cmp(&left.created_at)
                 .then_with(|| right.task_id.as_str().cmp(left.task_id.as_str()))
         });
-        tasks.truncate(limit.min(MAX_TERMINAL_TASKS));
-        if pruned {
-            self.commit(state)?;
-        }
+        tasks.truncate(limit);
         Ok(tasks)
     }
 
@@ -1200,8 +1172,7 @@ where
             state.dedup.settle(request_id, terminal_at_ms)?;
         }
         let snapshot = state.tasks[task_index].snapshot();
-        prune_task_history(&mut state, terminal_at_ms)?;
-        self.commit(state)?;
+        self.commit(state, terminal_at_ms)?;
         Ok(snapshot)
     }
 
@@ -1348,8 +1319,7 @@ where
             state.dedup.settle(request_id, terminal_at_ms)?;
         }
         let snapshot = task.snapshot();
-        prune_task_history(&mut state, terminal_at_ms)?;
-        self.commit(state)?;
+        self.commit(state, terminal_at_ms)?;
         Ok(snapshot)
     }
 
@@ -1487,7 +1457,7 @@ where
             .dedup
             .settle(request_id, terminal_at_ms)
             .map_err(|error| domain_error(&error, &operation))?;
-        self.commit(state)
+        self.commit(state, terminal_at_ms)
             .map_err(|error| domain_error(&error, &operation))?;
         if let Some(waiter) = self
             .synchronous_waiters
@@ -1533,6 +1503,7 @@ where
     /// commits nothing.
     pub(crate) async fn state_transition<T>(
         &self,
+        now_ms: u64,
         transition: impl FnOnce(
             &mut RuntimeState,
             &CapabilitySnapshot,
@@ -1543,7 +1514,7 @@ where
         let capability = self.capabilities.current()?;
         let (result, changed) = transition(&mut state, &capability)?;
         if changed {
-            self.commit(state)?;
+            self.commit(state, now_ms)?;
         }
         Ok(result)
     }
@@ -1643,11 +1614,25 @@ where
             request_id,
             result: result.clone(),
         });
-        self.commit(state)?;
+        self.commit(state, now_ms)?;
         Ok(result)
     }
 
-    fn commit(&self, mut state: RuntimeState) -> Result<(), DomainError> {
+    pub async fn prune_history_at(&self, now_ms: u64) -> Result<(), DomainError> {
+        let _guard = self.mutation.lock().await;
+        let mut state = self.persistence.load()?;
+        if prune_history(&mut state, now_ms)? {
+            self.commit_pruned(state)?;
+        }
+        Ok(())
+    }
+
+    fn commit(&self, mut state: RuntimeState, now_ms: u64) -> Result<(), DomainError> {
+        prune_history(&mut state, now_ms)?;
+        self.commit_pruned(state)
+    }
+
+    fn commit_pruned(&self, mut state: RuntimeState) -> Result<(), DomainError> {
         let active_tasks = state
             .tasks
             .iter()
@@ -1693,112 +1678,92 @@ fn require_ready(readiness: RuntimeReadiness) -> Result<(), DomainError> {
     }
 }
 
-fn prune_task_history(state: &mut RuntimeState, now_ms: u64) -> Result<bool, DomainError> {
-    let pinned_requests = state
-        .dedup
-        .entries()
-        .iter()
-        .filter(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
-        .map(|entry| entry.request_id.as_str().to_owned())
-        .collect::<HashSet<_>>();
-    let cutoff_ms = now_ms.saturating_sub(TASK_HISTORY_RETENTION_MS);
-    let mut remove = vec![false; state.tasks.len()];
-
-    for (index, task) in state.tasks.iter().enumerate() {
-        if task.lifecycle.is_terminal()
-            && !task
-                .request_id()
-                .is_some_and(|request_id| pinned_requests.contains(request_id.as_str()))
-            && terminal_millis(task)? <= cutoff_ms
-        {
-            remove[index] = true;
-        }
-    }
-
-    let retained_terminal = state
-        .tasks
-        .iter()
-        .enumerate()
-        .filter(|(index, task)| task.lifecycle.is_terminal() && !remove[*index])
-        .count();
-    if retained_terminal > MAX_TERMINAL_TASKS {
-        let mut candidates = state
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(index, task)| {
-                task.lifecycle.is_terminal()
-                    && !remove[*index]
-                    && !task
-                        .request_id()
-                        .is_some_and(|request_id| pinned_requests.contains(request_id.as_str()))
-            })
-            .map(|(index, task)| (index, task.created_at.as_str(), task.task_id.as_str()))
-            .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| left.1.cmp(right.1).then_with(|| left.2.cmp(right.2)));
-        let excess = retained_terminal - MAX_TERMINAL_TASKS;
-        if candidates.len() < excess {
-            return Err(DomainError::new(
-                ErrorCode::ResourceLimit,
-                "Task history is pinned by replay retention",
-            ));
-        }
-        for (index, _, _) in candidates.into_iter().take(excess) {
-            remove[index] = true;
-        }
-    }
-
-    let removed = remove.iter().filter(|value| **value).count();
-    if removed == 0 {
-        return Ok(false);
-    }
-    let mut index = 0_usize;
-    state.tasks.retain(|_| {
-        let keep = !remove[index];
-        index += 1;
-        keep
-    });
+fn prune_history(state: &mut RuntimeState, now_ms: u64) -> Result<bool, DomainError> {
+    let tasks = trim_terminal_history(&mut state.tasks, now_ms, |task| {
+        task.lifecycle
+            .is_terminal()
+            .then_some((task.ended_at.as_deref(), task.task_id.as_str()))
+    })?;
+    let executions =
+        trim_terminal_history(&mut state.automation_executions, now_ms, |execution| {
+            execution.is_terminal().then_some((
+                execution.summary.ended_at.as_deref(),
+                execution.summary.execution_id.as_str(),
+            ))
+        })?;
     state.used_bytes = state
         .used_bytes
-        .saturating_sub(TASK_RECORD_BYTES.saturating_mul(removed as u64));
-    Ok(true)
+        .saturating_sub(TASK_RECORD_BYTES.saturating_mul(tasks as u64))
+        .saturating_sub(crate::AUTOMATION_EXECUTION_RECORD_BYTES.saturating_mul(executions as u64));
+    let expired_requests = prune_expired_requests(state, now_ms);
+    Ok(tasks != 0 || executions != 0 || expired_requests)
 }
 
-fn task_is_pinned(state: &RuntimeState, task: &TaskRecord, now_ms: u64) -> bool {
-    state.dedup.entries().iter().any(|entry| {
-        task.request_id() == Some(&entry.request_id)
-            && entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms)
-    })
+fn trim_terminal_history<T>(
+    records: &mut Vec<T>,
+    now_ms: u64,
+    terminal: impl Fn(&T) -> Option<(Option<&str>, &str)>,
+) -> Result<usize, DomainError> {
+    let mut remove = vec![false; records.len()];
+    let mut retained = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let Some((ended_at, id)) = terminal(record) else {
+            continue;
+        };
+        let ended_at = ended_at.ok_or_else(|| {
+            DomainError::new(ErrorCode::IoError, "terminal record has no end timestamp")
+        })?;
+        let ended_ms = history_millis(ended_at)?;
+        if now_ms.saturating_sub(ended_ms) >= HISTORY_RETENTION_MS {
+            remove[index] = true;
+        } else {
+            retained.push((ended_ms, id, index));
+        }
+    }
+    let excess = retained.len().saturating_sub(MAX_TERMINAL_HISTORY);
+    if excess > 0 {
+        retained.sort_unstable();
+        for (_, _, index) in retained.into_iter().take(excess) {
+            remove[index] = true;
+        }
+    }
+    let before = records.len();
+    let mut decisions = remove.into_iter();
+    records.retain(|_| !decisions.next().expect("one retention decision per record"));
+    Ok(before - records.len())
 }
 
-/// Removes every record an expired request owns. Reserving a request drops expired entries from
-/// the dedup table, and a synchronous result or retained mutation left without its entry makes the
-/// store unwritable, so every admission path runs this first with the same clock.
-fn prune_expired_requests(state: &mut RuntimeState, now_ms: u64) {
-    prune_synchronous_history(state, now_ms);
-    prune_retained_mutations(state, now_ms);
-}
-
-fn prune_synchronous_history(state: &mut RuntimeState, now_ms: u64) {
-    let retained_requests = state
+/// Expired request results and their dedup keys leave the same candidate state.
+fn prune_expired_requests(state: &mut RuntimeState, now_ms: u64) -> bool {
+    if !state.dedup.prune_expired(now_ms) {
+        return false;
+    }
+    let retained = state
         .dedup
         .entries()
         .iter()
-        .filter(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
-        .map(|entry| entry.request_id.as_str().to_owned())
+        .map(|entry| &entry.request_id)
         .collect::<HashSet<_>>();
     let mut removed_bytes = 0_u64;
     state.synchronous_executions.retain(|execution| {
-        let retain = !execution.state.is_terminal()
-            || retained_requests.contains(execution.request_id.as_str());
-        if !retain {
+        let keep = retained.contains(&execution.request_id);
+        if !keep {
             removed_bytes = removed_bytes
                 .saturating_add(SYNCHRONOUS_RECORD_BYTES)
                 .saturating_add(execution.terminal_bytes);
         }
-        retain
+        keep
+    });
+    state.retained_mutations.retain(|record| {
+        let keep = retained.contains(&record.request_id);
+        if !keep {
+            removed_bytes =
+                removed_bytes.saturating_add(retained_mutation_bytes(&record.result).unwrap_or(0));
+        }
+        keep
     });
     state.used_bytes = state.used_bytes.saturating_sub(removed_bytes);
+    true
 }
 
 fn retained_mutation_bytes(result: &serde_json::Value) -> Result<u64, DomainError> {
@@ -1812,26 +1777,6 @@ fn retained_mutation_bytes(result: &serde_json::Value) -> Result<u64, DomainErro
         .ok()
         .and_then(|bytes| bytes.checked_add(RETAINED_MUTATION_RECORD_BYTES))
         .ok_or_else(|| DomainError::new(ErrorCode::ResourceLimit, "store size overflow"))
-}
-
-fn prune_retained_mutations(state: &mut RuntimeState, now_ms: u64) {
-    let retained_requests = state
-        .dedup
-        .entries()
-        .iter()
-        .filter(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms))
-        .map(|entry| entry.request_id.as_str().to_owned())
-        .collect::<HashSet<_>>();
-    let mut removed_bytes = 0_u64;
-    state.retained_mutations.retain(|record| {
-        let retain = retained_requests.contains(record.request_id.as_str());
-        if !retain {
-            removed_bytes =
-                removed_bytes.saturating_add(retained_mutation_bytes(&record.result).unwrap_or(0));
-        }
-        retain
-    });
-    state.used_bytes = state.used_bytes.saturating_sub(removed_bytes);
 }
 
 fn measured_execution_outcome(
@@ -1906,15 +1851,12 @@ fn settlement_instant() -> Result<String, DomainError> {
     crate::BoottimeClock.wall().map(|(timestamp, _)| timestamp)
 }
 
-fn terminal_millis(task: &TaskRecord) -> Result<u64, DomainError> {
-    let ended_at = task.ended_at.as_deref().ok_or_else(|| {
-        DomainError::new(ErrorCode::IoError, "terminal Task has no end timestamp")
-    })?;
-    DateTime::parse_from_rfc3339(ended_at)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "terminal Task timestamp is invalid"))?
+pub(crate) fn history_millis(timestamp: &str) -> Result<u64, DomainError> {
+    DateTime::parse_from_rfc3339(timestamp)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "history timestamp is invalid"))?
         .timestamp_millis()
         .try_into()
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "terminal Task timestamp is invalid"))
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "history timestamp is invalid"))
 }
 
 fn encoded_cancel_terminal_bytes(ended_at: &str, error: &PublicError) -> Result<u64, DomainError> {

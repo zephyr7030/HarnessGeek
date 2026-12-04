@@ -41,14 +41,40 @@ const SHELL_UID: libc::uid_t = 2_000;
 pub(crate) struct HelperConnection {
     stream: Mutex<UnixStream>,
     broken: AtomicBool,
+    lifecycle: Arc<crate::recycle::Recycle>,
 }
 
 impl HelperConnection {
-    pub(crate) fn new(stream: UnixStream) -> Self {
-        Self {
+    pub(crate) fn new(
+        stream: UnixStream,
+        lifecycle: Arc<crate::recycle::Recycle>,
+    ) -> Result<Self, DomainError> {
+        let monitor = stream.try_clone().map_err(|error| {
+            DomainError::os(ErrorCode::IoError, "cannot watch helper socket", &error)
+        })?;
+        let watcher = Arc::clone(&lifecycle);
+        thread::Builder::new()
+            .name("helper-disconnect".to_owned())
+            .spawn(move || {
+                // A zero event mask reports hangup and errors without consuming replies.
+                let mut fd = libc::pollfd { fd: monitor.as_raw_fd(), events: 0, revents: 0 };
+                loop {
+                    if unsafe { libc::poll(&mut fd, 1, -1) } >= 0
+                        || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                    {
+                        watcher.changed();
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| {
+                DomainError::os(ErrorCode::IoError, "cannot start helper socket watcher", &error)
+            })?;
+        Ok(Self {
             stream: Mutex::new(stream),
             broken: AtomicBool::new(false),
-        }
+            lifecycle,
+        })
     }
 
     pub(crate) fn is_broken(&self) -> bool {
@@ -88,6 +114,7 @@ impl HelperConnection {
                 // Aborting mid-exchange leaves an unread frame on the socket; replace the helper
                 // rather than letting a late reply desynchronize the next call.
                 self.broken.store(true, Ordering::Release);
+                self.lifecycle.changed();
                 Err(error)
             }
             Err(error)
@@ -95,6 +122,7 @@ impl HelperConnection {
                     || error.code == ErrorCode::ProtocolIncompatible =>
             {
                 self.broken.store(true, Ordering::Release);
+                self.lifecycle.changed();
                 Err(DomainError::new(
                     ErrorCode::CapabilityUnavailable,
                     "framework helper transport failed",
@@ -144,13 +172,22 @@ struct PublishedHelper {
 
 /// The shared handle through which admitted Magisk Android work reaches the live helper
 /// generation. The host publishes a helper after Hello and withdraws it on loss.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct HelperPort {
     helper: Arc<Mutex<Option<PublishedHelper>>>,
     denied: Arc<[AtomicBool; 3]>,
+    lifecycle: Arc<crate::recycle::Recycle>,
 }
 
 impl HelperPort {
+    pub(crate) fn new(lifecycle: Arc<crate::recycle::Recycle>) -> Self {
+        Self {
+            helper: Arc::default(),
+            denied: Arc::default(),
+            lifecycle,
+        }
+    }
+
     pub(crate) fn publish(&self, connection: Arc<HelperConnection>, jar: PathBuf) {
         for denied in self.denied.iter() {
             denied.store(false, Ordering::Release);
@@ -236,6 +273,7 @@ impl HelperPort {
     fn observe_denial(&self, family: HelperFamily, result: &Result<Value, DomainError>) {
         if matches!(result, Err(error) if error.code == ErrorCode::PermissionDenied) {
             self.denied[family.index()].store(true, Ordering::Release);
+            self.lifecycle.changed();
         }
     }
 }

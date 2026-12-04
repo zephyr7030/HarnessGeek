@@ -31,8 +31,14 @@ const WATCH_POLL: Duration = Duration::from_secs(1);
 /// whose startup recovery reads the guard proofs the exit let settle.
 #[derive(Default)]
 pub(crate) struct Recycle {
-    state: Mutex<State>,
+    state: Mutex<LoopState>,
     wake: Condvar,
+}
+
+#[derive(Default)]
+struct LoopState {
+    recycle: State,
+    changed: bool,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -47,29 +53,49 @@ impl Recycle {
     pub(crate) fn request(self: &Arc<Self>) {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if *state != State::Serving {
+            if state.recycle != State::Serving {
                 return;
             }
-            *state = State::Settling;
+            state.recycle = State::Settling;
         }
         let recycle = Arc::clone(self);
         thread::spawn(move || {
             thread::sleep(SETTLE_WINDOW);
-            *recycle.state.lock().unwrap_or_else(PoisonError::into_inner) = State::Due;
+            recycle
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recycle = State::Due;
             recycle.wake.notify_all();
         });
     }
 
     pub(crate) fn due(&self) -> bool {
-        *self.state.lock().unwrap_or_else(PoisonError::into_inner) == State::Due
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recycle
+            == State::Due
     }
 
-    /// Sleeps at most [duration], returning early once a requested recycle is due.
-    pub(crate) fn sleep(&self, duration: Duration) {
+    pub(crate) fn changed(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .changed = true;
+        self.wake.notify_one();
+    }
+
+    /// Coalesces notifications and retains ones delivered before the loop starts waiting.
+    pub(crate) fn wait(&self, timeout: Option<Duration>) {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = self
-            .wake
-            .wait_timeout_while(state, duration, |state| *state != State::Due);
+        let unchanged = |state: &mut LoopState| !state.changed && state.recycle != State::Due;
+        let mut state = match timeout {
+            Some(timeout) => self.wake.wait_timeout_while(state, timeout, unchanged)
+                .unwrap_or_else(PoisonError::into_inner).0,
+            None => self.wake.wait_while(state, unchanged).unwrap_or_else(PoisonError::into_inner),
+        };
+        state.changed = false;
     }
 
     /// Bounds the orderly shutdown that follows: the process exits once it is done or once
@@ -212,13 +238,31 @@ mod tests {
     };
 
     #[test]
+    fn an_event_delivered_before_wait_is_retained() {
+        let recycle = Arc::new(Recycle::default());
+        recycle.changed();
+        let (finished, done) = std::sync::mpsc::sync_channel(1);
+        let waiter = Arc::clone(&recycle);
+        let thread = std::thread::spawn(move || {
+            waiter.wait(None);
+            finished.send(()).unwrap();
+        });
+        let received = done.recv_timeout(Duration::from_secs(1));
+        if received.is_err() {
+            recycle.changed();
+        }
+        thread.join().unwrap();
+        received.unwrap();
+    }
+
+    #[test]
     fn a_request_becomes_due_after_the_settle_window_and_wakes_a_sleeping_loop() {
         let recycle = Arc::new(Recycle::default());
         recycle.request();
         recycle.request();
         assert!(!recycle.due());
         let started = Instant::now();
-        recycle.sleep(Duration::from_secs(30));
+        recycle.wait(Some(Duration::from_secs(30)));
         assert!(recycle.due());
         assert!(started.elapsed() >= Duration::from_secs(2));
         assert!(started.elapsed() < Duration::from_secs(10));

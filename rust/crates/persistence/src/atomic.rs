@@ -10,6 +10,7 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::Instant,
 };
 
@@ -66,10 +67,17 @@ pub struct StateStore {
     base: PathBuf,
 }
 
+pub(crate) struct StateSnapshot {
+    pub(crate) state: CanonicalState,
+    pub(crate) bytes: u64,
+}
+
 pub struct LifetimeLease {
     base: PathBuf,
     live: RuntimeLive,
     prior: Option<RuntimeLive>,
+    // Shared by all readers and writers of this lifetime. Only durable writes replace it.
+    snapshot: Mutex<Option<Arc<StateSnapshot>>>,
     _lock: FileLock,
 }
 
@@ -224,6 +232,7 @@ impl StateStore {
             base: self.base.clone(),
             live,
             prior,
+            snapshot: Mutex::new(None),
             _lock: lock,
         })
     }
@@ -232,18 +241,37 @@ impl StateStore {
         self.load_measured(lease).map(|(state, _)| state)
     }
 
-    /// The canonical state and its encoded size. The store is written as exactly this encoding,
-    /// so the bytes read are the measurement and the state is never encoded again to learn it.
+    /// The lifetime's canonical state and the measured size of its durable encoding.
     pub fn load_measured(
         &self,
         lease: &LifetimeLease,
     ) -> Result<(CanonicalState, u64), DomainError> {
-        let _state_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
+        let snapshot = self.load_snapshot(lease)?;
+        Ok((snapshot.state.clone(), snapshot.bytes))
+    }
+
+    pub(crate) fn load_snapshot(
+        &self,
+        lease: &LifetimeLease,
+    ) -> Result<Arc<StateSnapshot>, DomainError> {
+        let mut current = lease.snapshot.lock().map_err(|_| state_lock_error())?;
         self.validate_lease(lease)?;
+        if let Some(snapshot) = &*current {
+            return Ok(Arc::clone(snapshot));
+        }
+        let _file_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
+        let snapshot = Arc::new(self.read_snapshot()?);
+        *current = Some(Arc::clone(&snapshot));
+        Ok(snapshot)
+    }
+
+    fn read_snapshot(&self) -> Result<StateSnapshot, DomainError> {
         let path = self.base.join("runtime-state.json");
         let bytes = fs::read(&path).map_err(|error| io_error("read state", &path, error))?;
-        let state = decode_canonical_state(&bytes)?;
-        Ok((state, bytes.len() as u64))
+        Ok(StateSnapshot {
+            state: decode_canonical_state(&bytes)?,
+            bytes: bytes.len() as u64,
+        })
     }
 
     pub fn recover_confirmed_reset(
@@ -471,17 +499,20 @@ impl StateStore {
     {
         let total_started = Instant::now();
         let lock_started = Instant::now();
+        let mut current = lease.snapshot.lock().map_err(|_| state_lock_error())?;
         let state_lock = FileLock::acquire(&self.base.join("runtime-state.lock"))?;
         let lock_wait_ns = lock_started.elapsed().as_nanos();
         self.validate_lease(lease)?;
 
-        let parse_started = Instant::now();
-        let state_path = self.base.join("runtime-state.json");
-        let state_bytes =
-            fs::read(&state_path).map_err(|error| io_error("read state", &state_path, error))?;
-        let mut state = decode_canonical_state(&state_bytes)?;
-        let parse_ns = parse_started.elapsed().as_nanos();
-        if state.store_revision != expected_revision {
+        let parse_ns = if current.is_none() {
+            let parse_started = Instant::now();
+            *current = Some(Arc::new(self.read_snapshot()?));
+            parse_started.elapsed().as_nanos()
+        } else {
+            0
+        };
+        let snapshot = current.as_ref().expect("canonical snapshot is loaded");
+        if snapshot.state.store_revision != expected_revision {
             return Err(DomainError::new(
                 ErrorCode::RevisionConflict,
                 "store revision does not match",
@@ -489,6 +520,7 @@ impl StateStore {
         }
 
         let mutation_started = Instant::now();
+        let mut state = snapshot.state.clone();
         mutate(&mut state)?;
         if state.store_revision != expected_revision {
             return Err(DomainError::new(
@@ -568,6 +600,10 @@ impl StateStore {
         sync_directory(&self.base)?;
         state_lock.sync()?;
         let rename_directory_fsync_ns = rename_started.elapsed().as_nanos();
+        *current = Some(Arc::new(StateSnapshot {
+            state,
+            bytes: bytes.len() as u64,
+        }));
         Ok(CommitInstrumentation {
             lock_wait_ns,
             parse_ns,
@@ -625,6 +661,10 @@ impl StateStore {
         }
         Ok(())
     }
+}
+
+fn state_lock_error() -> DomainError {
+    DomainError::new(ErrorCode::InternalError, "canonical snapshot lock failed")
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, DomainError> {

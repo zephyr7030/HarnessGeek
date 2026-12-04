@@ -276,11 +276,10 @@ impl TryFrom<&RuntimeState> for CanonicalState {
     fn try_from(value: &RuntimeState) -> Result<Self, Self::Error> {
         let mut request_records = Vec::with_capacity(value.dedup.entries().len());
         for record in value.dedup.entries() {
-            let matching_tasks = value
-                .tasks
-                .iter()
-                .filter(|task| task.request_id() == Some(&record.request_id))
-                .collect::<Vec<_>>();
+            // The retained request links to its current result. Terminal Tasks can outlive
+            // their dedup keys and keep the old request ID as provenance.
+            let task_id = record.task_id.as_ref().and_then(|id| value.task(id))
+                .map(|task| task.task_id.clone());
             let matching_synchronous = value
                 .synchronous_executions
                 .iter()
@@ -292,7 +291,7 @@ impl TryFrom<&RuntimeState> for CanonicalState {
                 .filter(|mutation| mutation.request_id == record.request_id)
                 .collect::<Vec<_>>();
             if [
-                matching_tasks.len(),
+                usize::from(task_id.is_some()),
                 matching_synchronous.len(),
                 matching_mutations.len(),
             ]
@@ -308,7 +307,7 @@ impl TryFrom<&RuntimeState> for CanonicalState {
                 request_id: record.request_id.clone(),
                 payload_sha256: record.payload_sha256.clone(),
                 expires_at_ms: record.expires_at_ms,
-                task_id: matching_tasks.first().map(|task| task.task_id.clone()),
+                task_id,
                 synchronous_execution: matching_synchronous
                     .first()
                     .map(|execution| StoredSynchronousExecution::from(*execution)),
@@ -606,30 +605,18 @@ impl TryFrom<CanonicalState> for RuntimeState {
         let mut synchronous_executions = Vec::new();
         let mut retained_mutations = Vec::new();
         for record in value.request_records {
-            let matching_tasks = tasks
-                .iter()
-                .filter(|task| task.request_id() == Some(&record.request_id))
-                .collect::<Vec<_>>();
-            if matching_tasks.len() > 1 {
-                return Err(invalid_store("request identity has multiple Tasks"));
-            }
-            if let Some(task_id) = record.task_id.as_ref()
-                && !matching_tasks
-                    .first()
-                    .is_some_and(|task| &task.task_id == task_id)
-            {
-                return Err(invalid_store("request Task reference is invalid"));
-            }
-            if record.synchronous_execution.is_some()
-                && (record.task_id.is_some() || !matching_tasks.is_empty())
-            {
+            let task = record.task_id.as_ref().map(|task_id| {
+                tasks.iter().find(|task| &task.task_id == task_id)
+                    .filter(|task| task.request_id() == Some(&record.request_id))
+                    .ok_or_else(|| invalid_store("request Task reference is invalid"))
+            }).transpose()?;
+            if record.synchronous_execution.is_some() && task.is_some() {
                 return Err(invalid_store(
                     "request cannot reference both Task and synchronous execution",
                 ));
             }
             if record.mutation_result.is_some()
-                && (record.task_id.is_some()
-                    || !matching_tasks.is_empty()
+                && (task.is_some()
                     || record.synchronous_execution.is_some()
                     || record.expires_at_ms.is_none())
             {
@@ -637,7 +624,7 @@ impl TryFrom<CanonicalState> for RuntimeState {
                     "retained mutation result must be the only settled request result",
                 ));
             }
-            if let Some(task) = matching_tasks.first()
+            if let Some(task) = task
                 && task.lifecycle.is_terminal() != record.expires_at_ms.is_some()
             {
                 return Err(invalid_store(
@@ -652,8 +639,11 @@ impl TryFrom<CanonicalState> for RuntimeState {
                 ));
             }
             dedup.decide_and_reserve(record.request_id.clone(), record.payload_sha256, 0, false)?;
+            if let Some(task_id) = record.task_id {
+                dedup.bind_task(&record.request_id, task_id)?;
+            }
             if let Some(expiry) = record.expires_at_ms {
-                dedup.settle(&record.request_id, expiry.saturating_sub(86_400_000))?;
+                dedup.settle(&record.request_id, expiry.saturating_sub(domain::REQUEST_RETENTION_MS))?;
             }
             if let Some(result) = record.mutation_result {
                 retained_mutations.push(RetainedMutationRecord {

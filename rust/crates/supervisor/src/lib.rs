@@ -34,8 +34,8 @@ pub mod process {
     use chrono::{SecondsFormat, Utc};
     use contract::{ErrorCode, UuidV4};
     use domain::{
-        DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
-        ModuleIdentity,
+        ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
+        DaemonStart, DomainError, ModuleIdentity,
     };
     use persistence::{FaultFileStore, FaultRecord, FaultRole};
     use std::{
@@ -284,6 +284,7 @@ pub mod process {
             };
             match sources.wait(timeout) {
                 Ok(Signal::Child) => break,
+                Ok(Signal::App) => forward_app_wake(base),
                 Ok(_) => {}
                 Err(error) => {
                     log_error(base, "wake source failed while daemon was active", &error);
@@ -298,6 +299,24 @@ pub mod process {
         waiter
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("daemon waiter panicked")))
+    }
+
+    fn forward_app_wake(base: &Path) {
+        use std::os::unix::net::UnixDatagram;
+        let result = UnixDatagram::unbound().and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            socket.send_to(&[1], base.join(ACTIVE_DAEMON_WAKE_SOCKET))
+        });
+        if let Err(error) = result
+            && !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound
+                    | io::ErrorKind::ConnectionRefused
+                    | io::ErrorKind::WouldBlock
+            )
+        {
+            log_error(base, "cannot forward an App wake", &error);
+        }
     }
 
     fn read_handoff(reader: impl Read, started: mpsc::SyncSender<()>) -> io::Result<Option<i64>> {
@@ -384,6 +403,24 @@ pub mod process {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn active_app_wake_is_forwarded_to_the_daemon_socket() {
+            use std::os::unix::net::UnixDatagram;
+            let root = std::env::temp_dir().join(format!("hg-r2-forward-{}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let path = root.join(ACTIVE_DAEMON_WAKE_SOCKET);
+            let socket = UnixDatagram::bind(&path).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            forward_app_wake(&root);
+            let result = socket.recv(&mut [0; 1]);
+            drop(socket);
+            fs::remove_file(path).unwrap();
+            fs::remove_dir(root).unwrap();
+            assert_eq!(result.unwrap(), 1);
+        }
 
         #[test]
         fn startup_and_idle_handoff_are_independent_signals() {

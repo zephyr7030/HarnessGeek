@@ -24,7 +24,8 @@ use contract::{
     WebSearchResult,
 };
 use domain::{
-    DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DaemonStart, DomainError,
+    ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_IDLE_EXIT, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
+    DaemonStart, DomainError,
 };
 use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
@@ -33,9 +34,10 @@ use persistence::{
 use runtime::{AutomationClock, BoottimeClock, OUTPUT_FILE_LIFETIME, OutputFiles};
 use serde_json::{Value, json};
 use std::{
+    ffi::CString,
     fs,
-    io::{self, Write},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io::{self, Read, Write},
+    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, fs::{DirBuilderExt, FileTypeExt, PermissionsExt}, net::UnixDatagram}},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
@@ -46,13 +48,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-/// The main loop's period: how soon a newly opened frontend is connected.
-const TICK: Duration = Duration::from_secs(1);
 const IDLE_PERIOD: Duration = Duration::from_secs(60);
 const FRONTEND_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// How often the host's facts (helper, module, quarantine) are observed again.
-const REFRESH_EVERY: Duration = Duration::from_secs(5);
-const TEMPORARY_FILE_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+const MODULE_OBSERVATION_RETRY: Duration = Duration::from_secs(5);
+const FILE_EXPIRY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 /// How long a cleared stranded execution waits for an instance that still holds the live lock.
@@ -133,7 +132,7 @@ struct HostSlot {
     failure: Option<DomainError>,
     failures: usize,
     retry_at: Instant,
-    refreshed_at: Instant,
+    observation_retry_at: Option<Instant>,
 }
 
 impl Daemon {
@@ -168,28 +167,32 @@ impl Daemon {
             })?;
         let base = identity.state_base();
         let store = Arc::new(initialize_store(&base)?);
+        let recycle = Arc::new(Recycle::default());
+        let pusher = Arc::new(Pusher::with_lifecycle(Arc::clone(&recycle)));
         Ok(Self {
             identity,
             module_root,
             base,
             sdk_int,
             store,
-            recycle: Arc::default(),
+            recycle,
             host: Mutex::new(HostSlot {
                 host: None,
                 observation: None,
                 failure: None,
                 failures: 0,
                 retry_at: Instant::now(),
-                refreshed_at: Instant::now(),
+                observation_retry_at: None,
             }),
             frontend_connected: AtomicBool::new(false),
-            pusher: Arc::default(),
+            pusher,
             agent: OnceLock::new(),
         })
     }
 
     fn run(self: Arc<Self>) -> Result<Option<i64>, DomainError> {
+        let _app_wake = ActiveWakeSocket::bind(&self.base, Arc::clone(&self.recycle))?;
+        watch_modules(&self.module_root, Arc::clone(&self.recycle))?;
         let mut wake_lock = WakeLock::new(self.identity);
         let mut lock_failed = false;
         update_wake_lock(&mut wake_lock, true, &mut lock_failed);
@@ -240,7 +243,6 @@ impl Daemon {
         }
         let mut idle = IdlePeriod::default();
         let mut last_lifecycle: Option<LifecycleSnapshot> = None;
-        let mut next_file_sweep = Instant::now();
         loop {
             if self.recycle.due() {
                 Recycle::bound_shutdown();
@@ -253,13 +255,7 @@ impl Daemon {
                     "execution cleanup is unverified; the supervisor restarts the daemon",
                 ));
             }
-            if Instant::now() >= next_file_sweep {
-                if let Err(error) = agent.expire_screenshots() {
-                    eprintln!("harnessgeekd: cannot expire screenshots: {error}");
-                }
-                self.remove_expired_outputs();
-                next_file_sweep = Instant::now() + TEMPORARY_FILE_SWEEP_EVERY;
-            }
+            let expiry = self.refresh_file_expiry(&agent);
             self.maintain_host();
             self.connect_frontend();
             let (work, revision, lifecycle) = self.lifecycle_activity();
@@ -268,14 +264,21 @@ impl Daemon {
                 last_lifecycle = Some(lifecycle);
             }
             update_wake_lock(&mut wake_lock, work, &mut lock_failed);
-            if let Some((front, runtime)) = idle.observe(
-                Duration::from_millis(BoottimeClock.boot_millis()?),
-                revision,
-            ) && let Some(next_due) = self.try_idle_exit(front, runtime)
-            {
-                return Ok(next_due);
+            let now = Duration::from_millis(BoottimeClock.boot_millis()?);
+            if let Some((front, runtime)) = idle.observe(now, revision) {
+                if let Some(next_due) = self.try_idle_exit(front, runtime) {
+                    return Ok(next_due);
+                }
+                idle.restart(now, (front, runtime));
             }
-            self.recycle.sleep(TICK);
+            let timeout = self
+                .next_host_deadline()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                .into_iter()
+                .chain(expiry.map(|deadline| deadline.duration_since(SystemTime::now()).unwrap_or_default()))
+                .chain(idle.remaining(now))
+                .min();
+            self.recycle.wait(timeout);
         }
     }
 
@@ -305,13 +308,43 @@ impl Daemon {
         )
     }
 
+    fn refresh_file_expiry(&self, agent: &AgentHost) -> Option<SystemTime> {
+        let now = SystemTime::now();
+        let next_screenshot = (|| -> Result<Option<SystemTime>, DomainError> {
+            let next = agent.next_screenshot_expiry()?;
+            if next.is_some_and(|due| due <= now) {
+                agent.expire_screenshots()?;
+                Ok(agent.next_screenshot_expiry()?.map(|due| {
+                    if due <= now {
+                        now + FILE_EXPIRY_RETRY
+                    } else {
+                        due
+                    }
+                }))
+            } else {
+                Ok(next)
+            }
+        })();
+        let next_screenshot = match next_screenshot {
+            Ok(due) => due,
+            Err(error) => {
+                eprintln!("harnessgeekd: cannot expire screenshots: {error}");
+                Some(now + FILE_EXPIRY_RETRY)
+            }
+        };
+        next_screenshot
+            .into_iter()
+            .chain(self.remove_expired_outputs())
+            .min()
+    }
+
     fn remove_expired_outputs(&self) -> Option<SystemTime> {
-        let age = OUTPUT_FILE_LIFETIME - TEMPORARY_FILE_SWEEP_EVERY;
-        match OutputFiles::new(&self.base).remove_expired(SystemTime::now(), age) {
+        let now = SystemTime::now();
+        match OutputFiles::new(&self.base).remove_expired(now, OUTPUT_FILE_LIFETIME) {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("harnessgeekd: cannot expire output files: {error}");
-                Some(SystemTime::now() + TEMPORARY_FILE_SWEEP_EVERY)
+                Some(now + FILE_EXPIRY_RETRY)
             }
         }
     }
@@ -368,15 +401,18 @@ impl Daemon {
             }
             return;
         }
-        if now.duration_since(slot.refreshed_at) < REFRESH_EVERY {
+        if slot
+            .observation_retry_at
+            .is_some_and(|deadline| now < deadline)
+        {
             return;
         }
-        slot.refreshed_at = now;
         // Only the module's presence is rechecked: its version was checked at start, and a
         // module that cannot be read for a moment keeps the state it had.
         let observation = match observe_module(&self.module_root, &self.identity) {
             Ok(observation) => observation,
             Err(error) => {
+                slot.observation_retry_at = Some(now + MODULE_OBSERVATION_RETRY);
                 eprintln!(
                     "harnessgeekd: module observation failed: {:?} {}",
                     error.code, error.reason
@@ -384,16 +420,26 @@ impl Daemon {
                 return;
             }
         };
+        slot.observation_retry_at = None;
         let module_ready = observation.presence(&self.identity).is_ok();
         slot.observation = Some(observation);
         if let Some(host) = slot.host.as_mut()
             && let Err(error) =
                 host.refresh_runtime_facts(&self.module_root, self.sdk_int, module_ready)
         {
+            slot.observation_retry_at = Some(now + MODULE_OBSERVATION_RETRY);
             eprintln!(
                 "harnessgeekd: runtime fact refresh failed: {:?} {}",
                 error.code, error.reason
             );
+        }
+    }
+
+    fn next_host_deadline(&self) -> Option<Instant> {
+        let slot = self.slot();
+        match &slot.host {
+            Some(host) => slot.observation_retry_at.or_else(|| host.next_fact_retry()),
+            None => Some(slot.retry_at),
         }
     }
 
@@ -427,7 +473,7 @@ impl Daemon {
                 slot.host = Some(host);
                 slot.failure = None;
                 slot.failures = 0;
-                slot.refreshed_at = Instant::now();
+                slot.observation_retry_at = None;
             }
             Err(error) => {
                 eprintln!(
@@ -466,6 +512,7 @@ impl Daemon {
                 );
             }
             daemon.frontend_connected.store(false, Ordering::Release);
+            daemon.recycle.changed();
         });
     }
 
@@ -718,6 +765,131 @@ impl LifecycleSnapshot {
     }
 }
 
+struct ActiveWakeSocket(PathBuf);
+
+impl ActiveWakeSocket {
+    fn bind(base: &Path, recycle: Arc<Recycle>) -> Result<Self, DomainError> {
+        let path = base.join(ACTIVE_DAEMON_WAKE_SOCKET);
+        let mut result = UnixDatagram::bind(&path);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse)
+        {
+            let stale = fs::symlink_metadata(&path)
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+                && UnixDatagram::unbound()
+                    .and_then(|probe| probe.connect(&path))
+                    .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
+            if stale {
+                fs::remove_file(&path)
+                    .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot remove stale wake socket", &error))?;
+                result = UnixDatagram::bind(&path);
+            }
+        }
+        let socket = result.map_err(|error| {
+            DomainError::os(ErrorCode::IoError, "cannot listen for forwarded App wakes", &error)
+        })?;
+        let guard = Self(path);
+        thread::Builder::new()
+            .name("daemon-app-wake".to_owned())
+            .spawn(move || {
+                let mut byte = [0];
+                loop {
+                    match socket.recv(&mut byte) {
+                        Ok(_) => recycle.changed(),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => {
+                            eprintln!("harnessgeekd: App wake receiver failed: {error}");
+                            recycle.request();
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot start App wake receiver", &error))?;
+        Ok(guard)
+    }
+}
+
+impl Drop for ActiveWakeSocket {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.0)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("harnessgeekd: cannot remove App wake socket: {error}");
+        }
+    }
+}
+
+fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError> {
+    fn name(path: &Path) -> Result<CString, DomainError> {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| DomainError::invalid("module watch path contains NUL"))
+    }
+
+    const MASK: u32 = libc::IN_ATTRIB
+        | libc::IN_CREATE
+        | libc::IN_CLOSE_WRITE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO
+        | libc::IN_DELETE_SELF
+        | libc::IN_MOVE_SELF;
+    let directory = module
+        .parent()
+        .ok_or_else(|| DomainError::invalid("module has no parent"))?;
+    let modules = [
+        name(&directory.join(ModuleIdentity::stable().module_id))?,
+        name(&directory.join(ModuleIdentity::debug().module_id))?,
+    ];
+    let directory = name(directory)?;
+    let descriptor = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if descriptor < 0 {
+        return Err(DomainError::os(ErrorCode::IoError, "cannot initialize module watcher", &io::Error::last_os_error()));
+    }
+    let mut events = unsafe { fs::File::from_raw_fd(descriptor) };
+    if unsafe { libc::inotify_add_watch(descriptor, directory.as_ptr(), MASK) } < 0 {
+        return Err(DomainError::os(ErrorCode::IoError, "cannot watch the modules directory", &io::Error::last_os_error()));
+    }
+
+    let update_watches = move |descriptor| -> io::Result<()> {
+        for module in &modules {
+            if unsafe { libc::inotify_add_watch(descriptor, module.as_ptr(), MASK) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    };
+    update_watches(descriptor)
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot watch module files", &error))?;
+    thread::Builder::new()
+        .name("daemon-module-watch".to_owned())
+        .spawn(move || {
+            let mut buffer = [0; 4096];
+            let watch = (|| -> io::Result<()> {
+                loop {
+                    match events.read(&mut buffer) {
+                        Ok(0) => return Err(io::Error::other("module watch closed")),
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(error),
+                    }
+                    update_watches(events.as_raw_fd())?;
+                    recycle.changed();
+                }
+            })();
+            if let Err(error) = watch {
+                eprintln!("harnessgeekd: module watcher failed: {error}");
+                recycle.request();
+            }
+        })
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot start module watcher", &error))?;
+    Ok(())
+}
+
 #[derive(Default)]
 struct IdlePeriod(Option<((u64, u64), Duration)>);
 
@@ -732,6 +904,15 @@ impl IdlePeriod {
             (*observed, *since) = (revisions, now);
         }
         (now.saturating_sub(*since) >= IDLE_PERIOD).then_some(revisions)
+    }
+
+    fn restart(&mut self, now: Duration, revisions: (u64, u64)) {
+        self.0 = Some((revisions, now));
+    }
+
+    fn remaining(&self, now: Duration) -> Option<Duration> {
+        self.0
+            .map(|(_, since)| IDLE_PERIOD.saturating_sub(now.saturating_sub(since)))
     }
 }
 
@@ -814,7 +995,18 @@ struct LinkEvents {
 
 impl EventPort for LinkEvents {
     fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
+        if matches!(
+            event,
+            "sessions_changed" | "session_blobs_changed" | "settings_changed"
+        ) || (event == "record" && payload["body"]["kind"] == "tool_result")
+        {
+            self.activity_changed();
+        }
         self.pusher.push(session, seq, event, payload);
+    }
+
+    fn activity_changed(&self) {
+        self.pusher.lifecycle_changed();
     }
 
     fn notify(&self, notice: SessionNotification) {
@@ -914,6 +1106,34 @@ pub(crate) const fn build_identity() -> ModuleIdentity {
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[test]
+    fn forwarded_app_wake_reaches_the_daemon_waiter() {
+        let directory = std::env::temp_dir().join(format!("hg-app-wake-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let recycle = Arc::new(Recycle::default());
+        let wake = ActiveWakeSocket::bind(&directory, Arc::clone(&recycle)).unwrap();
+        assert!(ActiveWakeSocket::bind(&directory, Arc::clone(&recycle)).is_err());
+        UnixDatagram::unbound()
+            .unwrap()
+            .send_to(&[1], directory.join(ACTIVE_DAEMON_WAKE_SOCKET))
+            .unwrap();
+        let (finished, done) = std::sync::mpsc::sync_channel(1);
+        let waiter = Arc::clone(&recycle);
+        let thread = thread::spawn(move || {
+            waiter.wait(None);
+            finished.send(()).unwrap();
+        });
+        let received = done.recv_timeout(Duration::from_secs(1));
+        if received.is_err() {
+            recycle.changed();
+        }
+        thread.join().unwrap();
+        drop(wake);
+        assert!(!directory.join(ACTIVE_DAEMON_WAKE_SOCKET).exists());
+        fs::remove_dir(directory).unwrap();
+        received.unwrap();
+    }
 
     #[test]
     fn idle_requires_sixty_seconds_without_new_frontend_or_runtime_activity() {

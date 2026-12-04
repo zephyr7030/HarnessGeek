@@ -1,4 +1,4 @@
-use crate::{CanonicalState, LifetimeLease, StateStore};
+use crate::{CanonicalState, LifetimeLease, StateStore, atomic::StateSnapshot};
 use contract::ErrorCode;
 use domain::DomainError;
 use runtime::{PersistencePort, RuntimeState};
@@ -12,8 +12,8 @@ const REBASE_ATTEMPTS: usize = 8;
 pub struct JsonPersistencePort {
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
-    /// The Runtime-owned part of the state as last loaded, and the revision it was loaded at.
-    loaded: Arc<Mutex<Option<(u64, CanonicalState)>>>,
+    /// The last snapshot issued to the Runtime, used to rebase across artifact-only commits.
+    loaded: Arc<Mutex<Option<Arc<StateSnapshot>>>>,
 }
 
 impl JsonPersistencePort {
@@ -26,24 +26,25 @@ impl JsonPersistencePort {
     }
 }
 
-/// The state without the parts the Runtime core does not own: the artifact manifest, which the
-/// artifact store commits under its own lock, and the revision those commits advance.
-fn runtime_owned(state: &CanonicalState) -> CanonicalState {
-    CanonicalState {
-        store_revision: 0,
-        artifact_manifest: Vec::new(),
-        ..state.clone()
-    }
+fn runtime_unchanged(previous: &CanonicalState, current: &CanonicalState) -> bool {
+    previous.schema_version == current.schema_version
+        && previous.request_records == current.request_records
+        && previous.tasks == current.tasks
+        && previous.automations == current.automations
+        && previous.automation_executions == current.automation_executions
+        && previous.reservations == current.reservations
 }
 
 impl PersistencePort for JsonPersistencePort {
     fn load(&self) -> Result<RuntimeState, DomainError> {
-        let (canonical, encoded_len) = self.store.load_measured(&self.lease)?;
-        if let Ok(mut loaded) = self.loaded.lock() {
-            *loaded = Some((canonical.store_revision, runtime_owned(&canonical)));
-        }
-        let mut state = RuntimeState::try_from(canonical)?;
-        state.used_bytes = encoded_len;
+        let snapshot = self.store.load_snapshot(&self.lease)?;
+        let mut state = RuntimeState::try_from(snapshot.state.clone())?;
+        state.used_bytes = snapshot.bytes;
+        *self
+            .loaded
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "store view lock failed"))? =
+            Some(snapshot);
         Ok(state)
     }
 
@@ -71,8 +72,7 @@ impl PersistencePort for JsonPersistencePort {
             .lock()
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "store view lock failed"))?
             .clone()
-            .filter(|(revision, _)| *revision == expected_revision)
-            .map(|(_, view)| view);
+            .filter(|snapshot| snapshot.state.store_revision == expected_revision);
         let mut revision = expected_revision;
         for _ in 0..REBASE_ATTEMPTS {
             let mut attempt = replacement.clone();
@@ -82,7 +82,11 @@ impl PersistencePort for JsonPersistencePort {
             let committed = self
                 .store
                 .compare_and_commit(&self.lease, revision, move |state| {
-                    if rebased && view.as_ref() != Some(&runtime_owned(state)) {
+                    if rebased
+                        && !view
+                            .as_ref()
+                            .is_some_and(|old| runtime_unchanged(&old.state, state))
+                    {
                         return Err(DomainError::new(
                             ErrorCode::RevisionConflict,
                             "the Runtime-owned state changed since it was loaded",
@@ -95,13 +99,15 @@ impl PersistencePort for JsonPersistencePort {
             match committed {
                 Ok(_) => return Ok(()),
                 Err(error) if error.code == ErrorCode::RevisionConflict && loaded.is_some() => {
-                    let current = self.store.load(&self.lease)?;
-                    if current.store_revision == revision
-                        || loaded.as_ref() != Some(&runtime_owned(&current))
+                    let current = self.store.load_snapshot(&self.lease)?;
+                    if current.state.store_revision == revision
+                        || !loaded
+                            .as_ref()
+                            .is_some_and(|old| runtime_unchanged(&old.state, &current.state))
                     {
                         return Err(error);
                     }
-                    revision = current.store_revision;
+                    revision = current.state.store_revision;
                 }
                 Err(error) => return Err(error),
             }

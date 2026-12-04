@@ -712,8 +712,9 @@ where
             let execution_id = self.execution_id.clone();
             let key = key.to_owned();
             let value = value.clone();
+            let (_, now_ms) = self.clock.wall()?;
             self.core
-                .state_transition(move |state, _| {
+                .state_transition(now_ms, move |state, _| {
                     set_automation_state_in_state(state, &automation_id, &execution_id, key, value)
                         .map(|()| ((), true))
                 })

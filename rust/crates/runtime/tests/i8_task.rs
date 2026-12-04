@@ -266,13 +266,13 @@ async fn i8_task_g01_encoded_public_list_get_cancel_share_one_registry_and_exact
 }
 
 #[tokio::test]
-async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
+async fn i8_task_g04_retention_prunes_on_commits_without_readmitting_evicted_requests() {
     let (core, persistence, executions, _, _) = make_core();
     executions.set_cancel_cleanup_verified(true);
     let base = instant("2026-09-08T00:00:00.000Z");
     let base_ms = millis(base);
 
-    for index in 1..=500 {
+    for index in 1..=201 {
         let request = admission(
             index,
             base + Duration::milliseconds(index as i64),
@@ -290,13 +290,12 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
         .await
         .unwrap();
     }
-    assert_eq!(persistence.snapshot().tasks.len(), 500);
+    assert_eq!(persistence.snapshot().tasks.len(), 200);
+    let mut evicted = admission(1, base + Duration::milliseconds(1), base_ms + 1);
+    evicted.now_ms = base_ms + 2_000;
     assert_eq!(
-        core.admit_task(admission(501, base + Duration::seconds(2), base_ms + 2_000))
-            .await
-            .unwrap_err()
-            .code,
-        ErrorCode::ResourceLimit
+        core.admit_task(evicted).await.unwrap_err().code,
+        ErrorCode::NotFound
     );
 
     let after_replay_window = base_ms + DAY_MS + 2_000;
@@ -314,7 +313,7 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
     .await
     .unwrap();
     let retained = persistence.snapshot();
-    assert_eq!(retained.tasks.len(), 500);
+    assert_eq!(retained.tasks.len(), 200);
     assert!(retained.task(&uuid(0x8300_0000, 1)).is_none());
     assert!(retained.task(&newest.task_id).is_some());
 
@@ -330,11 +329,14 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
         )
         .await
         .unwrap();
-    assert!(listed["tasks"].as_array().unwrap().is_empty());
-    assert!(persistence.snapshot().tasks.is_empty());
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 200);
+    assert_eq!(persistence.snapshot().revision, retained.revision);
 
     let expired = admission(700, after_history_window, millis(after_history_window));
     core.admit_task(expired.clone()).await.unwrap();
+    let after_commit = persistence.snapshot();
+    assert_eq!(after_commit.tasks.len(), 1);
+    assert_eq!(after_commit.dedup.entries().len(), 1);
     core.cancel_task(
         &expired.task_id,
         timestamp(after_history_window + Duration::seconds(1)),
@@ -343,6 +345,9 @@ async fn i8_task_g04_retention_preserves_replay_then_prunes_by_count_and_age() {
     .await
     .unwrap();
     let past_terminal_retention = after_history_window + Duration::days(8);
+    core.prune_history_at(millis(past_terminal_retention))
+        .await
+        .unwrap();
     assert_eq!(
         core.cancel_task(
             &expired.task_id,

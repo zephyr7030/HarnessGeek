@@ -1,5 +1,5 @@
 use crate::DomainError;
-use contract::{ErrorCode, RequestId};
+use contract::{ErrorCode, RequestId, TaskId};
 
 pub const MAX_RETAINED_REQUESTS: usize = 4096;
 pub const REQUEST_RETENTION_MS: u64 = 86_400_000;
@@ -9,6 +9,7 @@ pub struct RetainedRequest {
     pub request_id: RequestId,
     pub payload_sha256: String,
     pub expires_at_ms: Option<u64>,
+    pub task_id: Option<TaskId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,6 +27,13 @@ pub struct DedupIndex {
 impl DedupIndex {
     pub fn entries(&self) -> &[RetainedRequest] {
         &self.entries
+    }
+
+    pub fn prune_expired(&mut self, now_ms: u64) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms));
+        self.entries.len() != before
     }
 
     pub fn decide_and_reserve(
@@ -47,8 +55,7 @@ impl DedupIndex {
                 "payload_sha256 must be lowercase hexadecimal SHA-256",
             ));
         }
-        self.entries
-            .retain(|entry| entry.expires_at_ms.is_none_or(|expiry| expiry > now_ms));
+        self.prune_expired(now_ms);
         if let Some(existing) = self
             .entries
             .iter()
@@ -72,8 +79,23 @@ impl DedupIndex {
             request_id,
             payload_sha256,
             expires_at_ms: None,
+            task_id: None,
         });
         Ok(DedupDecision::Admit)
+    }
+
+    pub fn task_id(&self, request_id: &RequestId) -> Option<&TaskId> {
+        self.entries.iter().find(|entry| &entry.request_id == request_id)?.task_id.as_ref()
+    }
+
+    pub fn bind_task(&mut self, request_id: &RequestId, task_id: TaskId) -> Result<(), DomainError> {
+        let entry = self.entries.iter_mut().find(|entry| &entry.request_id == request_id)
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "request_id is not retained"))?;
+        if entry.task_id.is_some() {
+            return Err(DomainError::invalid("request_id already owns a Task"));
+        }
+        entry.task_id = Some(task_id);
+        Ok(())
     }
 
     pub fn settle(

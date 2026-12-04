@@ -56,6 +56,20 @@ pub struct Pusher {
 }
 
 impl Pusher {
+    pub(crate) fn with_lifecycle(lifecycle: Arc<crate::recycle::Recycle>) -> Self {
+        Self {
+            activity: Arc::new(Mutex::new(FrontendActivity {
+                lifecycle: Some(lifecycle),
+                ..FrontendActivity::default()
+            })),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn lifecycle_changed(&self) {
+        activity(&self.activity).notify_lifecycle();
+    }
+
     pub fn frontend_visible(&self) -> bool {
         activity(&self.activity).visible
     }
@@ -216,6 +230,7 @@ struct FrontendActivity {
     running: usize,
     revision: u64,
     closing: bool,
+    lifecycle: Option<Arc<crate::recycle::Recycle>>,
 }
 
 impl FrontendActivity {
@@ -227,6 +242,13 @@ impl FrontendActivity {
         if visible != self.visible {
             self.visible = visible;
             self.revision = self.revision.wrapping_add(1);
+            self.notify_lifecycle();
+        }
+    }
+
+    fn notify_lifecycle(&self) {
+        if let Some(lifecycle) = &self.lifecycle {
+            lifecycle.changed();
         }
     }
 }
@@ -245,13 +267,16 @@ impl FrontendRequest {
         }
         current.running += 1;
         current.revision = current.revision.wrapping_add(1);
+        current.notify_lifecycle();
         Some(Self(Arc::clone(state)))
     }
 }
 
 impl Drop for FrontendRequest {
     fn drop(&mut self) {
-        activity(&self.0).running -= 1;
+        let mut current = activity(&self.0);
+        current.running -= 1;
+        current.notify_lifecycle();
     }
 }
 
