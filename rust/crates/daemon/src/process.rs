@@ -294,19 +294,13 @@ impl Daemon {
                 }
                 idle.restart(now, (front, runtime));
             }
-            let wall_now = SystemTime::now();
             let idle_remaining = idle.remaining(now, grace);
-            let next_maintenance_due = expiry
-                .into_iter()
-                .chain(idle_remaining.map(|remaining| wall_now + remaining))
-                .min()
-                .and_then(|due| timestamp_ms(due, Duration::from_millis(1)));
             let alarm_available = self
                 .slot()
                 .host
                 .as_ref()
                 .is_some_and(MagiskHost::wake_alarm_ready);
-            let next_maintenance_due = next_maintenance_due.filter(|_| alarm_available);
+            let next_maintenance_due = crate::maintenance_due_ms(expiry, alarm_available);
             if next_maintenance_due != maintenance_due {
                 if let Some(due) = next_maintenance_due {
                     write_startup_line(&format!("{DAEMON_MAINTENANCE_DUE_PREFIX}{due}"))?;
@@ -432,11 +426,11 @@ impl Daemon {
                 }
             });
         let expiry_ms = expiry
-            .and_then(|due| timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL))
+            .and_then(|due| crate::timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL))
             .into_iter()
             .chain(
                 self.remove_expired_outputs()
-                    .and_then(|due| timestamp_ms(due, Duration::from_millis(1))),
+                    .and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))),
             )
             .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
@@ -1005,11 +999,6 @@ impl IdlePeriod {
     }
 }
 
-fn timestamp_ms(due: SystemTime, interval: Duration) -> Option<i64> {
-    let nanos = due.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos();
-    i64::try_from(nanos.div_ceil(interval.as_nanos()) * interval.as_millis()).ok()
-}
-
 /// Creates the daemon's root-only state directory and, on first start, a store this host owns.
 /// The Runtime as the agent reaches it; it follows the host across reactivations.
 struct DaemonRuntime {
@@ -1329,11 +1318,11 @@ mod idle_tests {
         );
         let exact_hour = SystemTime::UNIX_EPOCH + SCREENSHOT_WAKE_INTERVAL;
         assert_eq!(
-            timestamp_ms(exact_hour, SCREENSHOT_WAKE_INTERVAL),
+            crate::timestamp_ms(exact_hour, SCREENSHOT_WAKE_INTERVAL),
             Some(3_600_000)
         );
         assert_eq!(
-            timestamp_ms(
+            crate::timestamp_ms(
                 exact_hour + Duration::from_nanos(1),
                 SCREENSHOT_WAKE_INTERVAL
             ),

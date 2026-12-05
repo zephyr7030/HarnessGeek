@@ -670,6 +670,46 @@ pub fn explain_launch_error(
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn timestamp_ms(
+    due: std::time::SystemTime,
+    interval: std::time::Duration,
+) -> Option<i64> {
+    let nanos = due
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    i64::try_from(nanos.div_ceil(interval.as_nanos()) * interval.as_millis()).ok()
+}
+
+/// Computes the handoff `maintenance_due` timestamp for supervisor: only real maintenance work
+/// such as screenshot/output expiry belongs here; the idle-exit grace wait stays inside daemon
+/// so the wake alarm never wakes a sleeping phone just to let daemon exit (V4).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn maintenance_due_ms(
+    expiry: Option<std::time::SystemTime>,
+    alarm_available: bool,
+) -> Option<i64> {
+    if !alarm_available {
+        return None;
+    }
+    expiry.and_then(|due| timestamp_ms(due, std::time::Duration::from_millis(1)))
+}
+
+#[cfg(test)]
+mod v4_tests {
+    use super::maintenance_due_ms;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn v4_maintenance_due_excludes_exit_wait_and_tracks_only_expiry() {
+        let expiry = SystemTime::UNIX_EPOCH + Duration::from_millis(12_345);
+        assert_eq!(maintenance_due_ms(None, true), None);
+        assert_eq!(maintenance_due_ms(Some(expiry), false), None);
+        assert_eq!(maintenance_due_ms(Some(expiry), true), Some(12_345));
+    }
+}
+
 #[cfg(test)]
 mod b8_tests {
     use super::explain_launch_error;
