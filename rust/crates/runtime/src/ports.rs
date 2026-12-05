@@ -112,7 +112,7 @@ pub enum ExecutionPayload {
     FilesystemCall(FilesystemCall),
     CommandCall(CommandCall),
     NetworkCall(NetworkCall),
-    VisualCall(crate::VisualExecutionEnvelope),
+    VisualCall(Box<crate::VisualExecutionEnvelope>),
     AndroidCall(crate::AndroidExecutionEnvelope),
 }
 

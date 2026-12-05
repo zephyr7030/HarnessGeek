@@ -246,21 +246,24 @@ pub enum VisualTransformSource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct VisualCoordinateRequest {
+    pub observation_id: UuidV4,
+    pub operation: String,
+    pub from_x: u32,
+    pub from_y: u32,
+    pub to_x: Option<u32>,
+    pub to_y: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub display: VisualDisplaySnapshot,
+    pub proof: VisualSceneProof,
+    pub target: Option<VisualTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum VisualInteractionRequest {
     /// A place on the scene and display the caller observed. Both identities are revalidated by
     /// the provider immediately before it dispatches input.
-    Coordinate {
-        observation_id: UuidV4,
-        operation: String,
-        from_x: u32,
-        from_y: u32,
-        to_x: Option<u32>,
-        to_y: Option<u32>,
-        duration_ms: Option<u64>,
-        display: VisualDisplaySnapshot,
-        proof: VisualSceneProof,
-        target: Option<VisualTarget>,
-    },
+    Coordinate(Box<VisualCoordinateRequest>),
     /// `expected_package` is the foreground app of the observation the caller used; the provider
     /// refuses the input when another app is in front. Absent when the caller used no observation.
     FocusedText {
@@ -817,7 +820,7 @@ where
     P: VisualPrimitivePort + Clone + 'static,
 {
     let envelope = match &execution.payload {
-        ExecutionPayload::VisualCall(envelope) => envelope.clone(),
+        ExecutionPayload::VisualCall(envelope) => (**envelope).clone(),
         _ => {
             return Err(execution_failure(
                 ErrorCode::Unsupported,
@@ -1340,21 +1343,23 @@ where
                     .ok_or_else(|| verified_failure(stale_reference()))?;
                 validate_point(&display.display, *from_x, *from_y).map_err(verified_failure)?;
                 validate_point(&display.display, *to_x, *to_y).map_err(verified_failure)?;
-                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
-                    observation_id: record.observation_id.clone(),
-                    operation: "swipe".to_owned(),
-                    from_x: *from_x,
-                    from_y: *from_y,
-                    to_x: Some(*to_x),
-                    to_y: Some(*to_y),
-                    duration_ms: Some(*duration_ms),
-                    display,
-                    proof,
-                    target: record
-                        .observed
-                        .as_ref()
-                        .map(|observed| observed.target(None)),
-                })
+                Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate(Box::new(
+                    VisualCoordinateRequest {
+                        observation_id: record.observation_id.clone(),
+                        operation: "swipe".to_owned(),
+                        from_x: *from_x,
+                        from_y: *from_y,
+                        to_x: Some(*to_x),
+                        to_y: Some(*to_y),
+                        duration_ms: Some(*duration_ms),
+                        display,
+                        proof,
+                        target: record
+                            .observed
+                            .as_ref()
+                            .map(|observed| observed.target(None)),
+                    },
+                )))
             })();
             let request = match built {
                 Ok(request) => request,
@@ -1451,21 +1456,23 @@ fn interaction_target(
             .clone()
             .ok_or_else(|| verified_failure(stale_reference()))?;
         validate_point(&display.display, x, y).map_err(verified_failure)?;
-        Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate {
-            observation_id: record.observation_id.clone(),
-            operation: operation.to_owned(),
-            from_x: x,
-            from_y: y,
-            to_x: None,
-            to_y: None,
-            duration_ms: None,
-            display,
-            proof,
-            target: record
-                .observed
-                .as_ref()
-                .map(|observed| observed.target(target_at(&observed.nodes, x, y))),
-        })
+        Ok::<_, ExecutionFailure>(VisualInteractionRequest::Coordinate(Box::new(
+            VisualCoordinateRequest {
+                observation_id: record.observation_id.clone(),
+                operation: operation.to_owned(),
+                from_x: x,
+                from_y: y,
+                to_x: None,
+                to_y: None,
+                duration_ms: None,
+                display,
+                proof,
+                target: record
+                    .observed
+                    .as_ref()
+                    .map(|observed| observed.target(target_at(&observed.nodes, x, y))),
+            },
+        )))
     })();
     match built {
         Ok(request) => Ok((request, InteractionTarget::Coordinate, Some(record))),
@@ -1599,14 +1606,14 @@ where
             execution_id,
             operation: format!("visual.{}", visual_action(&call)),
             route: ExecutorRequest::Visual(route),
-            payload: ExecutionPayload::VisualCall(VisualExecutionEnvelope {
+            payload: ExecutionPayload::VisualCall(Box::new(VisualExecutionEnvelope {
                 call,
                 admitted_at: timestamp.clone(),
                 admitted_at_ms: now_ms,
                 image_source,
                 hierarchy_source,
                 path_source_executor,
-            }),
+            })),
             settlement_bound_bytes: UI_ENVELOPE_LIMIT_BYTES as u64,
             now_ms,
         },

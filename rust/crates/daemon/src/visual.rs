@@ -267,18 +267,19 @@ where
         claim: &LocalExecutionClaim,
     ) -> Result<(), ExecutionFailure> {
         let primitive = match request {
-            VisualInteractionRequest::Coordinate {
-                observation_id: _,
-                operation,
-                from_x,
-                from_y,
-                to_x,
-                to_y,
-                duration_ms,
-                display,
-                proof,
-                target,
-            } => {
+            VisualInteractionRequest::Coordinate(coordinate) => {
+                let runtime::VisualCoordinateRequest {
+                    observation_id: _,
+                    operation,
+                    from_x,
+                    from_y,
+                    to_x,
+                    to_y,
+                    duration_ms,
+                    display,
+                    proof,
+                    target,
+                } = *coordinate;
                 let current_display = self.display(execution, claim)?;
                 if current_display != display {
                     return Err(clean_failure(runtime::visual_stale(runtime::STALE_DISPLAY)));

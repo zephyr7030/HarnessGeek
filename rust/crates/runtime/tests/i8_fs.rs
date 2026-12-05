@@ -1295,11 +1295,14 @@ fn i8_fs_g02_magisk_content_route_follows_the_root_provider() {
 }
 
 #[cfg(unix)]
+type RecordedDispatch = (String, Vec<u8>, UuidV4);
+
+#[cfg(unix)]
 #[derive(Clone)]
 struct RecordingBridge {
     results:
         Arc<std::sync::Mutex<Vec<Result<runtime::AndroidPrimitiveResult, domain::DomainError>>>>,
-    calls: Arc<std::sync::Mutex<Vec<(String, Vec<u8>, UuidV4)>>>,
+    calls: Arc<std::sync::Mutex<Vec<RecordedDispatch>>>,
 }
 
 #[cfg(unix)]
