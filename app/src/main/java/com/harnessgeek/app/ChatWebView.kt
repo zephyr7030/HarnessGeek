@@ -1,8 +1,6 @@
 package com.harnessgeek.app
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -19,34 +17,18 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,7 +37,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,7 +46,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -75,18 +55,10 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 
 private const val TAG = "ChatWebView"
-private const val TASK_POLL_MILLIS = 750L
 
 internal class WebChatBridgeSession {
     private var replyProxy: JavaScriptReplyProxy? = null
@@ -156,12 +128,6 @@ internal fun themeStyleMessage(
 private fun emptyResponse(code: Int, reason: String): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", code, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
-private fun JsonObject.isTaskActive(): Boolean = when (text("state")) {
-    "created", "queued", "running" -> true
-    else -> false
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun ChatWebView(
@@ -169,42 +135,24 @@ internal fun ChatWebView(
     state: ChatState,
     bottomInsetCssPx: Float,
     visible: Boolean,
-    onOpenDiff: (List<Long>) -> Unit,
-    onAnswerOther: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
+    val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val fontScale = LocalDensity.current.fontScale
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "en"
 
     val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, fontScale, localeTag))
     val currentBottomPx by rememberUpdatedState(bottomInsetCssPx)
     val currentSessionId by rememberUpdatedState(state.sessionId)
-    val latestState by rememberUpdatedState(state)
-    val openDiffCallback by rememberUpdatedState(onOpenDiff)
-    val answerOtherCallback by rememberUpdatedState(onAnswerOther)
 
     var reloadToken by remember { mutableIntStateOf(0) }
     var renderError by remember { mutableStateOf<String?>(null) }
-    var regenerateSeq by remember { mutableStateOf<Long?>(null) }
-    var summaryDialogText by remember { mutableStateOf<String?>(null) }
 
     val bridge = remember(reloadToken) { WebChatBridgeSession() }
-    val taskWatchJobs = remember(reloadToken) { mutableMapOf<String, Job>() }
-
     val errorDefault = stringResource(R.string.chat_web_error)
-    val shareTitle = stringResource(R.string.chat_export)
     val noModelText = stringResource(R.string.chat_no_model)
-
-    LaunchedEffect(state.view, reloadToken) {
-        taskWatchJobs.values.forEach { it.cancel() }
-        taskWatchJobs.clear()
-        regenerateSeq = null
-        summaryDialogText = null
-    }
 
     LaunchedEffect(bridge, currentStyle) {
         if (bridge.isReady) bridge.send(currentStyle)
@@ -227,8 +175,7 @@ internal fun ChatWebView(
 
             DisposableEffect(Unit) {
                 onDispose {
-                    taskWatchJobs.values.forEach { it.cancel() }
-                    taskWatchJobs.clear()
+                    viewModel.stopTaskWatches()
                     bridge.detach()
                     webViewRef.value?.let { wv ->
                         wv.stopLoading()
@@ -333,8 +280,7 @@ internal fun ChatWebView(
                                 detail: RenderProcessGoneDetail,
                             ): Boolean {
                                 Log.e(TAG, "WebView render process gone (didCrash=${detail.didCrash()})")
-                                taskWatchJobs.values.forEach { it.cancel() }
-                                taskWatchJobs.clear()
+                                viewModel.stopTaskWatches()
                                 bridge.detach()
                                 webViewRef.value = null
                                 runCatching { view.destroy() }
@@ -360,174 +306,27 @@ internal fun ChatWebView(
                                     val sync = buildList {
                                         add(currentStyle)
                                         add(WebBridgeMessages.insets(currentBottomPx))
-                                        addAll(viewModel.buildWebSyncMessages(latestState))
+                                        addAll(viewModel.buildWebSyncMessages(viewModel.state.value))
                                     }
                                     bridge.attach(replyProxy, sync)
                                 }
-                                is WebPageAction.LoadOlder -> {
-                                    val current = latestState
-                                    if (action.generation == current.view &&
-                                        action.beforeSeq == current.timeline.firstSeq
-                                    ) {
-                                        viewModel.loadOlder()
-                                    }
+                                is WebPageAction.LoadOlder -> viewModel.loadOlder(action.generation, action.beforeSeq)
+                                is WebPageAction.ExpandTool -> viewModel.expandTool(action.generation, action.seq)
+                                is WebPageAction.TaskControl -> when (action.op) {
+                                    "watch" -> viewModel.watchTask(action.generation, action.taskId)
+                                    "unwatch" -> viewModel.unwatchTask(action.generation, action.taskId)
+                                    "cancel" -> viewModel.cancelTask(action.generation, action.taskId)
                                 }
-                                is WebPageAction.ExpandTool -> {
-                                    val gen = action.generation
-                                    if (gen == latestState.view) {
-                                        scope.launch {
-                                            val recordJson = viewModel.rawRecord(action.seq) ?: return@launch
-                                            if (latestState.view == gen) {
-                                                bridge.send(WebBridgeMessages.toolResult(gen, action.seq, recordJson))
-                                            }
-                                        }
-                                    }
-                                }
-                                is WebPageAction.TaskControl -> {
-                                    val gen = action.generation
-                                    if (gen == latestState.view) {
-                                        when (action.op) {
-                                            "unwatch" -> taskWatchJobs.remove(action.taskId)?.cancel()
-                                            "watch" -> {
-                                                taskWatchJobs.remove(action.taskId)?.cancel()
-                                                taskWatchJobs[action.taskId] = scope.launch {
-                                                    try {
-                                                        while (isActive && latestState.view == gen) {
-                                                            val task = viewModel.commandTask(action.taskId)
-                                                            if (latestState.view != gen) break
-                                                            bridge.send(
-                                                                WebBridgeMessages.taskOutput(gen, action.taskId, task),
-                                                            )
-                                                            if (!task.isTaskActive()) break
-                                                            delay(TASK_POLL_MILLIS)
-                                                        }
-                                                    } catch (cancelled: CancellationException) {
-                                                        throw cancelled
-                                                    } catch (error: Exception) {
-                                                        if (latestState.view == gen) {
-                                                            bridge.send(
-                                                                WebBridgeMessages.taskOutput(
-                                                                    gen,
-                                                                    action.taskId,
-                                                                    buildJsonObject {
-                                                                        put("error", catalogFailure(error))
-                                                                    },
-                                                                ),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            "cancel" -> {
-                                                scope.launch {
-                                                    try {
-                                                        val task = viewModel.commandTask(action.taskId, cancel = true)
-                                                        if (latestState.view == gen) {
-                                                            bridge.send(
-                                                                WebBridgeMessages.taskOutput(gen, action.taskId, task),
-                                                            )
-                                                        }
-                                                    } catch (cancelled: CancellationException) {
-                                                        throw cancelled
-                                                    } catch (error: Exception) {
-                                                        if (latestState.view == gen) {
-                                                            bridge.send(
-                                                                WebBridgeMessages.taskOutput(
-                                                                    gen,
-                                                                    action.taskId,
-                                                                    buildJsonObject {
-                                                                        put("error", catalogFailure(error))
-                                                                    },
-                                                                ),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                is WebPageAction.Edit -> {
-                                    val current = latestState
-                                    if (action.generation == current.view && !current.running) {
-                                        viewModel.startEdit(action.seq, action.text)
-                                    }
-                                }
-                                is WebPageAction.Regenerate -> {
-                                    val current = latestState
-                                    if (action.generation == current.view && !current.running) {
-                                        if (current.hasModel) {
-                                            regenerateSeq = action.seq
-                                        } else {
-                                            viewModel.notice(noModelText)
-                                        }
-                                    }
-                                }
-                                is WebPageAction.Export -> {
-                                    val current = latestState
-                                    if (action.generation == current.view) {
-                                        val hit = current.timeline.records.firstOrNull { it.seq == action.seq }
-                                        val replyText = (hit?.body as? RecordBody.Assistant)?.text
-                                        if (replyText != null) {
-                                            val send = Intent(Intent.ACTION_SEND)
-                                                .setType("text/markdown")
-                                                .putExtra(Intent.EXTRA_TEXT, replyText)
-                                            ctx.startActivity(Intent.createChooser(send, shareTitle))
-                                        } else {
-                                            scope.launch {
-                                                val raw = viewModel.rawRecord(action.seq) ?: return@launch
-                                                val parsed = Records.parse(raw)
-                                                val text = (parsed?.body as? RecordBody.Assistant)?.text
-                                                    ?: return@launch
-                                                val send = Intent(Intent.ACTION_SEND)
-                                                    .setType("text/markdown")
-                                                    .putExtra(Intent.EXTRA_TEXT, text)
-                                                ctx.startActivity(Intent.createChooser(send, shareTitle))
-                                            }
-                                        }
-                                    }
-                                }
-                                is WebPageAction.Answer -> {
-                                    if (action.generation == latestState.view) {
-                                        viewModel.answer(action.option, action.callId)
-                                    }
-                                }
-                                is WebPageAction.AnswerOther -> {
-                                    if (action.generation == latestState.view) {
-                                        answerOtherCallback(action.callId)
-                                    }
-                                }
-                                is WebPageAction.Retry -> {
-                                    val current = latestState
-                                    if (action.generation == current.view && !current.running) {
-                                        viewModel.retry()
-                                    }
-                                }
-                                is WebPageAction.Copy -> {
-                                    val clipboard = ctx.getSystemService(ClipboardManager::class.java)
-                                    clipboard?.setPrimaryClip(ClipData.newPlainText(null, action.text))
-                                }
-                                is WebPageAction.OpenLink -> {
-                                    runCatching { Uri.parse(action.url) }.getOrNull()?.let { openExternalUri(ctx, it) }
-                                }
-                                is WebPageAction.OpenDiff -> {
-                                    val current = latestState
-                                    if (action.generation == current.view) {
-                                        openDiffCallback(resolveDiffSeqs(current.timeline.records, action.seq))
-                                    }
-                                }
-                                is WebPageAction.OpenSummary -> {
-                                    val current = latestState
-                                    if (action.generation == current.view) {
-                                        val summary = current.timeline.records
-                                            .firstOrNull { it.seq == action.seq }
-                                            ?.let { it.body as? RecordBody.Summary }
-                                            ?.text
-                                        if (summary != null) {
-                                            summaryDialogText = summary
-                                        }
-                                    }
-                                }
+                                is WebPageAction.Edit -> viewModel.startEdit(action.generation, action.seq, action.text)
+                                is WebPageAction.Regenerate -> viewModel.requestRegenerate(action.generation, action.seq, noModelText)
+                                is WebPageAction.Export -> viewModel.exportReply(action.generation, action.seq)
+                                is WebPageAction.Answer -> viewModel.answerOption(action.generation, action.callId, action.option)
+                                is WebPageAction.AnswerOther -> viewModel.requestAnswerOther(action.generation, action.callId)
+                                is WebPageAction.Retry -> viewModel.retry(action.generation)
+                                is WebPageAction.Copy -> viewModel.copyText(action.text)
+                                is WebPageAction.OpenLink -> viewModel.openLink(action.url)
+                                is WebPageAction.OpenDiff -> viewModel.openDiff(action.generation, action.seq)
+                                is WebPageAction.OpenSummary -> viewModel.openSummary(action.generation, action.seq)
                             }
                         }
                     }
@@ -584,67 +383,9 @@ internal fun ChatWebView(
             }
         }
     }
-
-    regenerateSeq?.let { targetSeq ->
-        val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
-            onDismissRequest = { regenerateSeq = null },
-            sheetState = sheetState,
-        ) {
-            Text(
-                stringResource(R.string.chat_regenerate_with),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            )
-            val later = remember(targetSeq, state.view) { viewModel.turnsAfter(targetSeq) }
-            if (later > 0) {
-                Text(
-                    pluralStringResource(R.plurals.chat_regenerate_removes, later, later),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
-            }
-            LazyColumn(Modifier.navigationBarsPadding()) {
-                state.providers.forEach { provider ->
-                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
-                        val reference = "${provider.name}/${model.name}"
-                        ListItem(
-                            headlineContent = { Text(model.name) },
-                            supportingContent = { Text(provider.name) },
-                            trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
-                            modifier = Modifier.clickable {
-                                viewModel.regenerate(targetSeq, reference.takeIf { it != state.modelRef })
-                                scope.launch { sheetState.hide() }.invokeOnCompletion { regenerateSeq = null }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    summaryDialogText?.let { text ->
-        AlertDialog(
-            onDismissRequest = { summaryDialogText = null },
-            title = { Text(stringResource(R.string.chat_summary)) },
-            text = {
-                Box(Modifier.verticalScroll(rememberScrollState())) {
-                    SelectionContainer {
-                        Text(text, style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { summaryDialogText = null }) {
-                    Text(stringResource(R.string.action_close))
-                }
-            },
-        )
-    }
 }
 
-private fun openExternalUri(context: android.content.Context, uri: Uri) {
+internal fun openExternalUri(context: android.content.Context, uri: Uri) {
     val scheme = uri.scheme?.lowercase(Locale.US)
     if (scheme != "http" && scheme != "https") return
     runCatching {

@@ -74,7 +74,7 @@ class DaemonConnection(
     private val packageName: String,
     private val socketName: String,
     private val reverseRequest: suspend (String, JsonObject, Boolean) -> JsonElement,
-) : RuntimeConnection {
+) : RuntimeConnection, ChatBackend {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow<ClientState>(ClientState.Connecting)
     private val mutableDaemon = MutableStateFlow<DaemonStatus?>(null)
@@ -95,10 +95,10 @@ class DaemonConnection(
     override val state: StateFlow<ClientState> = mutableState.asStateFlow()
 
     /** Events in arrival order; a collector that falls behind holds the link's reader. */
-    val events: SharedFlow<LinkEvent> = mutableEvents.asSharedFlow()
+    override val events: SharedFlow<LinkEvent> = mutableEvents.asSharedFlow()
 
     /** Counts established links: a new value means every snapshot must be read again. */
-    val generation: StateFlow<Long> = mutableGeneration.asStateFlow()
+    override val generation: StateFlow<Long> = mutableGeneration.asStateFlow()
 
     /** The daemon's own facts, or null while no daemon is connected. */
     val daemon: StateFlow<DaemonStatus?> = mutableDaemon.asStateFlow()
@@ -182,7 +182,7 @@ class DaemonConnection(
     }
 
     /** An agent operation; a refusal throws [LinkRefusal], a lost link [IOException]. */
-    suspend fun call(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject {
+    override suspend fun call(operation: String, payload: JsonObject): JsonObject {
         val reply = request(operation, payload)
         val error = reply["error"] as? JsonObject ?: return reply
         throw LinkRefusal(error.text("code") ?: "INTERNAL_ERROR", error.text("reason").orEmpty(), error.text("peer_reason"))

@@ -6,7 +6,10 @@ import java.io.IOException
 import java.util.UUID
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,6 +31,32 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val UPLOAD_CHUNK_BYTES = 512 * 1024
+private const val TASK_POLL_MILLIS = 750L
+
+internal interface ChatBackend {
+    val generation: StateFlow<Long>
+    val events: SharedFlow<LinkEvent>
+    suspend fun call(operation: String, payload: JsonObject = JsonObject(emptyMap())): JsonObject
+    suspend fun submit(envelope: ByteArray): ByteArray
+}
+
+internal interface AttachmentSource {
+    fun describe(uri: android.net.Uri, image: Boolean): PendingAttachment
+    suspend fun read(attachment: PendingAttachment): PreparedAttachment
+}
+
+internal sealed interface ChatEffect {
+    data class Copy(val text: String) : ChatEffect
+    data class OpenLink(val url: String) : ChatEffect
+    data class ExportMarkdown(val markdown: String) : ChatEffect
+    data class OpenDiff(val seqs: List<Long>) : ChatEffect
+    data class AnswerOther(val callId: String) : ChatEffect
+}
+
+private fun JsonObject.isTaskActive(): Boolean = when (text("state")) {
+    "created", "queued", "running" -> true
+    else -> false
+}
 
 data class SessionSummary(
     val id: String,
@@ -109,6 +138,8 @@ data class ChatState(
     val editing: Editing? = null,
     val imageRevision: Long = 0,
     val focusInputTick: Int = 0,
+    val regeneratingSeq: Long? = null,
+    val summaryDialogText: String? = null,
 ) {
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
     val emptyNewChat: Boolean get() = sessionId == null && timeline.records.isEmpty() && timeline.pending.isEmpty() && !sending
@@ -140,21 +171,29 @@ data class ChatState(
 }
 
 /** The conversation page and drawer: the daemon owns every fact shown here (architecture.md §6). */
-class ChatViewModel(
-    private val connection: DaemonConnection,
-    private val attachments: AttachmentReader,
+class ChatViewModel internal constructor(
+    private val connection: ChatBackend,
+    private val attachments: AttachmentSource,
+    private val taskPollMillis: Long = TASK_POLL_MILLIS,
+    customScope: CoroutineScope? = null,
 ) : ViewModel() {
+    constructor(connection: DaemonConnection, attachments: AttachmentReader) :
+        this(connection as ChatBackend, attachments as AttachmentSource)
+
+    private val scope: CoroutineScope = customScope ?: viewModelScope
     private val mutableState = MutableStateFlow(ChatState())
     val state: StateFlow<ChatState> = mutableState.asStateFlow()
     private val sessionImages = SessionImageReader(connection)
 
     private val mutableMessages = Channel<String>(Channel.BUFFERED)
     private val mutableWebEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 512)
+    private val mutableEffects = Channel<ChatEffect>(Channel.BUFFERED)
 
     /** Refusals and failures to show once, as the daemon worded them. */
     val messages: Flow<String> = mutableMessages.receiveAsFlow()
 
     internal val webEvents: SharedFlow<JsonObject> = mutableWebEvents.asSharedFlow()
+    internal val effects: Flow<ChatEffect> = mutableEffects.receiveAsFlow()
 
     internal fun buildWebSyncMessages(snapshot: ChatState): List<JsonObject> = buildList {
         add(
@@ -183,6 +222,7 @@ class ChatViewModel(
 
     private var snapshotJob: Job? = null
     private var historyJob: Job? = null
+    private val taskWatchJobs = mutableMapOf<String, Job>()
 
     private class SnapshotLoad(val id: String, val view: Int) {
         val events = ArrayList<LinkEvent>()
@@ -193,7 +233,7 @@ class ChatViewModel(
     private var markReadSent: Pair<String, Long>? = null
 
     init {
-        viewModelScope.launch {
+        scope.launch {
             connection.generation.collect { generation ->
                 if (generation > 0) {
                     markReadSent = null
@@ -203,7 +243,12 @@ class ChatViewModel(
                 }
             }
         }
-        viewModelScope.launch { connection.events.collect(::onEvent) }
+        scope.launch { connection.events.collect(::onEvent) }
+    }
+
+    override fun onCleared() {
+        stopTaskWatches()
+        super.onCleared()
     }
 
     /** Tracks whether the conversation screen is foregrounded for marking finished runs read (architecture.md §6). */
@@ -226,7 +271,7 @@ class ChatViewModel(
         val target = id to seq
         if (markReadSent == target) return
         markReadSent = target
-        viewModelScope.launch {
+        scope.launch {
             runCatching {
                 connection.call("session.mark_read", buildJsonObject { put("id", id); put("seq", seq) })
             }.onFailure {
@@ -238,7 +283,7 @@ class ChatViewModel(
     private fun onEvent(event: LinkEvent) {
         if (event.sessionId == null) {
             when (event.event) {
-                "sessions_changed" -> viewModelScope.launch { reloadSessions() }
+                "sessions_changed" -> scope.launch { reloadSessions() }
                 "session_blobs_changed" -> refreshImages()
                 "error" -> event.payload.text("reason")?.let { mutableMessages.trySend(it) }
             }
@@ -300,7 +345,7 @@ class ChatViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch { reloadAll() }
+        scope.launch { reloadAll() }
     }
 
     private suspend fun reloadAll() {
@@ -334,12 +379,15 @@ class ChatViewModel(
                     rawRecords = emptyList(),
                     more = false,
                     view = current.view + 1,
+                    regeneratingSeq = null,
+                    summaryDialogText = null,
                 )
             } else {
                 current.copy(sessions = sessions)
             }
         }
         if (next.view != previous.view) {
+            stopTaskWatches()
             mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
         } else if (next.sessionId != null && next.session?.state != previous.session?.state) {
             mutableWebEvents.tryEmit(WebBridgeMessages.streamState(next.view, next.session?.state ?: "idle"))
@@ -349,6 +397,7 @@ class ChatViewModel(
 
     fun open(id: String) {
         if (id == state.value.sessionId) return
+        stopTaskWatches()
         val next = mutableState.updateAndGet {
             it.copy(
                 sessionId = id,
@@ -358,6 +407,8 @@ class ChatViewModel(
                 draft = Draft(),
                 view = it.view + 1,
                 editing = null,
+                regeneratingSeq = null,
+                summaryDialogText = null,
             )
         }
         mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, id, next.session?.state ?: "idle", emptyList(), false))
@@ -374,6 +425,7 @@ class ChatViewModel(
         beforeChange()
         if (state.value.view != current.view) return false
         cancelHistory()
+        stopTaskWatches()
         val next = mutableState.updateAndGet {
             it.copy(
                 sessionId = null,
@@ -385,6 +437,8 @@ class ChatViewModel(
                 view = it.view + 1,
                 editing = null,
                 focusInputTick = it.focusInputTick + 1,
+                regeneratingSeq = null,
+                summaryDialogText = null,
             )
         }
         mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
@@ -392,7 +446,9 @@ class ChatViewModel(
     }
 
     /** Puts the user message at [seq] into the input to be edited and sent in its place. */
-    fun startEdit(seq: Long, text: String) {
+    fun startEdit(generation: Int, seq: Long, text: String) {
+        val current = state.value
+        if (generation != current.view || current.running) return
         mutableState.update { it.copy(editing = Editing(seq, text, turnsAfter(seq))) }
     }
 
@@ -453,7 +509,7 @@ class ChatViewModel(
         val owner = SnapshotLoad(id, state.value.view)
         snapshotLoad = owner
         mutableState.update { it.copy(loading = true) }
-        snapshotJob = viewModelScope.launch {
+        snapshotJob = scope.launch {
             val reply = runCatching { connection.call("session.snapshot", idPayload(id)) }
             if (snapshotLoad !== owner || state.value.view != owner.view || state.value.sessionId != owner.id) return@launch
             reply.onSuccess { snapshot ->
@@ -485,14 +541,15 @@ class ChatViewModel(
         }
     }
 
-    fun loadOlder() {
+    fun loadOlder(generation: Int, beforeSeq: Long) {
         val current = state.value
+        if (generation != current.view || beforeSeq != current.timeline.firstSeq) return
         val id = current.sessionId ?: return
         val before = current.timeline.firstSeq ?: return
         val view = current.view
         if (!current.more || current.loading) return
         mutableState.update { it.copy(loading = true) }
-        historyJob = viewModelScope.launch {
+        historyJob = scope.launch {
             runCatching {
                 connection.call("session.snapshot", buildJsonObject { put("id", id); put("before_seq", before) })
             }.onSuccess { page ->
@@ -550,7 +607,7 @@ class ChatViewModel(
         )
         val queuedState = mutableState.updateAndGet { it.copy(sending = true, timeline = it.timeline.withPending(message)) }
         mutableWebEvents.tryEmit(WebBridgeMessages.streamPending(queuedState.view, queuedState.timeline.pending, queuedState.sending))
-        viewModelScope.launch {
+        scope.launch {
             runCatching {
                 val prepared = files.filter { it.path == null }.map { attachments.read(it) }
                 val id = current.sessionId ?: createSession(current.draft, current.view)
@@ -685,7 +742,152 @@ class ChatViewModel(
         )
     }
 
-    fun retry() = sessionCall("chat.retry")
+    fun expandTool(generation: Int, seq: Long) {
+        if (generation != state.value.view) return
+        scope.launch {
+            val recordJson = rawRecord(seq) ?: return@launch
+            if (state.value.view == generation) {
+                mutableWebEvents.tryEmit(WebBridgeMessages.toolResult(generation, seq, recordJson))
+            }
+        }
+    }
+
+    fun watchTask(generation: Int, taskId: String) {
+        if (generation != state.value.view) return
+        taskWatchJobs.remove(taskId)?.cancel()
+        taskWatchJobs[taskId] = scope.launch {
+            try {
+                while (isActive && state.value.view == generation) {
+                    val task = commandTask(taskId)
+                    if (state.value.view != generation) break
+                    mutableWebEvents.tryEmit(WebBridgeMessages.taskOutput(generation, taskId, task))
+                    if (!task.isTaskActive()) break
+                    delay(taskPollMillis)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (state.value.view == generation) {
+                    mutableWebEvents.tryEmit(
+                        WebBridgeMessages.taskOutput(
+                            generation,
+                            taskId,
+                            buildJsonObject { put("error", catalogFailure(error)) },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun unwatchTask(generation: Int, taskId: String) {
+        if (generation != state.value.view) return
+        taskWatchJobs.remove(taskId)?.cancel()
+    }
+
+    fun cancelTask(generation: Int, taskId: String) {
+        if (generation != state.value.view) return
+        scope.launch {
+            try {
+                val task = commandTask(taskId, cancel = true)
+                if (state.value.view == generation) {
+                    mutableWebEvents.tryEmit(WebBridgeMessages.taskOutput(generation, taskId, task))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (state.value.view == generation) {
+                    mutableWebEvents.tryEmit(
+                        WebBridgeMessages.taskOutput(
+                            generation,
+                            taskId,
+                            buildJsonObject { put("error", catalogFailure(error)) },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopTaskWatches() {
+        taskWatchJobs.values.forEach { it.cancel() }
+        taskWatchJobs.clear()
+    }
+
+    fun requestRegenerate(generation: Int, seq: Long, noModelNotice: String) {
+        val current = state.value
+        if (generation != current.view || current.running) return
+        if (current.hasModel) {
+            mutableState.update { it.copy(regeneratingSeq = seq) }
+        } else {
+            notice(noModelNotice)
+        }
+    }
+
+    fun dismissRegenerate() {
+        mutableState.update { it.copy(regeneratingSeq = null) }
+    }
+
+    fun exportReply(generation: Int, seq: Long) {
+        val current = state.value
+        if (generation != current.view) return
+        val local = (current.timeline.records.firstOrNull { it.seq == seq }?.body as? RecordBody.Assistant)?.text
+        if (local != null) {
+            mutableEffects.trySend(ChatEffect.ExportMarkdown(local))
+            return
+        }
+        scope.launch {
+            val raw = rawRecord(seq) ?: return@launch
+            if (state.value.view != generation) return@launch
+            val text = (Records.parse(raw)?.body as? RecordBody.Assistant)?.text ?: return@launch
+            mutableEffects.trySend(ChatEffect.ExportMarkdown(text))
+        }
+    }
+
+    fun answerOption(generation: Int, callId: String, option: String) {
+        if (generation != state.value.view) return
+        answer(option, callId)
+    }
+
+    fun requestAnswerOther(generation: Int, callId: String) {
+        if (generation != state.value.view) return
+        mutableEffects.trySend(ChatEffect.AnswerOther(callId))
+    }
+
+    fun retry(generation: Int) {
+        val current = state.value
+        if (generation != current.view || current.running) return
+        sessionCall("chat.retry")
+    }
+
+    fun copyText(text: String) {
+        mutableEffects.trySend(ChatEffect.Copy(text))
+    }
+
+    fun openLink(url: String) {
+        mutableEffects.trySend(ChatEffect.OpenLink(url))
+    }
+
+    fun openDiff(generation: Int, seq: Long) {
+        val current = state.value
+        if (generation != current.view) return
+        mutableEffects.trySend(ChatEffect.OpenDiff(resolveDiffSeqs(current.timeline.records, seq)))
+    }
+
+    fun openSummary(generation: Int, seq: Long) {
+        val current = state.value
+        if (generation != current.view) return
+        val summary = current.timeline.records
+            .firstOrNull { it.seq == seq }
+            ?.let { it.body as? RecordBody.Summary }
+            ?.text
+            ?: return
+        mutableState.update { it.copy(summaryDialogText = summary) }
+    }
+
+    fun dismissSummary() {
+        mutableState.update { it.copy(summaryDialogText = null) }
+    }
 
     fun rename(id: String, title: String, done: (Boolean) -> Unit) =
         call("sessions.rename", buildJsonObject { put("id", id); put("title", title) }, done)
@@ -729,7 +931,7 @@ class ChatViewModel(
 
     /** [done] learns whether the daemon took the request, so a caller can keep what the user typed. */
     private fun call(operation: String, payload: JsonObject, done: (Boolean) -> Unit = {}) {
-        viewModelScope.launch {
+        scope.launch {
             runCatching { connection.call(operation, payload) }
                 .onSuccess { done(true) }
                 .onFailure {

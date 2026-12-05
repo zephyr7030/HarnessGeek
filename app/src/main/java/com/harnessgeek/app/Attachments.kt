@@ -23,15 +23,15 @@ class PreparedAttachment(val name: String, val bytes: ByteArray, val image: Bool
  * Reads picked files for upload (architecture.md §6): an image is scaled so its long edge is at
  * most [IMAGE_EDGE] pixels and re-encoded as PNG or JPEG; any other file goes as it is.
  */
-class AttachmentReader(private val resolver: ContentResolver) {
-    fun describe(uri: Uri, image: Boolean): PendingAttachment {
+class AttachmentReader(private val resolver: ContentResolver) : AttachmentSource {
+    override fun describe(uri: Uri, image: Boolean): PendingAttachment {
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
         return PendingAttachment(uri, name, image)
     }
 
-    suspend fun read(attachment: PendingAttachment): PreparedAttachment = withContext(Dispatchers.IO) {
+    override suspend fun read(attachment: PendingAttachment): PreparedAttachment = withContext(Dispatchers.IO) {
         val uri = attachment.uri ?: throw IOException("${attachment.name}: not a shared file")
         val type = resolver.getType(uri).orEmpty()
         val prepared = if (attachment.image && type != "image/gif") image(attachment, type) else raw(attachment)

@@ -1,9 +1,16 @@
 package com.harnessgeek.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imeAnimationTarget
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -58,6 +65,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -276,6 +284,29 @@ private fun ChatPage(
     var consumedFocusTick by remember(viewModel) { mutableIntStateOf(0) }
     var modelSheet by remember(state.view) { mutableStateOf(false) }
     val untitled = stringResource(R.string.chat_untitled)
+    val context = LocalContext.current
+    val shareTitle = stringResource(R.string.chat_export)
+    LaunchedEffect(viewModel) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is ChatEffect.Copy -> {
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText(null, effect.text))
+                }
+                is ChatEffect.OpenLink -> {
+                    runCatching { Uri.parse(effect.url) }.getOrNull()?.let { openExternalUri(context, it) }
+                }
+                is ChatEffect.ExportMarkdown -> {
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType("text/markdown")
+                        .putExtra(Intent.EXTRA_TEXT, effect.markdown)
+                    context.startActivity(Intent.createChooser(send, shareTitle))
+                }
+                is ChatEffect.OpenDiff -> openDiff(effect.seqs)
+                is ChatEffect.AnswerOther -> answerFocus++
+            }
+        }
+    }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -405,8 +436,6 @@ private fun ChatPage(
                     state = state,
                     bottomInsetCssPx = webBottomInsetCssPx,
                     visible = !showEmpty,
-                    onOpenDiff = openDiff,
-                    onAnswerOther = { answerFocus++ },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -463,6 +492,63 @@ private fun ChatPage(
                 )
             }
         }
+    }
+    state.regeneratingSeq?.let { targetSeq ->
+        val sheetState = rememberModalBottomSheetState()
+        val sheetScope = rememberCoroutineScope()
+        ModalBottomSheet(
+            onDismissRequest = viewModel::dismissRegenerate,
+            sheetState = sheetState,
+        ) {
+            Text(
+                stringResource(R.string.chat_regenerate_with),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            val later = remember(targetSeq, state.view) { viewModel.turnsAfter(targetSeq) }
+            if (later > 0) {
+                Text(
+                    pluralStringResource(R.plurals.chat_regenerate_removes, later, later),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+            }
+            LazyColumn(Modifier.navigationBarsPadding()) {
+                state.providers.forEach { provider ->
+                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
+                        val reference = "${provider.name}/${model.name}"
+                        ListItem(
+                            headlineContent = { Text(model.name) },
+                            supportingContent = { Text(provider.name) },
+                            trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
+                            modifier = Modifier.clickable {
+                                viewModel.regenerate(targetSeq, reference.takeIf { it != state.modelRef })
+                                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { viewModel.dismissRegenerate() }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    state.summaryDialogText?.let { summaryText ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSummary,
+            title = { Text(stringResource(R.string.chat_summary)) },
+            text = {
+                Box(Modifier.verticalScroll(rememberScrollState())) {
+                    SelectionContainer {
+                        Text(summaryText, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissSummary) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
     }
 }
 

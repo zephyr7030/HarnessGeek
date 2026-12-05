@@ -27,7 +27,7 @@ internal sealed interface SessionImageBytes {
     data class Unavailable(val reason: String? = null) : SessionImageBytes
 }
 
-internal class SessionImageReader(private val connection: DaemonConnection) {
+internal class SessionImageReader(private val connection: ChatBackend) {
     private val slots = Semaphore(4)
 
     suspend fun readRaw(sessionId: String, seq: Long, index: Int): SessionImageBytes = withContext(Dispatchers.IO) {
