@@ -157,27 +157,14 @@ describe("bridge state", () => {
     assert.equal(state.records.length, 2);
   });
 
-  it("clears attachment-only and text interjections combined into an answer", () => {
+  it("displays the pending list pushed from App without matching locally", () => {
     let state = createInitialBridgeState();
     state = applyAppMessage(state, {
       type: "session",
       generation: 1,
       session_id: "s-1",
       state: "waiting",
-      records: [
-        userRecord(1, "go"),
-        {
-          seq: 2,
-          at_ms: 2000,
-          model: "openai/gpt-5",
-          body: {
-            kind: "tool_call",
-            call_id: "q",
-            tool: "ask_user",
-            arguments: { action: "ask", input: { question: "Which?" } },
-          },
-        },
-      ],
+      records: [userRecord(1, "go")],
       has_older: false,
     });
     state = applyAppMessage(state, {
@@ -185,31 +172,30 @@ describe("bridge state", () => {
       generation: 1,
       event: {
         kind: "pending",
-        sending: false,
+        sending: true,
         items: [
           { id: 1, text: "", attachments: ["a.png"], after_seq: 1, interjection: true },
           { id: 2, text: "follow-up", attachments: [], after_seq: 1, interjection: true },
         ],
       },
     });
+    assert.equal(state.pending.length, 2);
+    assert.equal(state.sending, true);
+
+    // Incoming user records leave pending untouched until App pushes the remaining pending items.
     state = applyAppMessage(state, {
       type: "records",
       generation: 1,
-      records: [
-        {
-          seq: 3,
-          at_ms: 3000,
-          model: null,
-          body: {
-            kind: "user",
-            text: "\n\nfollow-up",
-            attachments: ["a.png"],
-            source: "answer",
-            answers_call: "q",
-          },
-        },
-      ],
+      records: [userRecord(2, "follow-up")],
+    });
+    assert.equal(state.pending.length, 2);
+
+    state = applyAppMessage(state, {
+      type: "stream",
+      generation: 1,
+      event: { kind: "pending", sending: false, items: [] },
     });
     assert.deepEqual(state.pending, []);
+    assert.equal(state.sending, false);
   });
 });

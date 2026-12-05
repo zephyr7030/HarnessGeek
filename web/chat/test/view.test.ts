@@ -323,7 +323,7 @@ describe("chat view derivation", () => {
     assert.equal((view.items[2] as FoldedItem).tools, 2);
   });
 
-  it("folds active finished tools, splits completed turns by interjections, and clears combined pending answers", () => {
+  it("folds active finished tools, splits completed turns by interjections, and displays pending list", () => {
     let state = buildSessionState(
       [
         user(1, "go"),
@@ -351,32 +351,24 @@ describe("chat view derivation", () => {
     );
     assert.equal((view.items[4] as UserItem).awaiting, false);
 
-    // Interjections combined into an answer clear both pending bubbles
-    let waiting = buildSessionState([
-      user(1, "go"),
-      toolCall(2, "q", "ask_user", { action: "ask", input: { question: "Which?" } }),
-    ], "running");
-    waiting = applyAppMessage(waiting, {
+    // Page displays the pending list provided by App and clears it when App updates pending
+    let pendingState = buildSessionState([user(1, "go")], "running");
+    pendingState = applyAppMessage(pendingState, {
       type: "stream",
       generation: 1,
       event: {
         kind: "pending",
         sending: false,
-        items: [
-          { id: 1, text: "first", attachments: [], after_seq: 1, interjection: true },
-          { id: 2, text: "second", attachments: [], after_seq: 1, interjection: true },
-        ],
+        items: [{ id: 1, text: "first", attachments: [], after_seq: 1, interjection: true }],
       },
     });
-    waiting = applyAppMessage(waiting, {
-      type: "records",
+    assert.equal(deriveChatView(pendingState).items.filter((i) => i.type === "user" && i.pending).length, 1);
+    pendingState = applyAppMessage(pendingState, {
+      type: "stream",
       generation: 1,
-      records: [user(3, "first\n\nsecond", "answer", "q")],
+      event: { kind: "pending", sending: false, items: [] },
     });
-    assert.equal(waiting.pending.length, 0);
-    const waitView = deriveChatView(waiting);
-    const ask = waitView.items.find((i): i is AskItem => i.type === "ask");
-    assert.equal(ask?.answer, "first\n\nsecond");
+    assert.equal(deriveChatView(pendingState).items.filter((i) => i.type === "user" && i.pending).length, 0);
   });
 
   it("handles pending interjections awaiting reply until model delta arrives", () => {
@@ -399,6 +391,11 @@ describe("chat view derivation", () => {
       type: "records",
       generation: 1,
       records: [user(2, "also B", "interjection")],
+    });
+    state = applyAppMessage(state, {
+      type: "stream",
+      generation: 1,
+      event: { kind: "pending", sending: false, items: [] },
     });
     view = deriveChatView(state);
     assert.deepEqual(

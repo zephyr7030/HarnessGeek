@@ -117,27 +117,20 @@ object Records {
     }
 }
 
-/** A failed model request that runs again at [atMillis] (wall clock); its streamed output is dropped. */
-data class RetryWait(val attempt: Int, val atMillis: Long, val cause: String?)
-
 /**
  * A message sent from here and not recorded yet: an interjection is recorded only when the
- * running turn takes it. A user record with its text after [afterSeq] takes its place.
+ * running turn takes it. Kotlin matches and clears pending items against incoming user records.
  */
 data class PendingMessage(val id: Long, val text: String, val attachments: List<String>, val afterSeq: Long, val interjection: Boolean)
 
-/** The model's reply as it streams, before its record exists; `seq` is the record it becomes. */
-data class Streaming(val seq: Long, val thinking: String = "", val text: String = "", val tools: List<String> = emptyList())
-
 /**
- * One session's records in seq order, with rewinds applied, plus the streaming reply. Records at
- * or below [lastSeq] are already here; a later event repeating them is dropped (architecture.md §6).
+ * Conversation state tracked on the Kotlin side for pagination ([firstSeq]), record lookup,
+ * pending-message ownership, and input-area status (open questions). Display derivation
+ * (turns, folding, streaming, retry) lives solely in `web/chat/` (architecture.md §6.1).
  */
 data class Timeline(
     val records: List<Record> = emptyList(),
     val lastSeq: Long = 0,
-    val streaming: Streaming? = null,
-    val retry: RetryWait? = null,
     val pending: List<PendingMessage> = emptyList(),
     /** Each rewind seen, as the seq it went back to and its own seq: what lies between is void. */
     val rewinds: List<Pair<Long, Long>> = emptyList(),
@@ -168,8 +161,6 @@ data class Timeline(
         return copy(
             records = kept,
             lastSeq = record.seq,
-            streaming = streaming?.takeIf { it.seq > record.seq },
-            retry = null,
             pending = if (arrived.isEmpty()) pending else pending - arrived.toSet(),
             rewinds = if (body is RecordBody.Rewind) rewinds + (body.toSeq to record.seq) else rewinds,
         )
@@ -178,20 +169,6 @@ data class Timeline(
     fun withPending(message: PendingMessage): Timeline = copy(pending = pending + message)
 
     fun withoutPending(id: Long): Timeline = copy(pending = pending.filterNot { it.id == id })
-
-    fun withRetry(wait: RetryWait): Timeline = copy(streaming = null, retry = wait)
-
-    fun withDelta(seq: Long, kind: String, text: String?, tool: String?): Timeline {
-        if (seq <= lastSeq) return this
-        val current = streaming?.takeIf { it.seq == seq } ?: Streaming(seq)
-        val next = when (kind) {
-            "thinking" -> current.copy(thinking = current.thinking + text.orEmpty())
-            "text" -> current.copy(text = current.text + text.orEmpty())
-            "tool_call" -> current.copy(tools = current.tools + tool.orEmpty())
-            else -> current
-        }
-        return copy(streaming = next, retry = null)
-    }
 
     /**
      * Older records read page by page before the ones held. A page asked for before a rewind

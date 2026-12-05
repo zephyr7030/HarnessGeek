@@ -34,15 +34,13 @@ class ChatModelTest {
     }
 
     @Test
-    fun deltas_stream_until_their_record_arrives_and_repeats_are_dropped() {
+    fun duplicate_or_stale_records_are_dropped() {
         var timeline = timeline("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"hi","source":"user"}}""")
-        timeline = timeline.withDelta(2, "thinking", "a", null).withDelta(2, "text", "he", null).withDelta(2, "text", "llo", null)
-        assertEquals("hello", timeline.streaming?.text)
         timeline = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"hello","complete":true}}"""))
-        assertNull(timeline.streaming)
+        assertEquals(2L, timeline.lastSeq)
         val again = timeline.withRecord(record("""{"seq":2,"at_ms":0,"body":{"kind":"assistant","text":"other","complete":true}}"""))
         assertEquals(timeline, again)
-        assertEquals(timeline, timeline.withDelta(1, "text", "late", null))
+        assertEquals(timeline, timeline.withRecord(record("""{"seq":1,"at_ms":0,"body":{"kind":"user","text":"late","source":"user"}}""")))
     }
 
     @Test

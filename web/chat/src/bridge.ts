@@ -250,31 +250,6 @@ export function createInitialBridgeState(): ChatBridgeState {
   };
 }
 
-function matchArrivedPending(
-  pending: PendingMessage[],
-  record: TranscriptRecord,
-): Set<number> {
-  if (record.body.kind !== "user") return new Set();
-  const body = record.body;
-  const candidates = pending.filter((item) => item.after_seq < record.seq);
-  if (body.answers_call == null) {
-    const match = candidates.find((item) => item.text === body.text);
-    return match ? new Set([match.id]) : new Set();
-  }
-  let end = 0;
-  let first = true;
-  const matched: number[] = [];
-  for (const message of candidates.filter((item) => item.interjection)) {
-    const start = first ? 0 : end + 2;
-    const separatorMatches = first || body.text.startsWith("\n\n", end);
-    if (!separatorMatches || !body.text.startsWith(message.text, start)) break;
-    end = start + message.text.length;
-    first = false;
-    matched.push(message.id);
-  }
-  return end === body.text.length ? new Set(matched) : new Set();
-}
-
 function appendOneRecord(state: ChatBridgeState, record: TranscriptRecord): ChatBridgeState {
   if (record.seq <= state.lastSeq) return state;
   const kept =
@@ -286,15 +261,12 @@ function appendOneRecord(state: ChatBridgeState, record: TranscriptRecord): Chat
       ? [...state.rewinds, [record.body.to_seq, record.seq] as [number, number]]
       : state.rewinds;
   const streaming = state.streaming && state.streaming.seq > record.seq ? state.streaming : null;
-  const arrived = matchArrivedPending(state.pending, record);
-  const pending = arrived.size > 0 ? state.pending.filter((item) => !arrived.has(item.id)) : state.pending;
   return {
     ...state,
     records: kept,
     lastSeq: record.seq,
     streaming,
     retry: null,
-    pending,
     rewinds,
   };
 }
@@ -330,6 +302,7 @@ export function applyAppMessage(
         rewinds: [],
         streaming: null,
         retry: null,
+        pending: [],
         toolResults: {},
         taskOutputs: {},
       };

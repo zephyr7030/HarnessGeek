@@ -169,21 +169,6 @@ class ChatViewModel(
         if (snapshot.timeline.pending.isNotEmpty() || snapshot.sending) {
             add(WebBridgeMessages.streamPending(snapshot.view, snapshot.timeline.pending, snapshot.sending))
         }
-        snapshot.timeline.streaming?.let { stream ->
-            if (stream.thinking.isNotEmpty()) {
-                add(WebBridgeMessages.streamDelta(snapshot.view, stream.seq, "thinking", stream.thinking, null))
-            }
-            if (stream.text.isNotEmpty()) {
-                add(WebBridgeMessages.streamDelta(snapshot.view, stream.seq, "text", stream.text, null))
-            }
-            stream.tools.forEach { tool ->
-                add(WebBridgeMessages.streamDelta(snapshot.view, stream.seq, "tool_call", null, tool))
-            }
-        }
-        snapshot.timeline.retry?.let { retry ->
-            val delayMs = (retry.atMillis - System.currentTimeMillis()).coerceAtLeast(0L)
-            add(WebBridgeMessages.streamRetry(snapshot.view, retry.attempt, delayMs, retry.cause, null))
-        }
     }
 
     internal suspend fun readSessionImage(sessionId: String, seq: Long, index: Int): SessionImageBytes =
@@ -273,9 +258,9 @@ class ChatViewModel(
     }
 
     private fun apply(event: LinkEvent) {
-        var webEvent: JsonObject? = null
+        val outgoing = ArrayList<JsonObject>(2)
         mutableState.update { current ->
-            webEvent = null
+            outgoing.clear()
             when (event.event) {
                 "record" -> {
                     val parsed = Records.parse(event.payload) ?: return@update current
@@ -286,37 +271,31 @@ class ChatViewModel(
                     } else {
                         current.rawRecords + event.payload
                     }
-                    webEvent = WebBridgeMessages.records(current.view, listOf(event.payload))
+                    outgoing += WebBridgeMessages.records(current.view, listOf(event.payload))
+                    if (timeline.pending != current.timeline.pending) {
+                        outgoing += WebBridgeMessages.streamPending(current.view, timeline.pending, current.sending)
+                    }
                     current.copy(timeline = timeline, rawRecords = nextRaw)
                 }
                 "delta" -> {
                     val kind = event.payload.text("kind").orEmpty()
                     val text = event.payload.text("text")
                     val tool = event.payload.text("tool")
-                    val timeline = current.timeline.withDelta(event.seq, kind, text, tool)
-                    if (timeline === current.timeline) return@update current
-                    webEvent = WebBridgeMessages.streamDelta(current.view, event.seq, kind, text, tool)
-                    current.copy(timeline = timeline)
+                    outgoing += WebBridgeMessages.streamDelta(current.view, event.seq, kind, text, tool)
+                    current
                 }
                 "retry" -> {
                     val attempt = event.payload.text("attempt")?.toIntOrNull() ?: 1
                     val delayMs = event.payload.text("delay_ms")?.toLongOrNull() ?: 0
                     val cause = event.payload.text("cause")
                     val message = event.payload.text("message")
-                    val timeline = current.timeline.withRetry(
-                        RetryWait(
-                            attempt = attempt,
-                            atMillis = System.currentTimeMillis() + delayMs,
-                            cause = cause,
-                        ),
-                    )
-                    webEvent = WebBridgeMessages.streamRetry(current.view, attempt, delayMs, cause, message)
-                    current.copy(timeline = timeline)
+                    outgoing += WebBridgeMessages.streamRetry(current.view, attempt, delayMs, cause, message)
+                    current
                 }
                 else -> current
             }
         }
-        webEvent?.let { mutableWebEvents.tryEmit(it) }
+        outgoing.forEach { mutableWebEvents.tryEmit(it) }
         if (event.event == "record") maybeMarkRead()
     }
 

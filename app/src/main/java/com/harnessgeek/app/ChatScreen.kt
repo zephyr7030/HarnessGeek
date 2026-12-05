@@ -391,7 +391,7 @@ private fun ChatPage(
                 },
         ) {
             val timeline = state.timeline
-            val showEmpty = timeline.records.isEmpty() && timeline.streaming == null && timeline.pending.isEmpty() && !state.loading
+            val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
             Box(
                 Modifier
                     .fillMaxSize()
