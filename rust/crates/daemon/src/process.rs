@@ -279,11 +279,7 @@ impl Daemon {
             self.connect_frontend();
             let alarm_processed = self.alarm.take_processed();
             let (revision, lifecycle, grace) = self.lifecycle_activity();
-            wake_lock
-                .set(!lifecycle.reasons.is_empty())
-                .map_err(|error| {
-                    DomainError::os(ErrorCode::IoError, "cannot update daemon wake lock", &error)
-                })?;
+            wake_lock.set(!lifecycle.reasons.is_empty());
             if last_lifecycle.as_ref() != Some(&lifecycle) {
                 eprintln!(
                     "{}",

@@ -546,7 +546,6 @@ mod device_facts;
 #[cfg(unix)]
 mod automation_wake;
 
-#[cfg(unix)]
 mod wake_lock;
 
 #[cfg(unix)]
