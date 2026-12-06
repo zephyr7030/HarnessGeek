@@ -1,6 +1,6 @@
 /* Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License). */
 .ds-markdown {
-  font-size: calc(15.5px * var(--hg-font-scale));
+  font-size: 15.5px;
   line-height: 1.6;
   color: var(--hg-on-background);
   overflow-wrap: anywhere;
@@ -15,21 +15,21 @@
 }
 
 .ds-markdown h1 {
-  font-size: calc(21px * var(--hg-font-scale));
+  font-size: 21px;
   line-height: 1.35;
   font-weight: 600;
   margin: 24px 0 12px 0;
 }
 
 .ds-markdown h2 {
-  font-size: calc(18.5px * var(--hg-font-scale));
+  font-size: 18.5px;
   line-height: 1.35;
   font-weight: 600;
   margin: 20px 0 10px 0;
 }
 
 .ds-markdown h3 {
-  font-size: calc(16.5px * var(--hg-font-scale));
+  font-size: 16.5px;
   line-height: 1.4;
   font-weight: 600;
   margin: 18px 0 8px 0;
@@ -38,7 +38,7 @@
 .ds-markdown h4,
 .ds-markdown h5,
 .ds-markdown h6 {
-  font-size: calc(15.5px * var(--hg-font-scale));
+  font-size: 15.5px;
   line-height: 1.45;
   font-weight: 600;
   margin: 14px 0 6px 0;
@@ -137,7 +137,7 @@
   padding: 8px 12px;
   border-bottom: 1.5px solid var(--hg-outline-variant);
   font-weight: 600;
-  font-size: calc(14px * var(--hg-font-scale));
+  font-size: 14px;
   max-width: 280px;
   min-width: 80px;
 }
@@ -145,7 +145,7 @@
 .ds-markdown td {
   padding: 8px 12px;
   border-bottom: 1px solid var(--hg-outline-variant);
-  font-size: calc(14px * var(--hg-font-scale));
+  font-size: 14px;
   max-width: 280px;
   min-width: 80px;
 }
@@ -228,7 +228,7 @@
   padding: 12px 14px;
   overflow-x: auto;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: calc(13px * var(--hg-font-scale));
+  font-size: 13px;
   line-height: 1.5;
   white-space: pre;
 }

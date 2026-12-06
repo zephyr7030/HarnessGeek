@@ -61,6 +61,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -93,7 +94,6 @@ private fun Color.toCssHex(): String = String.format(Locale.US, "#%06X", toArgb(
 internal fun themeStyleMessage(
     dark: Boolean,
     scheme: ColorScheme,
-    fontScale: Float,
     localeTag: String,
     touchSlopPx: Float,
 ): JsonObject = WebBridgeMessages.style(
@@ -129,7 +129,6 @@ internal fun themeStyleMessage(
         "error_container" to scheme.errorContainer.toCssHex(),
         "on_error_container" to scheme.onErrorContainer.toCssHex(),
     ),
-    fontScale = fontScale,
     locale = localeTag,
     touchSlopPx = touchSlopPx,
 )
@@ -153,7 +152,7 @@ internal fun ChatWebView(
     val touchSlopPx = LocalViewConfiguration.current.touchSlop / density.density
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "en"
 
-    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, density.fontScale, localeTag, touchSlopPx))
+    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx))
     val readBottomPx by rememberUpdatedState(bottomInsetCssPx)
     val dispatchNavigationSwipe by rememberUpdatedState(onNavigationSwipe)
 
@@ -228,6 +227,8 @@ internal fun ChatWebView(
                             allowContentAccess = false
                             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             setSupportZoom(false)
+                            // The system font size scales every text on the page, px sizes included.
+                            textZoom = (density.fontScale * 100).roundToInt()
                             builtInZoomControls = false
                             displayZoomControls = false
                         }
@@ -363,6 +364,7 @@ internal fun ChatWebView(
                 },
                 update = { webView ->
                     if (webViewRef.value !== webView) return@AndroidView
+                    webView.settings.textZoom = (density.fontScale * 100).roundToInt()
                     webView.setBackgroundColor(scheme.background.toArgb())
                     val targetVis = if (visible) View.VISIBLE else View.INVISIBLE
                     if (webView.visibility != targetVis) {

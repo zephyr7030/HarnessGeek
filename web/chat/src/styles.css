@@ -23,7 +23,6 @@
   --hg-on-error: #ffffff;
   --hg-added: #2e7d32;
   --hg-removed: #c62828;
-  --hg-font-scale: 1;
   --hg-bottom-inset: 0px;
 }
 
@@ -42,7 +41,7 @@ body,
   background-color: var(--hg-background);
   color: var(--hg-on-background);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  font-size: calc(16px * var(--hg-font-scale));
+  font-size: 16px;
   line-height: 1.5;
   overflow: hidden;
 }
@@ -274,12 +273,12 @@ body,
 }
 
 .thinking-content {
-  font-size: calc(14px * var(--hg-font-scale));
+  font-size: 14px;
   color: var(--hg-on-surface-variant);
 }
 
 .thinking-content .ds-markdown {
-  font-size: calc(14px * var(--hg-font-scale));
+  font-size: 14px;
   color: var(--hg-on-surface-variant);
 }
 

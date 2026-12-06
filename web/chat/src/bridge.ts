@@ -84,7 +84,6 @@ export interface TranscriptRecord {
 export interface StylePayload {
   dark: boolean;
   colors: Record<string, string>;
-  font_scale: number;
   locale: string;
   touch_slop_px?: number;
 }
@@ -293,7 +292,6 @@ export function applyAppMessage(
         style: {
           dark: message.dark,
           colors: message.colors,
-          font_scale: message.font_scale,
           locale: message.locale,
           touch_slop_px: message.touch_slop_px,
         },
