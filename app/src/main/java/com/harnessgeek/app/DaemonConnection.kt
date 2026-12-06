@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.annotation.MainThread
 import com.harnessgeek.ui.client.ClientState
 import com.harnessgeek.ui.client.RuntimeConnection
+import android.content.res.Resources
 import com.harnessgeek.ui.client.resolveContextRefresh
 import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
 import com.harnessgeek.ui.product.diagnostics.FaultFileRead
@@ -56,6 +57,11 @@ private val SLOW_NETWORK_OPERATIONS = setOf("sessions.compact", "providers.model
 
 class LinkRefusal(val code: String, val reason: String, val detail: String? = null) : IOException("$code: $reason")
 
+/** The one place a failure becomes text for the user: the daemon's reason and peer detail, else the exception message. */
+internal fun failureText(failure: Throwable): String =
+    if (failure is LinkRefusal) listOfNotNull(failure.reason.ifEmpty { failure.code }, failure.detail).joinToString("\n")
+    else failure.message ?: failure.toString()
+
 /** What the daemon reports about itself on the `status` operation. */
 data class DaemonStatus(
     val versionName: String,
@@ -76,6 +82,8 @@ class DaemonConnection(
     private val packageName: String,
     private val socketName: String,
     private val reverseRequest: suspend (String, JsonObject, Boolean) -> JsonElement,
+    /** Client-side failures are shown to the user, so their reasons come from resources. */
+    private val resources: Resources,
 ) : RuntimeConnection, ChatBackend {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow<ClientState>(ClientState.Connecting)
@@ -134,18 +142,20 @@ class DaemonConnection(
         activityVisible.value = startedActivities > 0
     }
 
+    private fun notConnected() = LinkRefusal("NOT_CONNECTED", resources.getString(R.string.link_not_connected))
+
     override fun recheck() {
         if (activityVisible.value) scope.launch { refresh() }
     }
 
     override suspend fun submit(envelope: ByteArray): ByteArray =
-        submitOn(links.value ?: throw IOException("the root daemon is not connected"), envelope)
+        submitOn(links.value ?: throw notConnected(), envelope)
 
     private suspend fun submitOn(connection: Link, envelope: ByteArray): ByteArray {
         val payload = buildJsonObject { put("envelope", Json.parseToJsonElement(envelope.decodeToString())) }
         val reply = request("submit", payload, connection)
         // A daemon that cannot run the request answers with its own error instead of an envelope.
-        if (reply["outcome"] == null && reply["error"] != null) throw IOException("Runtime is not started")
+        if (reply["outcome"] == null && reply["error"] != null) throw LinkRefusal("RUNTIME_NOT_STARTED", resources.getString(R.string.link_runtime_not_started))
         return reply.toString().encodeToByteArray()
     }
 
@@ -231,7 +241,7 @@ class DaemonConnection(
     private suspend fun request(
         operation: String,
         payload: JsonObject = JsonObject(emptyMap()),
-        current: Link = links.value ?: throw IOException("the root daemon is not connected"),
+        current: Link = links.value ?: throw notConnected(),
     ): JsonObject {
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
@@ -240,7 +250,7 @@ class DaemonConnection(
         val timeoutMs = if (slow) SLOW_REQUEST_TIMEOUT_MILLIS else REQUEST_TIMEOUT_MILLIS
         val deadline = scope.launch(Dispatchers.IO) {
             delay(timeoutMs)
-            if (answer.completeExceptionally(LinkRefusal("TIMEOUT", "The daemon did not answer $operation in time")) && !slow) {
+            if (answer.completeExceptionally(LinkRefusal("TIMEOUT", resources.getString(R.string.link_timeout))) && !slow) {
                 // Closing the socket also releases a write blocked on a peer that stopped reading.
                 runCatching { current.socket.close() }
             }
@@ -383,7 +393,7 @@ class DaemonConnection(
             runCatching { current.socket.close() }
             synchronized(linkStateLock) {
                 if (links.compareAndSet(current, null)) {
-                    pending.values.forEach { it.completeExceptionally(IOException("the root daemon disconnected")) }
+                    pending.values.forEach { it.completeExceptionally(LinkRefusal("DISCONNECTED", resources.getString(R.string.link_disconnected))) }
                     mutableDaemon.value = null
                     mutableState.value = ClientState.Connecting
                 }

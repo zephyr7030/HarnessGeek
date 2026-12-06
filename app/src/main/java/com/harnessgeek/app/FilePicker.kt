@@ -79,7 +79,7 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
             .onSuccess { folder = it }
             .onFailure { failure ->
                 if (failure is CancellationException) throw failure
-                error = describeFolderError(failure)
+                error = failureText(failure)
             }
     }
     Dialog(onDismissRequest = {
@@ -146,7 +146,7 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (failure: Exception) {
-                                    if (folder === shown && path == shown.path) pageError = describeFolderError(failure)
+                                    if (folder === shown && path == shown.path) pageError = failureText(failure)
                                 } finally {
                                     loadingPage = false
                                 }
@@ -217,5 +217,3 @@ private fun FolderList(
     }
 }
 
-private fun describeFolderError(failure: Throwable): String =
-    (failure as? LinkRefusal)?.reason?.ifEmpty { null } ?: failure.message ?: failure.toString()

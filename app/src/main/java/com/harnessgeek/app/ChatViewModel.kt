@@ -877,7 +877,7 @@ class ChatViewModel internal constructor(
                         WebBridgeMessages.taskOutput(
                             generation,
                             taskId,
-                            buildJsonObject { put("error", catalogFailure(error)) },
+                            buildJsonObject { put("error", failureText(error)) },
                         ),
                     )
                 }
@@ -906,7 +906,7 @@ class ChatViewModel internal constructor(
                         WebBridgeMessages.taskOutput(
                             generation,
                             taskId,
-                            buildJsonObject { put("error", catalogFailure(error)) },
+                            buildJsonObject { put("error", failureText(error)) },
                         ),
                     )
                 }
@@ -1047,12 +1047,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun report(failure: Throwable) {
-        mutableMessages.trySend(
-            when (failure) {
-                is LinkRefusal -> failure.reason.ifEmpty { failure.code }
-                else -> failure.message ?: failure.toString()
-            },
-        )
+        mutableMessages.trySend(failureText(failure))
     }
 
     private fun idPayload(id: String) = buildJsonObject { put("id", id) }

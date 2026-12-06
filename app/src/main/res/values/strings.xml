@@ -38,6 +38,10 @@
     <string name="chat_new">New chat</string>
     <string name="chat_no_model">Add a model provider in Settings first</string>
     <string name="chat_models_incomplete">No usable model: set context and output limits on a provider model</string>
+    <string name="link_timeout">The root daemon did not answer in time. Try again.</string>
+    <string name="link_not_connected">Not connected to the root daemon</string>
+    <string name="link_disconnected">The connection to the root daemon was lost</string>
+    <string name="link_runtime_not_started">The runtime has not started</string>
     <string name="chat_placeholder">Message %1$s…</string>
     <string name="chat_queued">Queued</string>
     <string name="chat_rename">Rename</string>

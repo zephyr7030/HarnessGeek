@@ -25,6 +25,7 @@ class AppGraph(application: Application) {
     val connection = DaemonConnection(
         packageName = application.packageName,
         socketName = "harnessgeek.${application.packageName}.u0.v1",
+        resources = application.resources,
         reverseRequest = { operation, payload, visible ->
             if (operation == BrowserSearch.OPERATION) webSearch.handle(payload)
             else notifications.handle(operation, payload, visible)

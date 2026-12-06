@@ -48,10 +48,6 @@ import kotlinx.coroutines.launch
 
 internal data class CatalogDocument(val text: String, val builtin: Boolean)
 
-internal fun catalogFailure(failure: Exception): String =
-    if (failure is LinkRefusal) listOfNotNull(failure.reason.ifEmpty { failure.code }, failure.detail).joinToString("\n")
-    else failure.message ?: failure.toString()
-
 internal class CatalogDocumentViewModel(
     private val settings: SettingsViewModel,
     val name: String?,
@@ -81,7 +77,7 @@ internal class CatalogDocumentViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failure = catalogFailure(error)
+                failure = failureText(error)
             }
         }
     }
@@ -98,7 +94,7 @@ internal class CatalogDocumentViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                failure = catalogFailure(error)
+                failure = failureText(error)
             } finally {
                 saving = false
             }

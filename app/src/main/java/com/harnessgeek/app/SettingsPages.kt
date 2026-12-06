@@ -291,7 +291,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            done(null, null, if (failure is LinkRefusal) failure.reason.ifEmpty { failure.code } else failure.message ?: failure.toString())
+            done(null, null, failureText(failure))
         }
     }
 
@@ -390,7 +390,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            mutableMessages.trySend(catalogFailure(failure))
+            mutableMessages.trySend(failureText(failure))
         }
     }
 }
