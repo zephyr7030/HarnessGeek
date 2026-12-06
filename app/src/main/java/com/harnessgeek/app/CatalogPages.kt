@@ -199,16 +199,13 @@ private fun CatalogDeleteDialog(name: String, close: () -> Unit, delete: () -> U
 
 @Composable
 internal fun CatalogDocumentPage(viewModel: CatalogDocumentViewModel, settings: SettingsViewModel, back: () -> Unit) {
-    var discard by remember { mutableStateOf(false) }
     val loaded = viewModel.document
     val failure = viewModel.failure
     val dirty = loaded != null && !viewModel.skill && viewModel.changed
-    val leave = {
-        if (!viewModel.saving) {
-            if (dirty) discard = true else back()
-        }
-    }
-    BackHandler(enabled = viewModel.saving || dirty) { leave() }
+    val guarded = rememberLeaveGuard(dirty, back)
+    val leave = { if (!viewModel.saving) guarded() }
+    // While saving the page stays: this handler, composed after the guard's, takes the back key.
+    BackHandler(enabled = viewModel.saving) {}
     Page(viewModel.name ?: stringResource(R.string.settings_new_agent), leave, settings, actions = {
         if (loaded != null && !viewModel.skill) {
             TextButton(onClick = { viewModel.save(back) }, enabled = dirty && !viewModel.saving) {
@@ -238,15 +235,5 @@ internal fun CatalogDocumentPage(viewModel: CatalogDocumentViewModel, settings: 
                 monospace = true,
             )
         }
-    }
-    if (discard) {
-        AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text(stringResource(R.string.settings_discard_definition)) },
-            confirmButton = { TextButton(onClick = back) { Text(stringResource(R.string.settings_discard)) } },
-            dismissButton = {
-                TextButton(onClick = { discard = false }) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
     }
 }

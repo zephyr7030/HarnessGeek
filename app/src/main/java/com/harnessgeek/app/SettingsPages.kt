@@ -400,6 +400,30 @@ enum class SettingsPage {
     Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, About, Licenses,
 }
 
+/**
+ * How a form with unsaved changes is left: the back key and the top bar's arrow both ask before
+ * dropping them. Returns what the arrow calls; [back] leaves without asking.
+ */
+@Composable
+internal fun rememberLeaveGuard(dirty: Boolean, back: () -> Unit): () -> Unit {
+    var asking by remember { mutableStateOf(false) }
+    BackHandler(enabled = dirty) { asking = true }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.settings_discard_definition)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    back()
+                }) { Text(stringResource(R.string.settings_discard)) }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
+    return { if (dirty) asking = true else back() }
+}
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
@@ -723,6 +747,14 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
         }
     }
 
+    val dirty = if (existing == null) {
+        selectedPreset != null || name.isNotBlank() || baseUrl.isNotBlank() || apiKey.isNotEmpty() || models.isNotEmpty()
+    } else {
+        name != existing.name || protocol != existing.protocol || baseUrl != existing.baseUrl ||
+            apiKey.isNotEmpty() || models.toList() != existing.models
+    }
+    val leave = rememberLeaveGuard(dirty, back)
+
     if (isNew && step == 2) {
         BackHandler {
             step = 1
@@ -735,7 +767,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
             step = 1
             lookup = null
         } else {
-            back()
+            leave()
         }
     }
 
@@ -1216,9 +1248,10 @@ fun NumbersPage(viewModel: SettingsViewModel, page: SettingsPage, back: () -> Un
         )
     }
     val values = remember(settings) { mutableStateListOf(*fields.map { settings.long(it.first) ?: 0 }.toTypedArray()) }
+    val leave = rememberLeaveGuard(fields.indices.any { values[it] != (settings.long(fields[it].first) ?: 0) }, back)
     Page(
         stringResource(if (page == SettingsPage.Context) R.string.settings_context else R.string.settings_run),
-        back,
+        leave,
         viewModel,
         actions = {
             TextButton(onClick = {
