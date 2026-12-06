@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -98,6 +99,8 @@ internal fun InlineEditor(
     val field = rememberTextFieldState(initial)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // Back ends the edit here instead of leaving the page underneath.
+    BackHandler(onBack = cancel)
     LaunchedEffect(Unit) {
         focus.requestFocus()
         keyboard?.show()

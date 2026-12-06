@@ -731,7 +731,11 @@ private fun InputArea(
     val open = focused || refocus || editing != null || files.isNotEmpty() || !fitsOneRow
     val progress = animateFloatAsState(if (open) 1f else 0f, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "open")
     Column(Modifier.fillMaxWidth()) {
-        if (editing != null) EditBanner(editing, cancel = endEdit)
+        if (editing != null) {
+            // Back ends the edit instead of leaving the App.
+            BackHandler(onBack = endEdit)
+            EditBanner(editing, cancel = endEdit)
+        }
         InputBox {
             ComposerLayout(
                 progress = { progress.value },
