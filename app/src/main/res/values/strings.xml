@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">HarnessGeek</string>
+    <string name="launcher_name" translatable="false">HG</string>
     <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_close">Close</string>
@@ -22,6 +23,7 @@
     <string name="chat_failed">Failed: %1$s</string>
     <string name="chat_file_changes">Changes</string>
     <string name="chat_history">Conversations</string>
+    <string name="chat_close_history">Close navigation menu</string>
     <string name="chat_screenshot">Screenshot</string>
     <string name="chat_image_loading">Loading image…</string>
     <string name="chat_screenshot_cleared">Screenshot expired or cleared</string>

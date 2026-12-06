@@ -21,6 +21,7 @@
     <string name="chat_failed">出错：%1$s</string>
     <string name="chat_file_changes">文件改动</string>
     <string name="chat_history">对话列表</string>
+    <string name="chat_close_history">关闭导航菜单</string>
     <string name="chat_screenshot">截图</string>
     <string name="chat_image_loading">正在加载图片…</string>
     <string name="chat_screenshot_cleared">截图已过期或已清理</string>

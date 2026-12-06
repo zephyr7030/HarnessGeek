@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1800 2400" width="1800" height="2400">
+<!-- Template for tools/gen-brand.py. Double-brace names are palette entries or generated pixels.
+     Upper editorial glacier canvas pairs cleanly with light-mode screenshots; lower midnight band anchors specs & QR. -->
+<defs>
+  <linearGradient id="glacierBg" x1="0" y1="0" x2="1800" y2="1650" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#F7FAFF"/>
+    <stop offset="55%" stop-color="#E4EEFD"/>
+    <stop offset="100%" stop-color="#C8DCF8"/>
+  </linearGradient>
+  <radialGradient id="topGlow" cx="900" cy="240" r="780" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+    <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="iconTileBg" x1="12" y1="6" x2="96" y2="102" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#DCE8FB"/>
+    <stop offset="100%" stop-color="#B5CCF2"/>
+  </linearGradient>
+  <linearGradient id="bottomFade" x1="0" y1="1410" x2="0" y2="1615" gradientUnits="userSpaceOnUse">
+    <stop offset="0%" stop-color="#0B132B" stop-opacity="0"/>
+    <stop offset="70%" stop-color="#0B132B" stop-opacity="0.92"/>
+    <stop offset="100%" stop-color="#0B132B" stop-opacity="1"/>
+  </linearGradient>
+  <clipPath id="iconClip"><rect width="108" height="108" rx="26"/></clipPath>
+  <clipPath id="scr"><rect x="-350" y="0" width="700" height="1423" rx="54"/></clipPath>
+  <filter id="phoneShadow" x="-25%" y="-10%" width="150%" height="130%">
+    <feDropShadow dx="0" dy="28" stdDeviation="28" flood-color="#0B132B" flood-opacity="0.20"/>
+  </filter>
+  <filter id="heroShadow" x="-25%" y="-10%" width="150%" height="130%">
+    <feDropShadow dx="0" dy="36" stdDeviation="36" flood-color="#0B132B" flood-opacity="0.28"/>
+  </filter>
+  <filter id="badgeShadow" x="-30%" y="-25%" width="160%" height="160%">
+    <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#1D38A8" flood-opacity="0.22"/>
+  </filter>
+  <g id="phone">
+    <rect x="-362" y="-12" width="724" height="1447" rx="66" fill="#0B132B"/>
+    <rect x="-356" y="-6" width="712" height="1435" rx="60" fill="none" stroke="#93B4F8" stroke-opacity="0.35" stroke-width="2.5"/>
+  </g>
+</defs>
+<style>
+  text { font-family: 'HarmonyOS Sans SC','Microsoft YaHei UI','PingFang SC','Noto Sans SC',sans-serif; }
+  .mono { font-family: 'JetBrains Mono','Cascadia Mono',Consolas,monospace; }
+  .title { fill: #0B132B; font-size: 108px; font-weight: 800; letter-spacing: -2px; }
+  .subtitle { fill: #253659; font-size: 40px; font-weight: 500; letter-spacing: 1px; }
+  .pill-bg { fill: #FFFFFF; fill-opacity: 0.72; stroke: #93B4F8; stroke-opacity: 0.55; stroke-width: 2; }
+  .pill-txt { fill: #1E356B; font-size: 26px; font-weight: 600; }
+  .shot-label { fill: #1E356B; font-size: 28px; font-weight: 700; letter-spacing: 0.5px; }
+  .spec-num { font-family: 'JetBrains Mono','Cascadia Mono',Consolas,'Microsoft YaHei UI',sans-serif; font-size: 86px; font-weight: 800; fill: #FFFFFF; }
+  .spec-accent { fill: #60A5FA; }
+  .spec-desc { fill: #C8DCF8; fill-opacity: 0.85; font-size: 32px; font-weight: 400; }
+  .divider { stroke: #93B4F8; stroke-opacity: 0.18; stroke-width: 2; }
+</style>
+
+<!-- Upper glacier canvas + lower midnight dock -->
+<rect width="1800" height="1620" fill="url(#glacierBg)"/>
+<rect width="1800" height="900" fill="url(#topGlow)"/>
+<rect y="1600" width="1800" height="800" fill="#0B132B"/>
+
+<!-- Subtle terminal dot grid in upper corners for geek craft -->
+<g fill="#2563EB" fill-opacity="0.10">
+  <circle cx="96" cy="96" r="4"/><circle cx="132" cy="96" r="4"/><circle cx="168" cy="96" r="4"/><circle cx="204" cy="96" r="4"/>
+  <circle cx="96" cy="132" r="4"/><circle cx="132" cy="132" r="4"/><circle cx="168" cy="132" r="4"/>
+  <circle cx="96" cy="168" r="4"/><circle cx="132" cy="168" r="4"/>
+  <circle cx="1704" cy="96" r="4"/><circle cx="1668" cy="96" r="4"/><circle cx="1632" cy="96" r="4"/><circle cx="1596" cy="96" r="4"/>
+  <circle cx="1704" cy="132" r="4"/><circle cx="1668" cy="132" r="4"/><circle cx="1632" cy="132" r="4"/>
+  <circle cx="1704" cy="168" r="4"/><circle cx="1668" cy="168" r="4"/>
+</g>
+
+<!-- Header: App icon badge + bold title + concise tags -->
+<g filter="url(#badgeShadow)" transform="translate(804, 86) scale(1.78)">
+  <g clip-path="url(#iconClip)">
+    <rect width="108" height="108" fill="url(#iconTileBg)"/>
+    <g shape-rendering="crispEdges">{{MARK}}</g>
+  </g>
+  <rect width="108" height="108" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.6"/>
+</g>
+<text x="900" y="392" text-anchor="middle" class="title">HarnessGeek</text>
+<text x="900" y="458" text-anchor="middle" class="subtitle">专为ROOT打造的系统级智能体</text>
+
+<!-- Three curated screens: centered hero + two recessed flanking screens -->
+<!-- Left flanking screen: skills -->
+<text x="355" y="634" text-anchor="middle" class="shot-label">开放 Agent 与 Skill</text>
+<g filter="url(#phoneShadow)" transform="translate(355, 662) scale(0.65)">
+  <use xlink:href="#phone"/><image xlink:href="shots/skills.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+</g>
+
+<!-- Right flanking screen: concurrent sessions -->
+<text x="1445" y="634" text-anchor="middle" class="shot-label">多会话后台并发</text>
+<g filter="url(#phoneShadow)" transform="translate(1445, 662) scale(0.65)">
+  <use xlink:href="#phone"/><image xlink:href="shots/spawn.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+</g>
+
+<!-- Center hero screen: screen inspection & root tool chain -->
+<text x="900" y="556" text-anchor="middle" class="shot-label">看屏诊断 · Root 工具链</text>
+<g filter="url(#heroShadow)" transform="translate(900, 586) scale(0.72)">
+  <use xlink:href="#phone"/><image xlink:href="shots/steps.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+</g>
+
+<!-- Soft editorial fade + solid dock cap so phone bottoms never peek past the fade -->
+<rect y="1410" width="1800" height="205" fill="url(#bottomFade)"/>
+<rect y="1610" width="1800" height="790" fill="#0B132B"/>
+
+<!-- Lower midnight spec grid: clean hairline dividers, zero heavy blue boxes -->
+<line class="divider" x1="120" y1="1640" x2="1680" y2="1640"/>
+<line class="divider" x1="900" y1="1675" x2="900" y2="2105"/>
+<line class="divider" x1="120" y1="1890" x2="1680" y2="1890"/>
+<line class="divider" x1="120" y1="2140" x2="1680" y2="2140"/>
+
+<!-- 2x2 airy editorial metrics -->
+<text class="spec-num" x="140" y="1768">ROOT<tspan class="spec-accent">#</tspan></text>
+<text class="spec-desc" x="140" y="1836">全系统文件、Shell、改 APK 与自动化一步到位</text>
+
+<text class="spec-num" x="956" y="1768">1<tspan class="spec-accent"> 闲时进程</tspan></text>
+<text class="spec-desc" x="956" y="1836">对极简省电的追求几乎偏执，最小必要性能设计</text>
+
+<text class="spec-num" x="140" y="2018">≈20<tspan class="spec-accent">MB</tspan></text>
+<text class="spec-desc" x="140" y="2086">原生rust后端：内置十二种工具及自动化</text>
+
+<text class="spec-num" x="956" y="2018">∞<tspan class="spec-accent"> 后台</tspan></text>
+<text class="spec-desc" x="956" y="2086">Agent 循环常驻根后台，切走 App 或锁屏不断</text>
+
+<!-- Footer: clean repo link + crisp QR -->
+<text class="mono" x="140" y="2262" font-size="38" font-weight="600" fill="#FFFFFF">github.com/zephyr7030/HarnessGeek</text>
+{{QR}}
+</svg>
