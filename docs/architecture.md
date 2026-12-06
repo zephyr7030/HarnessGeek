@@ -412,7 +412,7 @@ App → 页面
 
 | `type` | 字段 | 说明 |
 |---|---|---|
-| `style` | `dark`、`colors`（App 主题的颜色表）、`font_scale`、`locale` | 页面加载完成和主题、语言变化时发送 |
+| `style` | `dark`、`colors`（App 主题的颜色表）、`font_scale`、`locale`、`touch_slop_px`（Android 系统触摸阈值，换算成 CSS 像素） | 页面加载完成和主题、语言变化时发送 |
 | `insets` | `bottom_px` | 见上面的布局 |
 | `session` | `generation`、`session_id`、`state`、`records`、`has_older` | 整份替换：切换会话、重连后的快照 |
 | `records` | `generation`、`records` | 追加新记录；`rewind` 记录按 §4.2 让之后的记录作废 |
@@ -438,6 +438,7 @@ App → 页面
 | `answer_other` | `generation`、`call_id` | 聚焦底部输入框回答 |
 | `retry` | `generation` | 出错后重试 |
 | `copy` | `text` | 写剪贴板（页面不直接用剪贴板接口） |
+| `navigation_swipe` | `generation`、`direction`（`left`、`right`）、`phase`（`drag`、`release`、`cancel`）、`distance_px`（越过触摸阈值后起算的 CSS 像素，非负） | 正文上已识别的横向导航手势，交给 App 的抽屉和整页横滑；触摸起点落在可横向滚动的元素（宽表、代码块、公式）上时由页面自己滚动，不发出 |
 | `open_link` | `url` | 系统浏览器打开 |
 | `open_diff` | `generation`、`seq` | 打开 diff 页 |
 | `open_summary` | `generation`、`seq` | 查看摘要 |
@@ -461,7 +462,7 @@ App → 页面
 | 工具 | 来源 | 许可 |
 |---|---|---|
 | busybox | meefik 安卓版 | GPL-2.0 |
-| 7-Zip（7zz） | 官方 linux-arm64 | LGPL-2.1 + unRAR 限制 |
+| 7-Zip（7zz） | 官方 linux-arm64 的静态版 `7zzs`（动态版需要 glibc，Android 上不能运行），装成 `7zz` | LGPL-2.1 + unRAR 限制 |
 | ripgrep | 官方 aarch64 musl 静态版 | Unlicense / MIT |
 | jq | 官方 linux-arm64 | MIT |
 | curl | NDK 从源码编译，链接系统 C 库，使用系统域名解析 | curl 许可 |
