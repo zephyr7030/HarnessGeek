@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { postToApp } from "../bridge.ts";
 import type { ChatStrings } from "../strings.ts";
 import { attachmentLabel, isImageAttachment, type UserItem } from "../view.ts";
@@ -15,8 +15,8 @@ export const SessionThumbnail = memo(function SessionThumbnail({
   alt: string;
   fallbackLabel: string;
 }) {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (failedSrc === src) {
     return <div className="thumb-fallback">{fallbackLabel}</div>;
   }
   return (
@@ -25,7 +25,7 @@ export const SessionThumbnail = memo(function SessionThumbnail({
       src={src}
       alt={alt}
       loading="lazy"
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
     />
   );
 });
@@ -35,17 +35,17 @@ export const UserBubble = memo(function UserBubble({
   generation,
   sessionId,
   imageRevision,
-  running,
+  editEnabled,
   strings,
 }: {
   item: UserItem;
   generation: number;
   sessionId: string | null;
   imageRevision: number;
-  running: boolean;
+  editEnabled: boolean;
   strings: ChatStrings;
 }) {
-  const canEdit = !running && !item.automated && !item.pending;
+  const canEdit = editEnabled && !item.automated && !item.pending;
   const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
 
   const clearPress = () => {
@@ -54,6 +54,8 @@ export const UserBubble = memo(function UserBubble({
       pressRef.current = null;
     }
   };
+
+  useEffect(() => clearPress, []);
 
   return (
     <div className="user-row">

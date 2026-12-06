@@ -33,6 +33,7 @@ private class FakeChatBackend : ChatBackend {
 
     var snapshotDelay: CompletableDeferred<Unit>? = null
     var rawRecordDelay: CompletableDeferred<Unit>? = null
+    var sendDelay: CompletableDeferred<Unit>? = null
     var taskCallsBeforeStop = 0
 
     override suspend fun call(operation: String, payload: JsonObject): JsonObject {
@@ -67,6 +68,10 @@ private class FakeChatBackend : ChatBackend {
                     """{"seq":2,"at_ms":2,"body":{"kind":"assistant","text":"full-reply","complete":true}}""",
                 ).jsonObject
             }
+            "chat.send" -> {
+                sendDelay?.await()
+                buildJsonObject { put("accepted", true) }
+            }
             else -> buildJsonObject {}
         }
     }
@@ -87,6 +92,90 @@ private class UnusedAttachments : AttachmentSource {
 }
 
 class ChatViewModelTest {
+    @Test
+    fun web_sync_replays_only_the_uncommitted_attempt() = runBlocking {
+        val backend = FakeChatBackend()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = ChatViewModel(backend, UnusedAttachments(), customScope = scope)
+            vm.open("s-1")
+            fun replayed() = vm.buildWebSyncMessages(vm.state.value).mapNotNull { it.obj("event") }
+            suspend fun push(type: String, json: String) {
+                backend.events.emit(LinkEvent("s-1", 4L, type, Json.parseToJsonElement(json).jsonObject))
+            }
+            push("delta", """{"kind":"thinking","text":"reason"}""")
+            push("delta", """{"kind":"text","text":"prefix"}""")
+            assertEquals(listOf("reason", "prefix"), replayed().map { it.text("text") })
+
+            push("retry", """{"attempt":2,"delay_ms":5000,"cause":"timeout"}""")
+            assertEquals("retry", replayed().single().text("kind"))
+            assertTrue(checkNotNull(replayed().single().long("delay_ms")) in 0..5000)
+            push("delta", """{"kind":"text","text":"new attempt"}""")
+            assertEquals("new attempt", replayed().single().text("text"))
+            push("record", """{"seq":4,"body":{"kind":"assistant","text":"new attempt","complete":true}}""")
+            assertTrue(replayed().isEmpty())
+
+            backend.events.emit(LinkEvent("s-1", 5L, "delta", buildJsonObject { put("kind", "text"); put("text", "another") }))
+            vm.open("s-2")
+            assertTrue(replayed().isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun waiting_for_an_answer_prevents_entering_or_submitting_edit() = runBlocking {
+        val backend = FakeChatBackend()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = ChatViewModel(backend, UnusedAttachments(), customScope = scope)
+            vm.open("s-1")
+            val view = vm.state.value.view
+            vm.startEdit(view, 1L, "old draft")
+            assertEquals("old draft", vm.state.value.editing?.text)
+            val question = """{"seq":4,"body":{"kind":"tool_call","tool":"ask_user","call_id":"q","arguments":{}}}"""
+            backend.events.emit(LinkEvent("s-1", 4L, "record", Json.parseToJsonElement(question).jsonObject))
+            vm.startEdit(view, 2L, "new draft")
+            assertEquals("old draft", vm.state.value.editing?.text)
+            var accepted: Boolean? = null
+            vm.edit(1L, "edited") { accepted = it }
+            assertEquals(false, accepted)
+            assertTrue(backend.calls.none { it.first == "chat.edit" })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun late_send_does_not_scroll_the_next_conversation() = runBlocking {
+        val backend = FakeChatBackend()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = ChatViewModel(backend, UnusedAttachments(), customScope = scope)
+            vm.open("s-1")
+            val sent = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            backend.sendDelay = gate
+            val scrolls = mutableListOf<Long?>()
+            val collector = launch(Dispatchers.Unconfined) {
+                vm.webEvents.collect { event ->
+                    if (event.text("type") == "scroll_to_bottom") scrolls += event.long("generation")
+                }
+            }
+            vm.send("first message", emptyList()) { sent.complete(Unit) }
+            vm.open("s-2")
+            gate.complete(Unit)
+            withTimeout(1_000) { sent.await() }
+            assertTrue(scrolls.isEmpty())
+
+            vm.send("another message", emptyList()) {}
+            assertEquals(listOf(vm.state.value.view.toLong()), scrolls)
+            collector.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun stale_generation_page_actions_are_discarded() = runBlocking {
         val backend = FakeChatBackend()

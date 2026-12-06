@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -285,7 +286,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                     maxOutput = model.long("max_output") ?: 0,
                     thinkingEnabled = model.bool("thinking_enabled") ?: defaultThinking,
                 )
-            }
+            }.distinctBy { it.name }
             done(models, null, null)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -405,7 +406,7 @@ internal fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel,
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar, Modifier.imePadding()) },
         topBar = {
             TopAppBar(
                 title = { Text(title) },
@@ -413,7 +414,7 @@ internal fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel,
                 actions = { actions() },
             )
         },
-    ) { padding -> Column(Modifier.fillMaxSize().padding(padding)) { content() } }
+    ) { padding -> Column(Modifier.fillMaxSize().padding(padding).imePadding()) { content() } }
 }
 
 @Composable
@@ -440,7 +441,9 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.load() }
     val context = LocalContext.current
-    val browse = { url: String -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    val browse = { url: String ->
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
     val notSet = stringResource(R.string.settings_not_set)
     Page(stringResource(R.string.settings_title), back, viewModel) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -665,6 +668,15 @@ private fun ProtocolCards(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.settings == null) {
+        if (state.settings == null) viewModel.load()
+    }
+    if (index >= 0 && state.settings == null) {
+        Page(stringResource(R.string.settings_providers), back, viewModel) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        }
+        return
+    }
     val existing = state.providers.getOrNull(index)
     val isNew = existing == null
     var step by remember { mutableIntStateOf(if (isNew) 1 else 0) }

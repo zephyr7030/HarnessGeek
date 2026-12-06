@@ -1,6 +1,10 @@
 package com.harnessgeek.app
 
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -13,6 +17,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -20,6 +25,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 private const val SESSION_IMAGE_TIMEOUT_MILLIS = 15_000L
+private const val THUMBNAIL_MAX_EDGE = 512
 
 internal sealed interface SessionImageBytes {
     data class Ready(val bytes: ByteArray) : SessionImageBytes
@@ -30,11 +36,11 @@ internal sealed interface SessionImageBytes {
 internal class SessionImageReader(private val connection: ChatBackend) {
     private val slots = Semaphore(4)
 
-    suspend fun readRaw(sessionId: String, seq: Long, index: Int): SessionImageBytes = withContext(Dispatchers.IO) {
-        slots.withPermit {
-            withTimeoutOrNull(SESSION_IMAGE_TIMEOUT_MILLIS) {
+    suspend fun readThumbnail(sessionId: String, seq: Long, index: Int): SessionImageBytes = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(SESSION_IMAGE_TIMEOUT_MILLIS) {
+            slots.withPermit {
                 try {
-                    SessionImageBytes.Ready(read(sessionId, seq, index))
+                    SessionImageBytes.Ready(thumbnail(read(sessionId, seq, index)))
                 } catch (error: LinkRefusal) {
                     if (error.code == "NOT_FOUND") SessionImageBytes.NotFound else SessionImageBytes.Unavailable(error.reason)
                 } catch (error: IOException) {
@@ -42,7 +48,21 @@ internal class SessionImageReader(private val connection: ChatBackend) {
                 } catch (error: IllegalArgumentException) {
                     SessionImageBytes.Unavailable(error.localizedMessage)
                 }
-            } ?: SessionImageBytes.Unavailable()
+            }
+        } ?: SessionImageBytes.Unavailable()
+    }
+
+    private fun thumbnail(bytes: ByteArray): ByteArray {
+        val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+        val bitmap = decodeScaledBitmap(source, THUMBNAIL_MAX_EDGE)
+        try {
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw IOException("Cannot encode the session thumbnail")
+            }
+            return output.toByteArray()
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -165,12 +185,13 @@ internal sealed interface WebPageAction {
     data class OpenLink(val url: String) : WebPageAction
     data class OpenDiff(val generation: Int, val seq: Long) : WebPageAction
     data class OpenSummary(val generation: Int, val seq: Long) : WebPageAction
+    data class NavigationSwipe(val generation: Int, val swipe: ChatSwipe) : WebPageAction
 }
 
 internal fun parseWebPageAction(rawJson: String): WebPageAction? {
     val obj = runCatching { Json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
     val type = obj.text("type") ?: return null
-    val gen = obj["generation"]?.jsonPrimitive?.intOrNull ?: 0
+    val gen = (obj["generation"] as? JsonPrimitive)?.intOrNull ?: 0
     return when (type) {
         "ready" -> WebPageAction.Ready
         "load_older" -> obj["before_seq"]?.jsonPrimitive?.longOrNull?.let { WebPageAction.LoadOlder(gen, it) }
@@ -198,17 +219,35 @@ internal fun parseWebPageAction(rawJson: String): WebPageAction? {
         "open_link" -> obj.text("url")?.let { WebPageAction.OpenLink(it) }
         "open_diff" -> obj["seq"]?.jsonPrimitive?.longOrNull?.let { WebPageAction.OpenDiff(gen, it) }
         "open_summary" -> obj["seq"]?.jsonPrimitive?.longOrNull?.let { WebPageAction.OpenSummary(gen, it) }
+        "navigation_swipe" -> {
+            val generation = (obj["generation"] as? JsonPrimitive)?.intOrNull ?: return null
+            val direction = when (obj.text("direction")) {
+                "left" -> ChatSwipeDirection.Left
+                "right" -> ChatSwipeDirection.Right
+                else -> return null
+            }
+            val phase = when (obj.text("phase")) {
+                "drag" -> ChatSwipePhase.Drag
+                "release" -> ChatSwipePhase.Release
+                "cancel" -> ChatSwipePhase.Cancel
+                else -> return null
+            }
+            val distance = (obj["distance_px"] as? JsonPrimitive)?.floatOrNull
+                ?.takeIf { it.isFinite() && it >= 0f } ?: return null
+            WebPageAction.NavigationSwipe(generation, ChatSwipe(direction, phase, distance))
+        }
         else -> null
     }
 }
 
 internal object WebBridgeMessages {
-    fun style(dark: Boolean, colors: Map<String, String>, fontScale: Float, locale: String): JsonObject = buildJsonObject {
+    fun style(dark: Boolean, colors: Map<String, String>, fontScale: Float, locale: String, touchSlopPx: Float): JsonObject = buildJsonObject {
         put("type", "style")
         put("dark", dark)
         put("colors", buildJsonObject { colors.forEach { (key, hex) -> put(key, hex) } })
         put("font_scale", fontScale)
         put("locale", locale)
+        put("touch_slop_px", touchSlopPx)
     }
 
     fun insets(bottomPx: Float): JsonObject = buildJsonObject {

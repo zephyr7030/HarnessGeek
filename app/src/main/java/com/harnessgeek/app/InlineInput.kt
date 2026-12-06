@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,24 +55,27 @@ internal fun InputField(
     keyboardType: KeyboardType = KeyboardType.Text,
     readOnly: Boolean = false,
     monospace: Boolean = false,
+    imeAction: ImeAction = ImeAction.Unspecified,
+    onDone: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodyLarge.copy(
         color = colors.onSurface,
         fontFamily = if (monospace) FontFamily.Monospace else MaterialTheme.typography.bodyLarge.fontFamily,
     )
-    Box {
+    Box(modifier) {
         if (state.text.isEmpty()) {
             Text(hint, style = style, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         BasicTextField(
             state = state,
-            modifier = modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth(),
             textStyle = style,
             cursorBrush = SolidColor(colors.primary),
             lineLimits = lineLimits,
             readOnly = readOnly,
-            keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
+            onKeyboardAction = onDone?.let { action -> { action() } },
             outputTransformation = if (keyboardType == KeyboardType.Password) {
                 OutputTransformation { replace(0, length, "\u2022".repeat(length)) }
             } else null,
@@ -89,6 +93,7 @@ internal fun InlineEditor(
     keyboardType: KeyboardType = KeyboardType.Text,
     valid: (String) -> Boolean = { it.isNotBlank() },
     enabled: Boolean = true,
+    onValueChange: ((String) -> Unit)? = null,
 ) {
     val field = rememberTextFieldState(initial)
     val focus = remember { FocusRequester() }
@@ -98,6 +103,9 @@ internal fun InlineEditor(
         keyboard?.show()
     }
     val value = field.text.toString()
+    LaunchedEffect(value) {
+        onValueChange?.invoke(value)
+    }
     Column(
         Modifier.fillMaxWidth().clip(InputShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(start = 12.dp, top = 6.dp, end = 2.dp),
@@ -105,7 +113,15 @@ internal fun InlineEditor(
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Box(Modifier.weight(1f)) {
-                InputField(field, label, Modifier.focusRequester(focus), keyboardType = keyboardType, readOnly = !enabled)
+                InputField(
+                    field,
+                    label,
+                    Modifier.focusRequester(focus),
+                    keyboardType = keyboardType,
+                    readOnly = !enabled,
+                    imeAction = ImeAction.Done,
+                    onDone = { if (enabled && valid(value)) save(value) },
+                )
             }
             IconButton(onClick = cancel, enabled = enabled) {
                 Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel))
@@ -129,19 +145,37 @@ internal fun EditableValue(
     valid: (String) -> Boolean = { it.isNotBlank() },
 ) {
     var open by remember { mutableStateOf(false) }
+    var beforeOpen by remember { mutableStateOf(value) }
     Box(modifier) {
         if (open) {
-            InlineEditor(label, value, { open = false }, { next ->
-                open = false
-                change(next)
-            }, keyboardType, valid)
+            InlineEditor(
+                label = label,
+                initial = value,
+                cancel = {
+                    open = false
+                    change(beforeOpen)
+                },
+                save = { next ->
+                    open = false
+                    change(next)
+                },
+                keyboardType = keyboardType,
+                valid = valid,
+                onValueChange = { next ->
+                    // Sync form drafts live so tapping the page-level Save/Next never discards edits.
+                    if (valid(next)) change(next)
+                },
+            )
         } else {
             ListItem(
                 headlineContent = { Text(label) },
                 supportingContent = {
                     Text(listOfNotNull(display.takeIf(String::isNotBlank), supporting).joinToString("\n"))
                 },
-                modifier = Modifier.clickable { open = true },
+                modifier = Modifier.clickable {
+                    beforeOpen = value
+                    open = true
+                },
             )
         }
     }

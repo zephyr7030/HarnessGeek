@@ -16,7 +16,8 @@ class ChatModelTest {
     fun empty_new_conversation_is_derived_without_discarding_its_choices() {
         val empty = ChatState(draft = Draft(agent = "editor", model = "p/ready"))
         assertTrue(empty.emptyNewChat)
-        assertEquals(false, empty.copy(sending = true).emptyNewChat)
+        assertEquals(false, empty.copy(sendingKey = empty.conversationKey).emptyNewChat)
+        assertTrue(empty.copy(sendingKey = empty.conversationKey, conversationKey = empty.conversationKey + 1).emptyNewChat)
         assertEquals(false, empty.copy(sessionId = "existing").emptyNewChat)
     }
 

@@ -3,7 +3,7 @@
     <string name="about_abi">ABI</string>
     <string name="about_android_support">支持 Android 13-17</string>
     <string name="about_licenses">开源许可</string>
-    <string name="settings_support">支持卓爱桥</string>
+    <string name="settings_support">支持开发者</string>
     <string name="about_repository">代码仓库</string>
     <string name="about_third_party_notices">第三方声明</string>
     <string name="action_cancel">取消</string>

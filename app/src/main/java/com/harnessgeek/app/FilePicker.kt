@@ -82,7 +82,10 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
                 error = describeFolderError(failure)
             }
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = {
+        val parent = folder?.parent
+        if (parent != null) path = parent else close()
+    }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The picker draws under the status bar, whose icons take the page's contrast.
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         val view = LocalView.current

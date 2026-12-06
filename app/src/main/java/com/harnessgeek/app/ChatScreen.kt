@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -40,7 +41,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.horizontalDrag
-import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.activity.compose.BackHandler
@@ -121,7 +121,6 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -131,8 +130,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -141,7 +138,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
@@ -171,6 +167,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** The backend state the drawer shows (architecture.md §6). */
@@ -202,21 +199,28 @@ fun ChatRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val alreadyNew = stringResource(R.string.chat_already_new)
     val snackbar = remember { SnackbarHostState() }
+    var modelSheet by remember(state.view) { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= PERMANENT_DRAWER_WIDTH
-        val drawerState = rememberDrawerState(DrawerValue.Closed)
         val scope = rememberCoroutineScope()
+        val drawerState = remember(scope) { ChatDrawerState(scope) }
+        val drawerWidth = minOf(maxWidth, 320.dp)
+        val density = LocalDensity.current
+        LaunchedEffect(state.view, modelSheet) { drawerState.cancelPageSwipe() }
+        LaunchedEffect(wide) {
+            if (wide) drawerState.snapClosed() else drawerState.cancelPageSwipe()
+        }
         val drawer: @Composable () -> Unit = {
             Drawer(
                 state = state,
                 open = { id ->
                     viewModel.open(id)
-                    scope.launch { drawerState.close() }
+                    drawerState.settle(false)
                 },
                 newChat = {
                     scope.launch {
-                        drawerState.close()
+                        drawerState.settle(false).join()
                         viewModel.newChat(alreadyNew)
                     }
                 },
@@ -231,7 +235,14 @@ fun ChatRoute(
                 state = state,
                 viewModel = viewModel,
                 snackbar = snackbar,
-                openMenu = if (wide) null else ({ scope.launch { drawerState.open() } }),
+                modelSheet = modelSheet,
+                setModelSheet = { modelSheet = it },
+                openMenu = if (wide) null else ({ drawerState.settle(true) }),
+                onDrawerSwipe = { swipe ->
+                    if (!wide) with(density) {
+                        drawerState.swipeFromPage(swipe, drawerWidth.toPx(), ChatDrawerSwipeThreshold.toPx())
+                    }
+                },
                 openSettings = openSettings,
                 openDiff = openDiff,
             )
@@ -246,24 +257,7 @@ fun ChatRoute(
                 Box(Modifier.weight(1f)) { page() }
             }
         } else {
-            // The drawer takes the screen as soon as it starts to move: focus and keyboard leave the input.
-            val focusManager = LocalFocusManager.current
-            LaunchedEffect(drawerState) {
-                var closedAt = Float.NaN
-                var cleared = false
-                snapshotFlow { drawerState.currentOffset }.collect { offset ->
-                    if (offset.isNaN()) return@collect
-                    if (closedAt.isNaN() || offset < closedAt) closedAt = offset
-                    val moving = offset > closedAt + 1f
-                    if (moving && !cleared) focusManager.clearFocus(force = true)
-                    cleared = moving
-                }
-            }
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                // Given the drawer's state, the sheet follows a predictive back gesture and closes on it.
-                drawerContent = { ModalDrawerSheet(drawerState, Modifier.widthIn(max = 320.dp)) { drawer() } },
-            ) { page() }
+            ChatDrawerHost(drawerState, drawerWidth, drawer, page)
         }
     }
 }
@@ -274,18 +268,21 @@ private fun ChatPage(
     state: ChatState,
     viewModel: ChatViewModel,
     snackbar: SnackbarHostState,
+    modelSheet: Boolean,
+    setModelSheet: (Boolean) -> Unit,
     openMenu: (() -> Unit)?,
+    onDrawerSwipe: (ChatSwipe) -> Unit,
     openSettings: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
-    var renaming by remember(state.view) { mutableStateOf(false) }
-    var naming by remember(state.view) { mutableStateOf(false) }
-    var answerFocus by remember(state.view) { mutableIntStateOf(0) }
+    var renaming by remember(state.conversationKey) { mutableStateOf(false) }
+    var naming by remember(state.conversationKey) { mutableStateOf(false) }
+    var answerFocus by remember(state.conversationKey) { mutableIntStateOf(0) }
     var consumedFocusTick by remember(viewModel) { mutableIntStateOf(0) }
-    var modelSheet by remember(state.view) { mutableStateOf(false) }
     val untitled = stringResource(R.string.chat_untitled)
     val context = LocalContext.current
     val shareTitle = stringResource(R.string.chat_export)
+    val keyboard = rememberKeyboardInset()
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
@@ -307,8 +304,9 @@ private fun ChatPage(
             }
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar, Modifier.keyboardPadding(keyboard)) },
         topBar = {
             TopAppBar(
                 expandedHeight = if (renaming) 80.dp else 64.dp,
@@ -353,112 +351,109 @@ private fun ChatPage(
             )
         },
     ) { padding ->
-        // The input floats over the conversation, which scrolls on beneath it: only its own
-        // rounded shape is drawn, so the messages show around its corners.
         var inputHeight by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
         val inputSpace = with(density) { inputHeight.toDp() }
         // The list and the input take the keyboard's room from one source in the same layout
         // pass, so they move together; the WebView keeps a fixed viewport and receives insets.
-        val keyboard = rememberKeyboardInset()
-        val webBottomInsetCssPx by remember(keyboard, density) {
-            derivedStateOf { (inputHeight + keyboard.bottom(density)) / density.density }
-        }
+        val readWebBottomInsetCssPx = { (inputHeight + keyboard.bottom(density)) / density.density }
         // How far a swipe has pulled the conversation aside; the new one follows it in.
-        val offset = remember { Animatable(0f) }
+        var offset by remember { mutableFloatStateOf(0f) }
+        var pageWidth by remember { mutableIntStateOf(0) }
+        var settlingSwipe by remember { mutableStateOf<Job?>(null) }
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
         // A conversation opened from the drawer fades in; one a swipe pulled in is in place already.
         val shown = remember { Animatable(1f) }
         var slid by remember { mutableStateOf(false) }
-        LaunchedEffect(state.view) {
+        LaunchedEffect(state.conversationKey) {
+            settlingSwipe?.cancel()
+            offset = 0f
             if (slid) {
                 slid = false
-                offset.snapTo(0f)
             } else {
                 shown.snapTo(0f)
                 shown.animateTo(1f, tween(OPEN_FADE_MILLIS, easing = FastOutSlowInEasing))
             }
         }
         val alreadyNew = stringResource(R.string.chat_already_new)
-        val emptyNew by rememberUpdatedState(state.emptyNewChat)
-        val pulling by remember { derivedStateOf { offset.value < 0f } }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(top = padding.calculateTopPadding())
-                // A swipe toward the side away from the drawer pulls a new conversation in; a
-                // swipe the other way is left alone for the drawer.
-                .pointerInput(threshold) {
-                    awaitEachGesture {
-                        val width = size.width.toFloat()
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        var total = 0f
-                        val started = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                            if (over < 0) {
-                                change.consume()
-                                total = over
+        val pulling by remember { derivedStateOf { offset < 0f } }
+        val handleSwipe by rememberUpdatedState<(ChatSwipe) -> Unit>(swipe@{ swipe ->
+            if (modelSheet || pageWidth <= 0) return@swipe
+            if (swipe.direction == ChatSwipeDirection.Right) {
+                onDrawerSwipe(swipe)
+                return@swipe
+            }
+            settlingSwipe?.cancel()
+            val width = pageWidth.toFloat()
+            val limit = if (state.emptyNewChat) threshold / 4 else width
+            if (swipe.phase != ChatSwipePhase.Cancel) offset = -swipe.distance.coerceAtMost(limit)
+            if (swipe.phase != ChatSwipePhase.Drag) {
+                settlingSwipe = scope.launch {
+                    val changed = swipe.phase == ChatSwipePhase.Release && swipe.distance >= threshold &&
+                        viewModel.newChat(alreadyNew) {
+                            animate(offset, -width, animationSpec = tween(NEW_CHAT_SLIDE_MILLIS, easing = FastOutSlowInEasing)) { value, _ ->
+                                offset = value
                             }
+                            slid = true
                         }
-                        if (started == null || total >= 0) return@awaitEachGesture
-                        // False when another gesture took the pointer: then the swipe did not finish.
-                        val finished = horizontalDrag(started.id) { change ->
-                            total += change.positionChange().x
-                            change.consume()
-                            val limit = if (emptyNew) threshold / 4 else width
-                            scope.launch { offset.snapTo(total.coerceIn(-limit, 0f)) }
-                        }
-                        scope.launch {
-                            val changed = finished && total < -threshold && viewModel.newChat(alreadyNew) {
-                                offset.animateTo(-width, tween(NEW_CHAT_SLIDE_MILLIS, easing = FastOutSlowInEasing))
-                                slid = true
-                            }
-                            if (!changed) {
-                                slid = false
-                                offset.animateTo(0f)
-                            }
-                        }
+                    if (!changed) {
+                        animate(offset, 0f) { value, _ -> offset = value }
                     }
-                },
-        ) {
+                }
+            }
+        })
+        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
             val timeline = state.timeline
             val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = offset.value
-                        alpha = shown.value
+                    .onSizeChanged { pageWidth = it.width }
+                    .pointerInput(showEmpty, modelSheet, state.view) {
+                        if (!showEmpty || modelSheet) return@pointerInput
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
+                            var total = drag.horizontalOverSlop ?: return@awaitEachGesture
+                            val direction = if (total > 0f) ChatSwipeDirection.Right else ChatSwipeDirection.Left
+                            val sign = if (direction == ChatSwipeDirection.Right) 1f else -1f
+                            drag.change.consume()
+                            handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, total * sign))
+                            val finished = horizontalDrag(drag.change.id) { change ->
+                                total += change.positionChange().x
+                                change.consume()
+                                handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, (total * sign).coerceAtLeast(0f)))
+                            }
+                            val phase = if (finished) ChatSwipePhase.Release else ChatSwipePhase.Cancel
+                            handleSwipe(ChatSwipe(direction, phase, (total * sign).coerceAtLeast(0f)))
+                        }
                     },
             ) {
                 ChatWebView(
                     viewModel = viewModel,
-                    state = state,
-                    bottomInsetCssPx = webBottomInsetCssPx,
+                    bottomInsetCssPx = readWebBottomInsetCssPx,
                     visible = !showEmpty,
-                    modifier = Modifier.fillMaxSize(),
+                    onNavigationSwipe = handleSwipe,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        translationX = offset
+                        alpha = shown.value
+                    },
                 )
-            }
-            if (showEmpty) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .keyboardPadding(keyboard)
-                        .graphicsLayer {
-                            translationX = offset.value
+                if (showEmpty) {
+                    Box(
+                        Modifier.fillMaxSize().keyboardPadding(keyboard).graphicsLayer {
+                            translationX = offset
                             alpha = shown.value
                         },
-                ) {
-                    EmptyChat(Modifier.padding(bottom = inputSpace))
+                    ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
                 }
-            }
-            if (pulling && !state.emptyNewChat) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .keyboardPadding(keyboard)
-                        .graphicsLayer { translationX = size.width + offset.value },
-                ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
+                if (pulling && !state.emptyNewChat) {
+                    Box(
+                        Modifier.fillMaxSize().keyboardPadding(keyboard)
+                            .graphicsLayer { translationX = size.width + offset },
+                    ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
+                }
             }
             // The conversation stops at the input's band: nothing shows beside or below the input
             // (the owner chose a plain cut over a blur, 2026-12-03).
@@ -471,7 +466,7 @@ private fun ChatPage(
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding(),
             ) {
-                key(state.view) {
+                key(state.conversationKey) {
                     InputArea(
                         state = state,
                         viewModel = viewModel,
@@ -479,19 +474,20 @@ private fun ChatPage(
                         answerFocus = answerFocus,
                         consumedFocusTick = consumedFocusTick,
                         onFocusConsumed = { consumedFocusTick = it },
-                        openModelSheet = { modelSheet = true },
+                        openModelSheet = { setModelSheet(true) },
                     )
                 }
             }
-            if (modelSheet) {
-                InWindowModelSheet(
-                    state = state,
-                    viewModel = viewModel,
-                    keyboard = keyboard,
-                    onDismiss = { modelSheet = false },
-                )
-            }
         }
+    }
+    if (modelSheet) {
+        InWindowModelSheet(
+            state = state,
+            viewModel = viewModel,
+            keyboard = keyboard,
+            onDismiss = { setModelSheet(false) },
+        )
+    }
     }
     state.regeneratingSeq?.let { targetSeq ->
         val sheetState = rememberModalBottomSheetState()
@@ -594,6 +590,7 @@ private fun InputArea(
     val editingNow by rememberUpdatedState(editing)
     // What the input held before an edit took it over, given back when the edit ends.
     var beforeEdit by remember { mutableStateOf("") }
+    var wasEditing by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val focusedNow by rememberUpdatedState(focused)
@@ -605,9 +602,12 @@ private fun InputArea(
     }
     LaunchedEffect(editing?.seq) {
         if (editing != null) {
-            beforeEdit = input.text.toString()
+            if (!wasEditing) beforeEdit = input.text.toString()
+            wasEditing = true
             input.setTextAndPlaceCursorAtEnd(editing.text)
             focus.requestFocus()
+        } else {
+            wasEditing = false
         }
     }
     LaunchedEffect(sheet) {
@@ -635,7 +635,7 @@ private fun InputArea(
             }
         }
     }
-    if (!state.hasModel && state.loaded && state.session?.state != "waiting") {
+    if (!state.hasModel && state.loaded && !state.waiting) {
         InputBox(Modifier.clickable(onClick = openSettings)) {
             Text(
                 stringResource(R.string.chat_no_model),
@@ -645,7 +645,7 @@ private fun InputArea(
         }
         return
     }
-    val waiting = state.session?.state == "waiting"
+    val waiting = state.waiting
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(answerFocus) {
         if (answerFocus > 0) {
@@ -809,7 +809,13 @@ private fun InWindowModelSheet(
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            // List scrolling has priority. A drag the list did not take must cancel modal taps.
+            awaitChatDragStart(down)?.change?.consume()
+        }
+    }) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -824,7 +830,12 @@ private fun InWindowModelSheet(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .keyboardPadding(keyboard),
+                .keyboardPadding(keyboard)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 1.dp,
@@ -1039,10 +1050,14 @@ private class KeyboardInset(
     val navigation: WindowInsets,
     val eased: Animatable<Float, AnimationVector1D>,
 ) {
+    var initialized by mutableStateOf(false)
+    var systemAnimating by mutableStateOf(false)
+    var easingJump by mutableStateOf(false)
+
     fun bottom(density: Density): Int {
         val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
-        if (target.getBottom(density) != ime.getBottom(density)) return raw
-        val easing = eased.isRunning || abs(raw - eased.value) > KEYBOARD_JUMP_PX
+        if (!initialized || target.getBottom(density) != ime.getBottom(density) || systemAnimating) return raw
+        val easing = easingJump || abs(raw - eased.value) > KEYBOARD_JUMP_PX
         return if (easing) eased.value.roundToInt() else raw
     }
 }
@@ -1054,17 +1069,36 @@ private fun rememberKeyboardInset(): KeyboardInset {
     val ime = WindowInsets.ime
     val animationTarget = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
-    val target = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0).toFloat()
-    val animating = animationTarget.getBottom(density) != ime.getBottom(density)
-    val eased = remember { Animatable(target) }
-    LaunchedEffect(target, animating) {
-        if (!animating && abs(target - eased.value) > KEYBOARD_JUMP_PX) {
-            eased.animateTo(target, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
-        } else {
-            eased.snapTo(target)
+    val keyboard = remember(ime, animationTarget, navigation) {
+        KeyboardInset(ime, animationTarget, navigation, Animatable(0f))
+    }
+    LaunchedEffect(keyboard, density) {
+        snapshotFlow {
+            val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0).toFloat()
+            val animating = animationTarget.getBottom(density) != ime.getBottom(density)
+            raw to animating
+        }.collectLatest { (raw, animating) ->
+            if (!keyboard.initialized) {
+                keyboard.eased.snapTo(raw)
+                keyboard.systemAnimating = animating
+                keyboard.easingJump = false
+                keyboard.initialized = true
+            } else if (animating) {
+                keyboard.systemAnimating = true
+                keyboard.easingJump = false
+                keyboard.eased.snapTo(raw)
+            } else if (!keyboard.systemAnimating && (keyboard.easingJump || abs(raw - keyboard.eased.value) > KEYBOARD_JUMP_PX)) {
+                keyboard.easingJump = true
+                keyboard.eased.animateTo(raw, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
+                keyboard.easingJump = false
+            } else {
+                keyboard.systemAnimating = false
+                keyboard.easingJump = false
+                keyboard.eased.snapTo(raw)
+            }
         }
     }
-    return remember(ime, animationTarget, navigation) { KeyboardInset(ime, animationTarget, navigation, eased) }
+    return keyboard
 }
 
 private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { measurable, constraints ->
@@ -1374,19 +1408,16 @@ private fun SwipeSessionRow(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val startRevealed = isRevealed
-                    var distance = 0f
-                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                        val accepts = if (startRevealed) over < 0f else over > 0f
-                        if (accepts) {
-                            change.consume()
-                            distance = over
-                        }
-                    } ?: return@awaitEachGesture
+                    val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
+                    var distance = drag.horizontalOverSlop ?: return@awaitEachGesture
+                    val swipingRight = distance > 0f
+                    if (swipingRight == startRevealed) return@awaitEachGesture
+                    drag.change.consume()
                     dragging = true
                     val startOffset = if (startRevealed) width else 0f
                     offset = (startOffset + distance).coerceIn(0f, width)
                     try {
-                        val finished = horizontalDrag(drag.id) { change ->
+                        val finished = horizontalDrag(drag.change.id) { change ->
                             distance += change.positionChange().x
                             change.consume()
                             offset = (startOffset + distance).coerceIn(0f, width)

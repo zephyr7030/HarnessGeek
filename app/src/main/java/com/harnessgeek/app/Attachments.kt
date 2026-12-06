@@ -55,15 +55,7 @@ class AttachmentReader(private val resolver: ContentResolver) : AttachmentSource
     }
 
     private fun image(attachment: PendingAttachment, type: String): PreparedAttachment {
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, checkNotNull(attachment.uri))) { decoder, info, _ ->
-            val edge = maxOf(info.size.width, info.size.height)
-            if (edge > IMAGE_EDGE) {
-                val scale = IMAGE_EDGE.toFloat() / edge
-                decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
-            }
-            // A software bitmap can be compressed.
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-        }
+        val bitmap = decodeScaledBitmap(ImageDecoder.createSource(resolver, checkNotNull(attachment.uri)), IMAGE_EDGE)
         val png = type == "image/png"
         val output = ByteArrayOutputStream()
         bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
@@ -79,6 +71,19 @@ class AttachmentReader(private val resolver: ContentResolver) : AttachmentSource
         private const val JPEG_QUALITY = 90
     }
 }
+
+internal fun decodeScaledBitmap(source: ImageDecoder.Source, maxEdge: Int): Bitmap =
+    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        val edge = maxOf(info.size.width, info.size.height)
+        if (edge > maxEdge) {
+            val scale = maxEdge.toFloat() / edge
+            decoder.setTargetSize(
+                (info.size.width * scale).toInt().coerceAtLeast(1),
+                (info.size.height * scale).toInt().coerceAtLeast(1),
+            )
+        }
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
 
 private val uploadPrefix = Regex("^(att|img)-[0-9a-f]{8}-")
 

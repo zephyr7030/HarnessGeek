@@ -17,6 +17,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -39,13 +41,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -55,6 +61,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 import java.util.Locale
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 
@@ -88,6 +95,7 @@ internal fun themeStyleMessage(
     scheme: ColorScheme,
     fontScale: Float,
     localeTag: String,
+    touchSlopPx: Float,
 ): JsonObject = WebBridgeMessages.style(
     dark = dark,
     colors = mapOf(
@@ -123,6 +131,7 @@ internal fun themeStyleMessage(
     ),
     fontScale = fontScale,
     locale = localeTag,
+    touchSlopPx = touchSlopPx,
 )
 
 private fun emptyResponse(code: Int, reason: String): WebResourceResponse =
@@ -132,20 +141,21 @@ private fun emptyResponse(code: Int, reason: String): WebResourceResponse =
 @Composable
 internal fun ChatWebView(
     viewModel: ChatViewModel,
-    state: ChatState,
-    bottomInsetCssPx: Float,
+    bottomInsetCssPx: () -> Float,
     visible: Boolean,
+    onNavigationSwipe: (ChatSwipe) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop / density.density
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "en"
 
-    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, fontScale, localeTag))
-    val currentBottomPx by rememberUpdatedState(bottomInsetCssPx)
-    val currentSessionId by rememberUpdatedState(state.sessionId)
+    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, density.fontScale, localeTag, touchSlopPx))
+    val readBottomPx by rememberUpdatedState(bottomInsetCssPx)
+    val dispatchNavigationSwipe by rememberUpdatedState(onNavigationSwipe)
 
     var reloadToken by remember { mutableIntStateOf(0) }
     var renderError by remember { mutableStateOf<String?>(null) }
@@ -158,8 +168,12 @@ internal fun ChatWebView(
         if (bridge.isReady) bridge.send(currentStyle)
     }
 
-    LaunchedEffect(bridge, currentBottomPx) {
-        if (bridge.isReady) bridge.send(WebBridgeMessages.insets(currentBottomPx))
+    LaunchedEffect(bridge) {
+        snapshotFlow { readBottomPx() }
+            .distinctUntilChanged()
+            .collect { bottomPx ->
+                if (bridge.isReady) bridge.send(WebBridgeMessages.insets(bottomPx))
+            }
     }
 
     LaunchedEffect(bridge) {
@@ -186,7 +200,14 @@ internal fun ChatWebView(
             }
 
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().pointerInput(visible) {
+                    if (!visible) return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        // Only the DOM can tell which element was hit and which scroll container owns it.
+                        webViewRef.value?.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                },
                 factory = { ctx ->
                     if ((ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
                         WebView.setWebContentsDebuggingEnabled(true)
@@ -233,23 +254,19 @@ internal fun ChatWebView(
                                             ?: emptyResponse(404, "Not Found")
                                     }
                                     is ChatWebRoute.SessionImage -> {
-                                        if (route.sessionId != currentSessionId) {
-                                            emptyResponse(404, "Not Found")
-                                        } else {
-                                            when (val result = runBlocking {
-                                                viewModel.readSessionImage(route.sessionId, route.seq, route.index)
-                                            }) {
-                                                is SessionImageBytes.Ready -> WebResourceResponse(
-                                                    detectImageMimeType(result.bytes),
-                                                    null,
-                                                    200,
-                                                    "OK",
-                                                    mapOf("Cache-Control" to "no-store"),
-                                                    ByteArrayInputStream(result.bytes),
-                                                )
-                                                SessionImageBytes.NotFound -> emptyResponse(404, "Not Found")
-                                                is SessionImageBytes.Unavailable -> emptyResponse(503, "Unavailable")
-                                            }
+                                        when (val result = runBlocking {
+                                            viewModel.readSessionImage(route.sessionId, route.seq, route.index)
+                                        }) {
+                                            is SessionImageBytes.Ready -> WebResourceResponse(
+                                                detectImageMimeType(result.bytes),
+                                                null,
+                                                200,
+                                                "OK",
+                                                mapOf("Cache-Control" to "no-store"),
+                                                ByteArrayInputStream(result.bytes),
+                                            )
+                                            SessionImageBytes.NotFound -> emptyResponse(404, "Not Found")
+                                            is SessionImageBytes.Unavailable -> emptyResponse(503, "Unavailable")
                                         }
                                     }
                                     ChatWebRoute.Blocked -> emptyResponse(403, "Blocked")
@@ -258,7 +275,8 @@ internal fun ChatWebView(
 
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val url = request.url
-                                if (routeChatUrl(url.scheme, url.host, url.encodedPath) is ChatWebRoute.Asset) {
+                                val route = routeChatUrl(url.scheme, url.host, url.encodedPath)
+                                if (route is ChatWebRoute.Asset && route.relativePath == "index.html") {
                                     return false
                                 }
                                 openExternalUri(ctx, url)
@@ -283,6 +301,7 @@ internal fun ChatWebView(
                                 viewModel.stopTaskWatches()
                                 bridge.detach()
                                 webViewRef.value = null
+                                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
                                 runCatching { view.destroy() }
                                 renderError = errorDefault
                                 return true
@@ -296,16 +315,19 @@ internal fun ChatWebView(
                             webView,
                             CHAT_WEB_BRIDGE_NAME,
                             setOf(CHAT_WEB_ORIGIN),
-                        ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
-                            if (!isMainFrame || sourceOrigin.toString() != CHAT_WEB_ORIGIN) return@addWebMessageListener
+                        ) { source, message, sourceOrigin, isMainFrame, replyProxy ->
+                            if (source !== webViewRef.value || !isMainFrame || sourceOrigin.toString() != CHAT_WEB_ORIGIN) {
+                                return@addWebMessageListener
+                            }
                             val action = parseWebPageAction(message.data ?: return@addWebMessageListener)
                                 ?: return@addWebMessageListener
                             when (action) {
                                 WebPageAction.Ready -> {
                                     renderError = null
+                                    viewModel.stopTaskWatches()
                                     val sync = buildList {
                                         add(currentStyle)
-                                        add(WebBridgeMessages.insets(currentBottomPx))
+                                        add(WebBridgeMessages.insets(readBottomPx()))
                                         addAll(viewModel.buildWebSyncMessages(viewModel.state.value))
                                     }
                                     bridge.attach(replyProxy, sync)
@@ -327,6 +349,10 @@ internal fun ChatWebView(
                                 is WebPageAction.OpenLink -> viewModel.openLink(action.url)
                                 is WebPageAction.OpenDiff -> viewModel.openDiff(action.generation, action.seq)
                                 is WebPageAction.OpenSummary -> viewModel.openSummary(action.generation, action.seq)
+                                is WebPageAction.NavigationSwipe -> if (action.generation == viewModel.state.value.view) {
+                                    val distance = action.swipe.distance * source.resources.displayMetrics.density
+                                    dispatchNavigationSwipe(action.swipe.copy(distance = distance.coerceAtMost(source.width.toFloat())))
+                                }
                             }
                         }
                     }
@@ -336,6 +362,7 @@ internal fun ChatWebView(
                     webView
                 },
                 update = { webView ->
+                    if (webViewRef.value !== webView) return@AndroidView
                     webView.setBackgroundColor(scheme.background.toArgb())
                     val targetVis = if (visible) View.VISIBLE else View.INVISIBLE
                     if (webView.visibility != targetVis) {

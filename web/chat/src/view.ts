@@ -116,6 +116,13 @@ export interface ChatView {
   running: boolean;
 }
 
+export interface RecordedView {
+  items: ChatViewItem[];
+  turnEndKeys: Set<string>;
+  activeTool: string | null;
+  hasAwaitingInterjection: boolean;
+}
+
 const ASK_USER = "ask_user";
 const TURN_OPENINGS = new Set(["user", "automation", "session"]);
 const SUMMARY_KEYS = ["command", "path", "url", "name", "query", "package", "text", "id"];
@@ -217,9 +224,26 @@ function foldItems(
       if (!process.some((step) => step.type === "tool" || step.type === "reply")) {
         folded.push(...piece);
       } else {
-        pushFoldedGroup(process);
-        folded.push(...piece.filter((step) => step.type === "ask"));
-        if (answer) folded.push(answer);
+        // Fold process runs between ask_user items without reordering post-answer tools before the question.
+        let segment: ChatViewItem[] = [];
+        const flushSegment = () => {
+          if (segment.length === 0) return;
+          if (segment.some((step) => step.type === "tool" || step.type === "reply")) {
+            pushFoldedGroup(segment);
+          } else {
+            folded.push(...segment);
+          }
+          segment = [];
+        };
+        for (const step of piece) {
+          if (step === answer || step.type === "ask") {
+            flushSegment();
+            folded.push(step);
+          } else {
+            segment.push(step);
+          }
+        }
+        flushSegment();
       }
     } else {
       // Open / running piece (docs/ui.md §2.1 & O10): fold only finished tool calls while running;
@@ -263,19 +287,26 @@ function foldItems(
   return folded;
 }
 
-export function deriveActiveTool(state: ChatBridgeState): string | null {
+export function deriveActiveTool(
+  state: ChatBridgeState,
+  recordedTool = activeRecordedTool(state.records),
+): string | null {
   if (state.streaming && state.streaming.tools.length > 0) {
     return state.streaming.tools[state.streaming.tools.length - 1];
   }
+  return recordedTool;
+}
+
+function activeRecordedTool(records: TranscriptRecord[]): string | null {
   const closed = new Set<string>();
   const answered = new Set<string>();
   let lastEnd = 0;
-  for (const record of state.records) {
+  for (const record of records) {
     if (record.body.kind === "tool_result") closed.add(record.body.call_id);
     if (record.body.kind === "user" && record.body.answers_call) answered.add(record.body.answers_call);
     if (record.body.kind === "turn_end") lastEnd = record.seq;
   }
-  for (const record of state.records) {
+  for (const record of records) {
     if (
       record.seq > lastEnd &&
       record.body.kind === "tool_call" &&
@@ -288,14 +319,17 @@ export function deriveActiveTool(state: ChatBridgeState): string | null {
   return null;
 }
 
-export function deriveChatView(state: ChatBridgeState): ChatView {
+export function deriveRecordedView(
+  records: TranscriptRecord[],
+  toolResults: ChatBridgeState["toolResults"],
+): RecordedView {
   const results = new Map<string, { seq: number; body: ToolResultBody }>();
   const answers = new Map<string, string>();
   const diffs = new Map<string, DiffRef[]>();
   let lastEnd: number | null = null;
   let lastReply: number | null = null;
 
-  for (const record of state.records) {
+  for (const record of records) {
     const body = record.body;
     if (body.kind === "tool_result") {
       results.set(body.call_id, { seq: record.seq, body });
@@ -314,13 +348,13 @@ export function deriveChatView(state: ChatBridgeState): ChatView {
   }
 
   const turnAfterEnd =
-    lastEnd !== null && state.records.some((r) => r.seq > lastEnd && r.body.kind === "user");
+    lastEnd !== null && records.some((r) => r.seq > lastEnd && r.body.kind === "user");
 
   const recorded: ChatViewItem[] = [];
   const ends: Array<{ seq: number; completed: boolean }> = [];
   let activeFrom: number | null = null;
 
-  for (const record of state.records) {
+  for (const record of records) {
     const body = record.body;
     switch (body.kind) {
       case "user":
@@ -380,7 +414,7 @@ export function deriveChatView(state: ChatBridgeState): ChatView {
           });
         } else {
           const res = results.get(body.call_id);
-          const fullOverride = res ? state.toolResults[res.seq] : undefined;
+          const fullOverride = res ? toolResults[res.seq] : undefined;
           const resultBody =
             fullOverride && fullOverride.body.kind === "tool_result" ? fullOverride.body : res?.body ?? null;
           const toolDiffs = diffs.get(body.call_id) ?? [];
@@ -433,18 +467,36 @@ export function deriveChatView(state: ChatBridgeState): ChatView {
     }
   }
 
-  const foldedRecorded = foldItems(recorded, ends, activeFrom).map((item) => {
+  const items = foldItems(recorded, ends, activeFrom);
+  const turnEndKeys = new Set<string>();
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    const next = items[i + 1];
     if (
-      item.type === "user" &&
-      item.awaiting &&
-      state.streaming &&
-      state.streaming.seq > item.seq
+      item.type === "reply" &&
+      (!next || next.type === "user" || next.type === "ended" || next.type === "summary")
     ) {
-      return { ...item, awaiting: false };
+      turnEndKeys.add(item.key);
     }
-    return item;
-  });
+  }
+  return {
+    items,
+    turnEndKeys,
+    activeTool: activeRecordedTool(records),
+    hasAwaitingInterjection: items.some((item) => item.type === "user" && item.awaiting),
+  };
+}
 
+export function recordedItems(view: RecordedView, streamingSeq: number | undefined): ChatViewItem[] {
+  if (!view.hasAwaitingInterjection || streamingSeq === undefined) return view.items;
+  return view.items.map((item) =>
+    item.type === "user" && item.awaiting && streamingSeq > item.seq ? { ...item, awaiting: false } : item,
+  );
+}
+
+export function deriveTransientItems(
+  state: Pick<ChatBridgeState, "streaming" | "pending">,
+): ChatViewItem[] {
   const transient: ChatViewItem[] = [];
   if (state.streaming) {
     if (state.streaming.thinking.length > 0) {
@@ -454,7 +506,7 @@ export function deriveChatView(state: ChatBridgeState): ChatView {
         seq: state.streaming.seq,
         text: state.streaming.thinking,
         millis: null,
-        live: true,
+        live: state.streaming.text.length === 0 && state.streaming.tools.length === 0,
       });
     }
     if (state.streaming.text.length > 0) {
@@ -481,25 +533,21 @@ export function deriveChatView(state: ChatBridgeState): ChatView {
     });
   }
 
-  const allItems = [...foldedRecorded, ...transient];
-  const turnEndKeys = new Set<string>();
-  for (let i = 0; i < foldedRecorded.length; i += 1) {
-    const item = foldedRecorded[i];
-    const next = foldedRecorded[i + 1];
-    if (
-      item.type === "reply" &&
-      (!next || next.type === "user" || next.type === "ended" || next.type === "summary")
-    ) {
-      turnEndKeys.add(item.key);
-    }
-  }
+  return transient;
+}
 
+export function deriveChatView(state: ChatBridgeState): ChatView {
+  const recorded = deriveRecordedView(state.records, state.toolResults);
   return {
-    items: allItems,
-    turnEndKeys,
-    activeTool: deriveActiveTool(state),
-    running: state.sessionState === "running" || state.sessionState === "queued",
+    items: [...recordedItems(recorded, state.streaming?.seq), ...deriveTransientItems(state)],
+    turnEndKeys: recorded.turnEndKeys,
+    activeTool: deriveActiveTool(state, recorded.activeTool),
+    running: sessionRunning(state.sessionState),
   };
+}
+
+export function sessionRunning(sessionState: string): boolean {
+  return sessionState === "running" || sessionState === "queued";
 }
 
 export function deriveActivity(
@@ -508,7 +556,7 @@ export function deriveActivity(
   strings: ChatStrings,
   nowMs: number = Date.now(),
 ): ActivityInfo | null {
-  const running = state.sessionState === "running" || state.sessionState === "queued";
+  const running = sessionRunning(state.sessionState);
   const streaming = state.streaming;
   const writingTool = streaming && streaming.tools.length > 0 ? streaming.tools[streaming.tools.length - 1] : null;
   if (state.retry) {

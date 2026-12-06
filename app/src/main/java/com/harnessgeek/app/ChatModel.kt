@@ -186,15 +186,17 @@ data class Timeline(
 
     /** The call id of the question still open: asked, and neither answered nor closed. */
     fun openQuestion(): String? {
-        val closed = records.mapNotNull { (it.body as? RecordBody.ToolResult)?.callId }.toSet()
-        val answered = records.mapNotNull { (it.body as? RecordBody.User)?.answersCall }.toSet()
-        return records.lastOrNull { record ->
-            val body = record.body
-            body is RecordBody.ToolCall &&
-                body.tool == "ask_user" &&
-                body.callId !in closed &&
-                body.callId !in answered
-        }?.let { (it.body as RecordBody.ToolCall).callId }
+        val closed = HashSet<String>()
+        for (record in records.asReversed()) {
+            when (val body = record.body) {
+                is RecordBody.TurnEnd -> return null
+                is RecordBody.ToolResult -> closed += body.callId
+                is RecordBody.User -> body.answersCall?.let(closed::add)
+                is RecordBody.ToolCall -> if (body.tool == "ask_user" && body.callId !in closed) return body.callId
+                else -> Unit
+            }
+        }
+        return null
     }
 }
 

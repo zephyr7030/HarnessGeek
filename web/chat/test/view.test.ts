@@ -12,7 +12,10 @@ import {
   deriveActivity,
   deriveActiveTool,
   deriveChatView,
+  deriveRecordedView,
+  deriveTransientItems,
   isImageAttachment,
+  recordedItems,
   toolSummary,
   type AskItem,
   type EndedItem,
@@ -107,6 +110,22 @@ function turnEnd(seq: number, status: "completed" | "stopped" | "failed" | "inte
 }
 
 describe("chat view derivation", () => {
+  it("keeps the recorded projection intact across text-only stream updates", () => {
+    let state = buildSessionState([user(1, "hi"), assistant(2, "first reply")], "running");
+    const recorded = deriveRecordedView(state.records, state.toolResults);
+    for (const text of ["next", " reply"]) {
+      state = applyAppMessage(state, {
+        type: "stream",
+        generation: 1,
+        event: { kind: "text", seq: 3, text },
+      });
+      assert.strictEqual(recordedItems(recorded, state.streaming?.seq), recorded.items);
+    }
+    const [live] = deriveTransientItems(state);
+    assert.equal(live.type, "reply");
+    assert.equal(live.text, "next reply");
+  });
+
   it("turns a stopped turn into bubble, thinking, tool row with diff, and reply", () => {
     const state = buildSessionState([
       user(1, "hi"),

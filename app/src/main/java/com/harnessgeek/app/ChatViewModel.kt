@@ -3,8 +3,9 @@ package com.harnessgeek.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
-import java.util.UUID
 import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -127,13 +128,18 @@ data class ChatState(
     val draft: Draft = Draft(),
     /** True once the agent data has been read from a connected daemon. */
     val loaded: Boolean = false,
-    /** A message is being uploaded and sent. */
-    val sending: Boolean = false,
+    /** Which conversation currently has a send/upload in flight. */
+    val sendingKey: Int? = null,
     /**
-     * Which conversation the user has open: it changes when they open another or start a new
-     * one, not when a new conversation gets its id. The input is keyed by it.
+     * WebView snapshot synchronization generation: increments on conversation switch,
+     * reconnect resync, or overflow recovery so stale page messages are dropped.
      */
     val view: Int = 0,
+    /**
+     * UI conversation identity: increments only when switching/starting/closing a conversation,
+     * never on reconnect resync, so input drafts, file picker and modals survive reconnects.
+     */
+    val conversationKey: Int = 0,
     /** The message being edited in the input, if any. */
     val editing: Editing? = null,
     val imageRevision: Long = 0,
@@ -141,6 +147,7 @@ data class ChatState(
     val regeneratingSeq: Long? = null,
     val summaryDialogText: String? = null,
 ) {
+    val sending: Boolean get() = sendingKey == conversationKey
     val session: SessionSummary? get() = sessions.firstOrNull { it.id == sessionId }
     val emptyNewChat: Boolean get() = sessionId == null && timeline.records.isEmpty() && timeline.pending.isEmpty() && !sending
 
@@ -162,6 +169,8 @@ data class ChatState(
         }
 
     val running: Boolean get() = session?.state == "running" || session?.state == "queued"
+    val waiting: Boolean get() = session?.state == "waiting" || timeline.openQuestion() != null
+    val canEditMessage: Boolean get() = !running && !waiting
 
     val hasModel: Boolean get() = providers.any { provider -> provider.models.any(ModelSpec::limitsValid) }
 
@@ -195,6 +204,11 @@ class ChatViewModel internal constructor(
     internal val webEvents: SharedFlow<JsonObject> = mutableWebEvents.asSharedFlow()
     internal val effects: Flow<ChatEffect> = mutableEffects.receiveAsFlow()
 
+    // Replay the current uncommitted sequence when the page is recreated. The page owns
+    // assembly of the displayed text, thinking and tools.
+    private val streamReplay = ArrayList<LinkEvent>()
+    private var retryReceivedAt = 0L
+
     internal fun buildWebSyncMessages(snapshot: ChatState): List<JsonObject> = buildList {
         add(
             WebBridgeMessages.session(
@@ -208,10 +222,17 @@ class ChatViewModel internal constructor(
         if (snapshot.timeline.pending.isNotEmpty() || snapshot.sending) {
             add(WebBridgeMessages.streamPending(snapshot.view, snapshot.timeline.pending, snapshot.sending))
         }
+        if (streamReplay.firstOrNull()?.seq?.let { it > snapshot.timeline.lastSeq } == true) {
+            streamReplay.forEach { add(streamMessage(snapshot.view, it)) }
+        }
     }
 
-    internal suspend fun readSessionImage(sessionId: String, seq: Long, index: Int): SessionImageBytes =
-        sessionImages.readRaw(sessionId, seq, index)
+    internal suspend fun readSessionImage(sessionId: String, seq: Long, index: Int): SessionImageBytes {
+        val current = state.value
+        if (current.sessionId != sessionId) return SessionImageBytes.NotFound
+        val result = sessionImages.readThumbnail(sessionId, seq, index)
+        return if (state.value.view == current.view) result else SessionImageBytes.NotFound
+    }
 
     internal suspend fun rawRecord(seq: Long): JsonObject? {
         val id = state.value.sessionId ?: return null
@@ -222,6 +243,7 @@ class ChatViewModel internal constructor(
 
     private var snapshotJob: Job? = null
     private var historyJob: Job? = null
+    private var sessionsReloadSeq = 0L
     private val taskWatchJobs = mutableMapOf<String, Job>()
 
     private class SnapshotLoad(val id: String, val view: Int) {
@@ -232,11 +254,34 @@ class ChatViewModel internal constructor(
     private var chatVisible = false
     private var markReadSent: Pair<String, Long>? = null
 
+    private var webResyncScheduled = false
+
+    /** Single ordered dispatch gate to the WebView; overflows trigger a full generation resync instead of silent drops. */
+    private fun emitWeb(message: JsonObject) {
+        if (mutableWebEvents.tryEmit(message)) return
+        if (webResyncScheduled) return
+        webResyncScheduled = true
+        scope.launch {
+            webResyncScheduled = false
+            val bumped = mutableState.updateAndGet { it.copy(view = it.view + 1) }
+            buildWebSyncMessages(bumped).forEach { mutableWebEvents.emit(it) }
+        }
+    }
+
     init {
         scope.launch {
             connection.generation.collect { generation ->
                 if (generation > 0) {
+                    streamReplay.clear()
+                    stopTaskWatches()
                     markReadSent = null
+                    val openId = state.value.sessionId
+                    if (openId != null) {
+                        val bumped = mutableState.updateAndGet { it.copy(view = it.view + 1) }
+                        emitWeb(
+                            WebBridgeMessages.session(bumped.view, openId, bumped.session?.state ?: "idle", emptyList(), false),
+                        )
+                    }
                     refreshImages()
                     reloadAll()
                     state.value.sessionId?.let(::loadSnapshot)
@@ -248,7 +293,6 @@ class ChatViewModel internal constructor(
 
     override fun onCleared() {
         stopTaskWatches()
-        super.onCleared()
     }
 
     /** Tracks whether the conversation screen is foregrounded for marking finished runs read (architecture.md §6). */
@@ -299,10 +343,21 @@ class ChatViewModel internal constructor(
 
     private fun refreshImages() {
         val next = mutableState.updateAndGet { it.copy(imageRevision = it.imageRevision + 1) }
-        mutableWebEvents.tryEmit(WebBridgeMessages.imagesChanged(next.view))
+        emitWeb(WebBridgeMessages.imagesChanged(next.view))
     }
 
     private fun apply(event: LinkEvent) {
+        if (event.event == "delta" || event.event == "retry") {
+            val current = state.value
+            if (event.seq <= current.timeline.lastSeq) return
+            if (event.event == "retry" || streamReplay.lastOrNull()?.let { it.seq != event.seq || it.event != "delta" } == true) {
+                streamReplay.clear()
+            }
+            if (event.event == "retry") retryReceivedAt = System.nanoTime()
+            streamReplay += event
+            emitWeb(streamMessage(current.view, event))
+            return
+        }
         val outgoing = ArrayList<JsonObject>(2)
         mutableState.update { current ->
             outgoing.clear()
@@ -322,26 +377,32 @@ class ChatViewModel internal constructor(
                     }
                     current.copy(timeline = timeline, rawRecords = nextRaw)
                 }
-                "delta" -> {
-                    val kind = event.payload.text("kind").orEmpty()
-                    val text = event.payload.text("text")
-                    val tool = event.payload.text("tool")
-                    outgoing += WebBridgeMessages.streamDelta(current.view, event.seq, kind, text, tool)
-                    current
-                }
-                "retry" -> {
-                    val attempt = event.payload.text("attempt")?.toIntOrNull() ?: 1
-                    val delayMs = event.payload.text("delay_ms")?.toLongOrNull() ?: 0
-                    val cause = event.payload.text("cause")
-                    val message = event.payload.text("message")
-                    outgoing += WebBridgeMessages.streamRetry(current.view, attempt, delayMs, cause, message)
-                    current
-                }
                 else -> current
             }
         }
-        outgoing.forEach { mutableWebEvents.tryEmit(it) }
+        discardCommittedStream(state.value.timeline.lastSeq)
+        outgoing.forEach { emitWeb(it) }
         if (event.event == "record") maybeMarkRead()
+    }
+
+    private fun streamMessage(view: Int, event: LinkEvent): JsonObject {
+        val payload = event.payload
+        return if (event.event == "retry") {
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - retryReceivedAt)
+            WebBridgeMessages.streamRetry(
+                view,
+                payload.long("attempt")?.toInt() ?: 1,
+                ((payload.long("delay_ms") ?: 0L) - elapsedMs).coerceAtLeast(0),
+                payload.text("cause"),
+                payload.text("message"),
+            )
+        } else {
+            WebBridgeMessages.streamDelta(view, event.seq, payload.text("kind").orEmpty(), payload.text("text"), payload.text("tool"))
+        }
+    }
+
+    private fun discardCommittedStream(lastSeq: Long) {
+        if (streamReplay.firstOrNull()?.seq?.let { it <= lastSeq } == true) streamReplay.clear()
     }
 
     fun refresh() {
@@ -366,7 +427,9 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun reloadSessions() {
+        val requestSeq = ++sessionsReloadSeq
         val reply = runCatching { connection.call("sessions.list") }.getOrNull() ?: return
+        if (requestSeq != sessionsReloadSeq) return
         val sessions = parseSessions(reply)
         val previous = state.value
         val next = mutableState.updateAndGet { current ->
@@ -378,7 +441,11 @@ class ChatViewModel internal constructor(
                     timeline = Timeline(),
                     rawRecords = emptyList(),
                     more = false,
+                    loading = false,
+                    draft = Draft(),
                     view = current.view + 1,
+                    conversationKey = current.conversationKey + 1,
+                    editing = null,
                     regeneratingSeq = null,
                     summaryDialogText = null,
                 )
@@ -387,16 +454,19 @@ class ChatViewModel internal constructor(
             }
         }
         if (next.view != previous.view) {
+            cancelHistory()
+            streamReplay.clear()
             stopTaskWatches()
-            mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
+            emitWeb(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
         } else if (next.sessionId != null && next.session?.state != previous.session?.state) {
-            mutableWebEvents.tryEmit(WebBridgeMessages.streamState(next.view, next.session?.state ?: "idle"))
+            emitWeb(WebBridgeMessages.streamState(next.view, next.session?.state ?: "idle"))
         }
         maybeMarkRead()
     }
 
     fun open(id: String) {
         if (id == state.value.sessionId) return
+        streamReplay.clear()
         stopTaskWatches()
         val next = mutableState.updateAndGet {
             it.copy(
@@ -406,12 +476,13 @@ class ChatViewModel internal constructor(
                 more = false,
                 draft = Draft(),
                 view = it.view + 1,
+                conversationKey = it.conversationKey + 1,
                 editing = null,
                 regeneratingSeq = null,
                 summaryDialogText = null,
             )
         }
-        mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, id, next.session?.state ?: "idle", emptyList(), false))
+        emitWeb(WebBridgeMessages.session(next.view, id, next.session?.state ?: "idle", emptyList(), false))
         loadSnapshot(id)
     }
 
@@ -425,6 +496,7 @@ class ChatViewModel internal constructor(
         beforeChange()
         if (state.value.view != current.view) return false
         cancelHistory()
+        streamReplay.clear()
         stopTaskWatches()
         val next = mutableState.updateAndGet {
             it.copy(
@@ -435,20 +507,21 @@ class ChatViewModel internal constructor(
                 loading = false,
                 draft = Draft(),
                 view = it.view + 1,
+                conversationKey = it.conversationKey + 1,
                 editing = null,
                 focusInputTick = it.focusInputTick + 1,
                 regeneratingSeq = null,
                 summaryDialogText = null,
             )
         }
-        mutableWebEvents.tryEmit(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
+        emitWeb(WebBridgeMessages.session(next.view, null, "idle", emptyList(), false))
         return true
     }
 
     /** Puts the user message at [seq] into the input to be edited and sent in its place. */
     fun startEdit(generation: Int, seq: Long, text: String) {
         val current = state.value
-        if (generation != current.view || current.running) return
+        if (generation != current.view || !current.canEditMessage) return
         mutableState.update { it.copy(editing = Editing(seq, text, turnsAfter(seq))) }
     }
 
@@ -529,15 +602,17 @@ class ChatViewModel internal constructor(
                         loading = false,
                     )
                 }
-                buildWebSyncMessages(updated).forEach { mutableWebEvents.tryEmit(it) }
+                discardCommittedStream(updated.timeline.lastSeq)
+                buildWebSyncMessages(updated).forEach { emitWeb(it) }
                 maybeMarkRead()
+                snapshotLoad = null
+                owner.events.forEach(::apply)
             }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
+                snapshotLoad = null
                 mutableState.update { it.copy(loading = false) }
                 report(failure)
             }
-            snapshotLoad = null
-            owner.events.forEach(::apply)
         }
     }
 
@@ -577,7 +652,7 @@ class ChatViewModel internal constructor(
                     }
                 }
                 rawKept?.let { kept ->
-                    mutableWebEvents.tryEmit(WebBridgeMessages.older(view, kept, hasMore))
+                    emitWeb(WebBridgeMessages.older(view, kept, hasMore))
                 }
             }.onFailure {
                 if (it is CancellationException) throw it
@@ -605,12 +680,14 @@ class ChatViewModel internal constructor(
             afterSeq = current.timeline.lastSeq,
             interjection = current.running,
         )
-        val queuedState = mutableState.updateAndGet { it.copy(sending = true, timeline = it.timeline.withPending(message)) }
-        mutableWebEvents.tryEmit(WebBridgeMessages.streamPending(queuedState.view, queuedState.timeline.pending, queuedState.sending))
+        val queuedState = mutableState.updateAndGet {
+            it.copy(sendingKey = current.conversationKey, timeline = it.timeline.withPending(message))
+        }
+        emitWeb(WebBridgeMessages.streamPending(queuedState.view, queuedState.timeline.pending, queuedState.sending))
         scope.launch {
             runCatching {
                 val prepared = files.filter { it.path == null }.map { attachments.read(it) }
-                val id = current.sessionId ?: createSession(current.draft, current.view)
+                val id = current.sessionId ?: createSession(current.draft, current.conversationKey)
                 // A file picked on the phone goes by its path; anything else is uploaded.
                 val names = prepared.map { upload(id, it) } + files.mapNotNull { it.path }
                 connection.call(
@@ -625,21 +702,27 @@ class ChatViewModel internal constructor(
             }.onSuccess { id ->
                 forgetSent(current.sessionId, InputDraft(text, files))
                 if (id != current.sessionId) forgetSent(id, InputDraft(text, files))
-                mutableWebEvents.tryEmit(WebBridgeMessages.scrollToBottom(state.value.view))
+                if (state.value.conversationKey == current.conversationKey) scrollToBottom(state.value.view)
                 sent()
             }.onFailure { failure ->
                 report(failure)
                 val failedState = mutableState.updateAndGet {
-                    if (it.view == current.view) it.copy(timeline = it.timeline.withoutPending(message.id)) else it
+                    if (it.conversationKey == current.conversationKey) it.copy(timeline = it.timeline.withoutPending(message.id)) else it
                 }
-                mutableWebEvents.tryEmit(
-                    WebBridgeMessages.streamPending(failedState.view, failedState.timeline.pending, failedState.sending),
+                if (failedState.conversationKey == current.conversationKey) {
+                    emitWeb(
+                        WebBridgeMessages.streamPending(failedState.view, failedState.timeline.pending, failedState.sending),
+                    )
+                }
+            }
+            val doneState = mutableState.updateAndGet {
+                if (it.sendingKey == current.conversationKey) it.copy(sendingKey = null) else it
+            }
+            if (doneState.conversationKey == current.conversationKey) {
+                emitWeb(
+                    WebBridgeMessages.streamPending(doneState.view, doneState.timeline.pending, doneState.sending),
                 )
             }
-            val doneState = mutableState.updateAndGet { it.copy(sending = false) }
-            mutableWebEvents.tryEmit(
-                WebBridgeMessages.streamPending(doneState.view, doneState.timeline.pending, doneState.sending),
-            )
         }
     }
 
@@ -669,12 +752,16 @@ class ChatViewModel internal constructor(
     }
 
     /** Replaces the user message at [seq] and everything after it with [text]; [done] tells whether the daemon took it. */
-    fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) = sessionCall("chat.edit", { ok ->
-        if (ok) mutableWebEvents.tryEmit(WebBridgeMessages.scrollToBottom(state.value.view))
-        done(ok)
-    }) {
-        put("seq", seq)
-        put("text", text)
+    fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) {
+        val current = state.value
+        if (!current.canEditMessage) return done(false)
+        sessionCall("chat.edit", { ok ->
+            if (ok) scrollToBottom(current.view)
+            done(ok)
+        }) {
+            put("seq", seq)
+            put("text", text)
+        }
     }
 
     /** How many of the user's later messages an edit or a regeneration from [seq] would remove. */
@@ -694,7 +781,7 @@ class ChatViewModel internal constructor(
 
     fun describe(uri: android.net.Uri, image: Boolean): PendingAttachment = attachments.describe(uri, image)
 
-    private suspend fun createSession(draft: Draft, view: Int): String {
+    private suspend fun createSession(draft: Draft, conversationKey: Int): String {
         val reply = connection.call(
             "sessions.create",
             buildJsonObject {
@@ -707,7 +794,7 @@ class ChatViewModel internal constructor(
         // The user may have left the new conversation meanwhile: then it only joins the list.
         var stayed = false
         mutableState.update {
-            stayed = it.view == view
+            stayed = it.conversationKey == conversationKey
             if (stayed) it.copy(sessionId = id, timeline = Timeline(pending = it.timeline.pending), draft = Draft()) else it
         }
         if (stayed) loadSnapshot(id)
@@ -715,12 +802,19 @@ class ChatViewModel internal constructor(
     }
 
     /** Answers the question [callId]; the daemon refuses it once another question is the open one. */
-    fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) = sessionCall("chat.answer", { ok ->
-        if (ok) mutableWebEvents.tryEmit(WebBridgeMessages.scrollToBottom(state.value.view))
-        done(ok)
-    }) {
-        put("text", text)
-        callId?.let { put("call_id", it) }
+    fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) {
+        val view = state.value.view
+        sessionCall("chat.answer", { ok ->
+            if (ok) scrollToBottom(view)
+            done(ok)
+        }) {
+            put("text", text)
+            callId?.let { put("call_id", it) }
+        }
+    }
+
+    private fun scrollToBottom(view: Int) {
+        if (state.value.view == view) emitWeb(WebBridgeMessages.scrollToBottom(view))
     }
 
     fun stop() = sessionCall("chat.stop")
@@ -747,7 +841,7 @@ class ChatViewModel internal constructor(
         scope.launch {
             val recordJson = rawRecord(seq) ?: return@launch
             if (state.value.view == generation) {
-                mutableWebEvents.tryEmit(WebBridgeMessages.toolResult(generation, seq, recordJson))
+                emitWeb(WebBridgeMessages.toolResult(generation, seq, recordJson))
             }
         }
     }
@@ -760,7 +854,7 @@ class ChatViewModel internal constructor(
                 while (isActive && state.value.view == generation) {
                     val task = commandTask(taskId)
                     if (state.value.view != generation) break
-                    mutableWebEvents.tryEmit(WebBridgeMessages.taskOutput(generation, taskId, task))
+                    emitWeb(WebBridgeMessages.taskOutput(generation, taskId, task))
                     if (!task.isTaskActive()) break
                     delay(taskPollMillis)
                 }
@@ -768,7 +862,7 @@ class ChatViewModel internal constructor(
                 throw cancelled
             } catch (error: Exception) {
                 if (state.value.view == generation) {
-                    mutableWebEvents.tryEmit(
+                    emitWeb(
                         WebBridgeMessages.taskOutput(
                             generation,
                             taskId,
@@ -791,13 +885,13 @@ class ChatViewModel internal constructor(
             try {
                 val task = commandTask(taskId, cancel = true)
                 if (state.value.view == generation) {
-                    mutableWebEvents.tryEmit(WebBridgeMessages.taskOutput(generation, taskId, task))
+                    emitWeb(WebBridgeMessages.taskOutput(generation, taskId, task))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (state.value.view == generation) {
-                    mutableWebEvents.tryEmit(
+                    emitWeb(
                         WebBridgeMessages.taskOutput(
                             generation,
                             taskId,

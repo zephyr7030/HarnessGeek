@@ -42,11 +42,13 @@ describe("bridge state", () => {
       colors: { background: "#111318", primary: "#adc6ff" },
       font_scale: 1.15,
       locale: "zh-CN",
+      touch_slop_px: 8,
     });
     state = applyAppMessage(state, { type: "insets", bottom_px: 142.5 });
     assert.equal(state.style?.dark, true);
     assert.equal(state.style?.colors.background, "#111318");
     assert.equal(state.style?.font_scale, 1.15);
+    assert.equal(state.style?.touch_slop_px, 8);
     assert.equal(state.bottomPx, 142.5);
   });
 

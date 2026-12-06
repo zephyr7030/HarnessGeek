@@ -86,6 +86,7 @@ export interface StylePayload {
   colors: Record<string, string>;
   font_scale: number;
   locale: string;
+  touch_slop_px?: number;
 }
 
 export interface PendingMessage {
@@ -178,6 +179,14 @@ export type AppMessage =
       generation: number;
     };
 
+export type NavigationSwipe = {
+  type: "navigation_swipe";
+  generation: number;
+  direction: "left" | "right";
+  phase: "drag" | "release" | "cancel";
+  distance_px: number;
+};
+
 export type PageMessage =
   | { type: "ready" }
   | { type: "load_older"; generation: number; before_seq: number }
@@ -192,7 +201,8 @@ export type PageMessage =
   | { type: "copy"; text: string }
   | { type: "open_link"; url: string }
   | { type: "open_diff"; generation: number; seq: number }
-  | { type: "open_summary"; generation: number; seq: number };
+  | { type: "open_summary"; generation: number; seq: number }
+  | NavigationSwipe;
 
 export interface StreamingReply {
   seq: number;
@@ -285,6 +295,7 @@ export function applyAppMessage(
           colors: message.colors,
           font_scale: message.font_scale,
           locale: message.locale,
+          touch_slop_px: message.touch_slop_px,
         },
       };
     case "insets":
@@ -303,6 +314,7 @@ export function applyAppMessage(
         streaming: null,
         retry: null,
         pending: [],
+        sending: false,
         toolResults: {},
         taskOutputs: {},
       };
@@ -337,7 +349,8 @@ export function applyAppMessage(
       if (message.generation !== state.generation) return state;
       const event = message.event;
       if (event.kind === "session_state") {
-        return { ...state, sessionState: event.state };
+        const stillRunning = event.state === "running" || event.state === "queued";
+        return { ...state, sessionState: event.state, retry: stillRunning ? state.retry : null };
       }
       if (event.kind === "pending") {
         return { ...state, pending: event.items, sending: event.sending };

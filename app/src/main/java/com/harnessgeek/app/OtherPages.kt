@@ -60,10 +60,12 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
             CircularProgressIndicator(Modifier.padding(24.dp))
             return@SimplePage
         }
-        val scroll = rememberScrollState()
+        val bodies = remember(loaded) {
+            loaded.map { diff -> if (diff.change.type == "text") diffBody(diff.change.diff.orEmpty()) else emptyList() }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
-            loaded.forEach { diff ->
-                item {
+            loaded.forEachIndexed { fileIndex, diff ->
+                item(key = "header:$fileIndex:${diff.path}", contentType = "header") {
                     Text(
                         diff.path,
                         style = MaterialTheme.typography.titleSmall,
@@ -73,33 +75,38 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
                 }
                 val change = diff.change
                 when (change.type) {
-                    "text" -> items(diffBody(change.diff.orEmpty())) { line ->
-                        Text(
-                            line,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            softWrap = false,
-                            color = if (line.startsWith("@@")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    when {
-                                        line.startsWith("+") -> AddedLine
-                                        line.startsWith("-") -> RemovedLine
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .horizontalScroll(scroll)
-                                .padding(horizontal = 12.dp),
-                        )
+                    "text" -> {
+                        val lines = bodies[fileIndex]
+                        items(lines.size, key = { lineIndex -> "line:$fileIndex:$lineIndex" }, contentType = { "line" }) { lineIndex ->
+                            val line = lines[lineIndex]
+                            val lineScroll = rememberScrollState()
+                            Text(
+                                line,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                                softWrap = false,
+                                color = if (line.startsWith("@@")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        when {
+                                            line.startsWith("+") -> AddedLine
+                                            line.startsWith("-") -> RemovedLine
+                                            else -> Color.Transparent
+                                        },
+                                    )
+                                    .horizontalScroll(lineScroll)
+                                    .padding(horizontal = 12.dp),
+                            )
+                        }
                     }
-                    "operation" -> item {
+                    "operation" -> item(key = "op:$fileIndex", contentType = "operation") {
                         Text(
                             listOfNotNull(change.operation, change.destination?.let { "→ $it" }).joinToString(" "),
                             modifier = Modifier.padding(12.dp),
                         )
                     }
-                    else -> item {
+                    else -> item(key = "none:$fileIndex", contentType = "notice") {
                         Text(
                             stringResource(R.string.diff_not_generated, change.reason.orEmpty()),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -107,7 +114,7 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
                         )
                     }
                 }
-                item { HorizontalDivider() }
+                item(key = "div:$fileIndex", contentType = "divider") { HorizontalDivider() }
             }
         }
     }

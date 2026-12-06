@@ -51,6 +51,8 @@ data class LinkEvent(val sessionId: String?, val seq: Long, val event: String, v
 
 /** A request the daemon refused, with its error code and reason. */
 private const val REQUEST_TIMEOUT_MILLIS = 30_000L
+private const val SLOW_REQUEST_TIMEOUT_MILLIS = 120_000L
+private val SLOW_NETWORK_OPERATIONS = setOf("sessions.compact", "providers.models")
 
 class LinkRefusal(val code: String, val reason: String, val detail: String? = null) : IOException("$code: $reason")
 
@@ -234,9 +236,11 @@ class DaemonConnection(
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
         pending[id] = answer
+        val slow = operation in SLOW_NETWORK_OPERATIONS
+        val timeoutMs = if (slow) SLOW_REQUEST_TIMEOUT_MILLIS else REQUEST_TIMEOUT_MILLIS
         val deadline = scope.launch(Dispatchers.IO) {
-            delay(REQUEST_TIMEOUT_MILLIS)
-            if (answer.completeExceptionally(LinkRefusal("TIMEOUT", "The daemon did not answer $operation in time"))) {
+            delay(timeoutMs)
+            if (answer.completeExceptionally(LinkRefusal("TIMEOUT", "The daemon did not answer $operation in time")) && !slow) {
                 // Closing the socket also releases a write blocked on a peer that stopped reading.
                 runCatching { current.socket.close() }
             }
@@ -353,8 +357,15 @@ class DaemonConnection(
                             event = frame.text("event") ?: break,
                             payload = frame["payload"] as? JsonObject ?: break,
                         )
-                        // A full buffer waits for the UI, so no event is lost or reordered.
-                        while (!mutableEvents.tryEmit(event)) Thread.sleep(EVENT_RETRY_MILLIS)
+                        // Backpressure briefly; if the UI still cannot drain, drop the link so it reconnects with a fresh snapshot (architecture.md §6).
+                        var waited = 0L
+                        var delivered = mutableEvents.tryEmit(event)
+                        while (!delivered && links.value === current && !current.socket.isClosed && waited < EVENT_OVERFLOW_DROP_MILLIS) {
+                            Thread.sleep(EVENT_RETRY_MILLIS)
+                            waited += EVENT_RETRY_MILLIS
+                            delivered = mutableEvents.tryEmit(event)
+                        }
+                        if (!delivered) break
                     }
                     "reverse_request" -> {
                         val id = frame.text("id")?.toLongOrNull()?.takeIf { it >= 0 } ?: break
@@ -439,5 +450,6 @@ class DaemonConnection(
         private const val HANDSHAKE_TIMEOUT_MILLIS = 5_000
         private const val EVENT_BUFFER = 1024
         private const val EVENT_RETRY_MILLIS = 5L
+        private const val EVENT_OVERFLOW_DROP_MILLIS = 1_000L
     }
 }

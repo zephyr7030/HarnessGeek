@@ -126,7 +126,18 @@ const CommandTaskPanel = memo(function CommandTaskPanel({
   }, [generation, taskId]);
 
   const snapshotObj = asObj(taskSnapshot);
-  const errorMsg = snapshotObj && typeof snapshotObj.error === "string" ? snapshotObj.error : null;
+  const rawError = snapshotObj?.error;
+  const errorObj = asObj(rawError);
+  const errorMsg =
+    typeof rawError === "string"
+      ? rawError
+      : errorObj
+        ? (typeof errorObj.message === "string" && errorObj.message.length > 0
+            ? errorObj.message
+            : typeof errorObj.code === "string"
+              ? errorObj.code
+              : null)
+        : null;
   const outputObj =
     (snapshotObj ? asObj(snapshotObj.command_output) ?? asObj(snapshotObj.result) : null) ?? null;
   const stdout = outputObj && typeof outputObj.stdout === "string" ? outputObj.stdout : "";
@@ -499,6 +510,7 @@ const FoldedView = memo(function FoldedView({
   sessionId,
   imageRevision,
   running,
+  editEnabled,
   turnEndKeys,
   taskOutputs,
   strings,
@@ -509,6 +521,7 @@ const FoldedView = memo(function FoldedView({
   sessionId: string | null;
   imageRevision: number;
   running: boolean;
+  editEnabled: boolean;
   turnEndKeys: Set<string>;
   taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
@@ -531,6 +544,7 @@ const FoldedView = memo(function FoldedView({
               sessionId={sessionId}
               imageRevision={imageRevision}
               running={running}
+              editEnabled={editEnabled}
               endsTurn={turnEndKeys.has(child.key)}
               turnEndKeys={turnEndKeys}
               taskOutputs={taskOutputs}
@@ -550,6 +564,7 @@ export const ChatItemRow = memo(function ChatItemRow({
   sessionId,
   imageRevision,
   running,
+  editEnabled,
   endsTurn,
   turnEndKeys,
   taskOutputs,
@@ -561,6 +576,7 @@ export const ChatItemRow = memo(function ChatItemRow({
   sessionId: string | null;
   imageRevision: number;
   running: boolean;
+  editEnabled: boolean;
   endsTurn: boolean;
   turnEndKeys: Set<string>;
   taskOutputs: Record<string, JsonValue>;
@@ -575,7 +591,7 @@ export const ChatItemRow = memo(function ChatItemRow({
           generation={generation}
           sessionId={sessionId}
           imageRevision={imageRevision}
-          running={running}
+          editEnabled={editEnabled}
           strings={strings}
         />
       );
@@ -624,6 +640,7 @@ export const ChatItemRow = memo(function ChatItemRow({
           sessionId={sessionId}
           imageRevision={imageRevision}
           running={running}
+          editEnabled={editEnabled}
           turnEndKeys={turnEndKeys}
           taskOutputs={taskOutputs}
           strings={strings}

@@ -43,6 +43,16 @@ class ReverseRequestService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        handler.removeCallbacksAndMessages(null)
+        stopSelf(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handler.removeCallbacksAndMessages(null)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)

@@ -78,6 +78,19 @@ class ChatWebBridgeTest {
     }
 
     @Test
+    fun navigationSwipesRequireGenerationAndFiniteDistance() {
+        val swipe = """{"type":"navigation_swipe","generation":4,"direction":"right","phase":"drag","distance_px":12.5}"""
+        assertEquals(
+            WebPageAction.NavigationSwipe(4, ChatSwipe(ChatSwipeDirection.Right, ChatSwipePhase.Drag, 12.5f)),
+            parseWebPageAction(swipe),
+        )
+        assertNull(parseWebPageAction(swipe.replace("\"generation\":4,", "")))
+        assertNull(parseWebPageAction(swipe.replace("12.5", "-1")))
+        assertNull(parseWebPageAction(swipe.replace("12.5", "1e99")))
+        assertNull(parseWebPageAction(swipe.replace("right", "up")))
+    }
+
+    @Test
     fun buildsBridgeMessagesWithExpectedFields() {
         val record = buildJsonObject {
             put("seq", 1)

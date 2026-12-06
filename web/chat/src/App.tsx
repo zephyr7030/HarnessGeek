@@ -15,7 +15,16 @@ import {
   reduceUserScroll,
 } from "./scroll.ts";
 import { getChatStrings } from "./strings.ts";
-import { deriveActivity, deriveChatView } from "./view.ts";
+import { listenForChatSwipes } from "./navigation.ts";
+import {
+  deriveActiveTool,
+  deriveActivity,
+  deriveRecordedView,
+  deriveTransientItems,
+  recordedItems,
+  sessionRunning,
+  type ChatViewItem,
+} from "./view.ts";
 
 function applyStyleVars(style: StylePayload | null): void {
   if (!style || typeof document === "undefined") return;
@@ -43,8 +52,8 @@ export function App() {
   const requestedOlderKeyRef = useRef<string | null>(null);
   const prependAnchorRef = useRef<{
     generation: number;
-    firstSeq: number;
-    scrollHeight: number;
+    heightBefore: number;
+    scrollTopBefore: number;
   } | null>(null);
 
   useEffect(() => {
@@ -65,6 +74,19 @@ export function App() {
 
   useEffect(() => {
     const unsubscribe = subscribeFromApp((message) => {
+      if (message.type === "older") {
+        const el = scrollRef.current;
+        // CSS scroll anchoring suppresses anchoring at scrollTop == 0; preserve top item manually.
+        if (el && el.scrollTop <= 1) {
+          prependAnchorRef.current = {
+            generation: message.generation,
+            heightBefore: el.scrollHeight,
+            scrollTopBefore: el.scrollTop,
+          };
+        } else {
+          prependAnchorRef.current = null;
+        }
+      }
       setState((prev) => applyAppMessage(prev, message));
     });
     postToApp({ type: "ready" });
@@ -82,14 +104,20 @@ export function App() {
     applyStyleVars(state.style);
   }, [state.style]);
 
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    document.documentElement.style.setProperty("--hg-bottom-inset", `${state.bottomPx}px`);
-  }, [state.bottomPx]);
-
   const strings = useMemo(() => getChatStrings(state.style?.locale), [state.style?.locale]);
-  const view = useMemo(() => deriveChatView(state), [state]);
-  const activity = deriveActivity(state, view.activeTool, strings, nowMs);
+  const { generation, sessionId, imageRevision, taskOutputs } = state;
+  const touchSlop = state.style?.touch_slop_px;
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    if (!viewport || touchSlop === undefined) return;
+    return listenForChatSwipes(viewport, generation, touchSlop);
+  }, [generation, touchSlop]);
+  const recorded = useMemo(() => deriveRecordedView(state.records, state.toolResults), [state.records, state.toolResults]);
+  const interjectionStreamSeq = recorded.hasAwaitingInterjection ? state.streaming?.seq : undefined;
+  const history = useMemo(() => recordedItems(recorded, interjectionStreamSeq), [recorded, interjectionStreamSeq]);
+  const activity = deriveActivity(state, deriveActiveTool(state, recorded.activeTool), strings, nowMs);
+  const running = sessionRunning(state.sessionState);
+  const editEnabled = !running && state.sessionState !== "waiting";
   const firstSeq = state.records[0]?.seq;
 
   const snapToBottom = useCallback((forceSticky = false) => {
@@ -102,6 +130,24 @@ export function App() {
     }
   }, []);
 
+  const renderRow = useCallback((item: ChatViewItem) => (
+    <ChatItemRow
+      key={`${generation}:${item.key}`}
+      item={item}
+      generation={generation}
+      sessionId={sessionId}
+      imageRevision={imageRevision}
+      running={running}
+      editEnabled={editEnabled}
+      endsTurn={recorded.turnEndKeys.has(item.key)}
+      turnEndKeys={recorded.turnEndKeys}
+      taskOutputs={taskOutputs}
+      strings={strings}
+      onUpdate={snapToBottom}
+    />
+  ), [generation, sessionId, imageRevision, running, editEnabled, recorded.turnEndKeys, taskOutputs, strings, snapToBottom]);
+  const historyRows = useMemo(() => history.map(renderRow), [history, renderRow]);
+
   const maybePrefetchOlder = useCallback(
     (el: HTMLDivElement) => {
       if (!state.hasOlder || firstSeq === undefined) return;
@@ -112,16 +158,12 @@ export function App() {
           clientHeight: el.clientHeight,
         })
       ) {
+        requestedOlderKeyRef.current = null;
         return;
       }
       const key = `${state.generation}:${firstSeq}`;
       if (requestedOlderKeyRef.current === key) return;
       requestedOlderKeyRef.current = key;
-      prependAnchorRef.current = {
-        generation: state.generation,
-        firstSeq,
-        scrollHeight: el.scrollHeight,
-      };
       postToApp({
         type: "load_older",
         generation: state.generation,
@@ -142,13 +184,13 @@ export function App() {
         scrollStateRef.current = engageStickyScroll(scroll.scrollTop);
         setShowJumpToBottom(false);
       } else {
-        setShowJumpToBottom(
-          reduceUserScroll(scrollStateRef.current, {
-            scrollTop: scroll.scrollTop,
-            scrollHeight: scroll.scrollHeight,
-            clientHeight: scroll.clientHeight,
-          }).showJumpToBottom,
-        );
+        const next = reduceUserScroll(scrollStateRef.current, {
+          scrollTop: scroll.scrollTop,
+          scrollHeight: scroll.scrollHeight,
+          clientHeight: scroll.clientHeight,
+        });
+        scrollStateRef.current = next;
+        setShowJumpToBottom(next.showJumpToBottom);
       }
     });
     observer.observe(content);
@@ -156,38 +198,33 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  // Keep reading position stable when older records prepend above.
+  // Preserve viewport position when older messages prepend while scrolled to scrollTop == 0.
   useLayoutEffect(() => {
-    const scroll = scrollRef.current;
     const anchor = prependAnchorRef.current;
-    if (
-      scroll &&
-      anchor &&
-      anchor.generation === state.generation &&
-      firstSeq !== undefined &&
-      firstSeq < anchor.firstSeq
-    ) {
-      const delta = scroll.scrollHeight - anchor.scrollHeight;
-      if (delta > 0) {
-        scroll.scrollTop += delta;
-        scrollStateRef.current = {
-          ...scrollStateRef.current,
-          lastScrollTop: scroll.scrollTop,
-        };
-      }
-      prependAnchorRef.current = null;
+    if (!anchor) return;
+    prependAnchorRef.current = null;
+    if (anchor.generation !== state.generation) return;
+    const el = scrollRef.current;
+    if (!el || el.scrollTop > 1) return;
+    const delta = el.scrollHeight - anchor.heightBefore;
+    if (delta > 0) {
+      el.scrollTop = anchor.scrollTopBefore + delta;
+      scrollStateRef.current = { ...scrollStateRef.current, lastScrollTop: el.scrollTop };
     }
-  }, [state.generation, firstSeq, state.records.length]);
+  }, [state.generation, state.sessionId, state.records, state.hasOlder]);
 
   // Reset follow state on session/generation switch or explicit scroll_to_bottom command.
   useLayoutEffect(() => {
-    requestedOlderKeyRef.current = null;
     prependAnchorRef.current = null;
+    requestedOlderKeyRef.current = null;
     snapToBottom(true);
   }, [state.generation, state.sessionId, state.scrollToBottomSignal, snapToBottom]);
 
-  // Keep bottom sticky when keyboard inset changes frame-by-frame.
+  // Apply bottom inset synchronously before snapping so keyboard animation frames stay locked.
   useLayoutEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.style.setProperty("--hg-bottom-inset", `${state.bottomPx}px`);
+    }
     snapToBottom(false);
   }, [state.bottomPx, snapToBottom]);
 
@@ -231,62 +268,36 @@ export function App() {
             <button
               type="button"
               className="load-older-btn"
-              onClick={() => {
-                const el = scrollRef.current;
-                if (el) {
-                  prependAnchorRef.current = {
-                    generation: state.generation,
-                    firstSeq,
-                    scrollHeight: el.scrollHeight,
-                  };
-                }
-                postToApp({
-                  type: "load_older",
-                  generation: state.generation,
-                  before_seq: firstSeq,
-                });
-              }}
+              onClick={() => postToApp({ type: "load_older", generation: state.generation, before_seq: firstSeq })}
             >
               {strings.loadOlder}
             </button>
           ) : null}
 
-          {view.items.map((item) => (
-            <ChatItemRow
-              key={item.key}
-              item={item}
-              generation={state.generation}
-              sessionId={state.sessionId}
-              imageRevision={state.imageRevision}
-              running={view.running}
-              endsTurn={view.turnEndKeys.has(item.key)}
-              turnEndKeys={view.turnEndKeys}
-              taskOutputs={state.taskOutputs}
-              strings={strings}
-              onUpdate={snapToBottom}
-            />
-          ))}
+          {historyRows}
+          {deriveTransientItems(state).map(renderRow)}
 
           {activity ? <ActivityRow label={activity.label} waitingDots={activity.waitingDots} /> : null}
         </div>
+        {showJumpToBottom ? (
+          <div className="jump-bottom-anchor">
+            <button
+              type="button"
+              className="jump-bottom-fab"
+              aria-label={strings.latestMessage}
+              onClick={() => {
+                const el = scrollRef.current;
+                if (!el) return;
+                scrollStateRef.current = engageStickyScroll(el.scrollTop);
+                setShowJumpToBottom(false);
+                el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              }}
+            >
+              <span aria-hidden="true">{"\u2193"}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
-
-      {showJumpToBottom ? (
-        <button
-          type="button"
-          className="jump-bottom-fab"
-          aria-label={strings.latestMessage}
-          onClick={() => {
-            const el = scrollRef.current;
-            if (!el) return;
-            scrollStateRef.current = engageStickyScroll(el.scrollHeight);
-            setShowJumpToBottom(false);
-            el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-          }}
-        >
-          <span aria-hidden="true">{"\u2193"}</span>
-        </button>
-      ) : null}
     </div>
   );
 }
