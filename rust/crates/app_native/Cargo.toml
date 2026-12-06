@@ -9,13 +9,7 @@ license.workspace = true
 name = "harnessgeek_exec_guard"
 path = "src/bin/harnessgeek_exec_guard.rs"
 
-[[bin]]
-name = "apk-keygen"
-path = "src/bin/apk-keygen.rs"
-
 [dependencies]
-rcgen.workspace = true
-uuid.workspace = true
 persistence = { path = "../persistence" }
 libc.workspace = true
 serde.workspace = true

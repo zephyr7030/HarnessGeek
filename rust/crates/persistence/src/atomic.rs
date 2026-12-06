@@ -1695,16 +1695,6 @@ pub fn clear_stranded_executions(
     Ok(requests.len() + tasks.len())
 }
 
-/// Prepares the signing-key directory belonging to the installed module.
-pub fn create_apk_signing_directory(module_id: &str) -> Result<PathBuf, DomainError> {
-    let identity = domain::ModuleIdentity::for_module_id(module_id)
-        .ok_or_else(|| DomainError::invalid("the signing module is unknown"))?;
-    let base = identity.state_base();
-    let keys = base.join("keys");
-    create_canonical_directory(&base, &keys)?;
-    Ok(keys)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

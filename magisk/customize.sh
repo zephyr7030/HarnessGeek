@@ -24,8 +24,6 @@ set_perm "$MODPATH/bin/harnessgeek-supervisor" 0 0 0755
 set_perm "$MODPATH/bin/harnessgeekd" 0 0 0755
 set_perm "$MODPATH/bin/harnessgeek-exec-guard" 0 0 0755
 set_perm_recursive "$MODPATH/framework" 0 0 0755 0644
-set_perm_recursive "$MODPATH/tools/bin" 0 0 0755 0755
-set_perm_recursive "$MODPATH/tools/java" 0 0 0755 0644
 
 # The module and its frontend are one product: the frontend is installed with the module, or at the
 # first boot that can install packages when this installer cannot.

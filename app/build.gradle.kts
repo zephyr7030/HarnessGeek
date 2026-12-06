@@ -306,22 +306,6 @@ abstract class FetchModelCatalog : DefaultTask() {
     }
 }
 
-val toolkitScript = rootProject.file("tools/prepare-toolkit.py")
-val toolkitOutput = layout.buildDirectory.dir("generated/magiskToolkit")
-val prepareToolkit = tasks.register<Exec>("prepareMagiskToolkit") {
-    inputs.file(toolkitScript)
-    inputs.files(androidBuildTools.resolve("lib/apksigner.jar"), androidBuildTools.resolve("lib/d8.jar"))
-    outputs.dir(toolkitOutput)
-    commandLine(
-        "python", toolkitScript.absolutePath,
-        "--build-tools", androidBuildTools.absolutePath,
-        "--java", buildJava.absolutePath,
-        "--output", toolkitOutput.get().asFile.absolutePath,
-        "--cache", layout.buildDirectory.dir("toolkit-cache").get().asFile.absolutePath,
-        "--ndk", ndkPath,
-    )
-}
-
 /**
  * The module of one build identity. The debug module carries this build's debug frontend; the
  * stable module is staged without it, because the release tooling adds the frontend only once
@@ -367,10 +351,6 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
             exclude("framework-stubs/**")
             if (debugModule) exclude("module.prop")
         }
-        dependsOn(prepareToolkit)
-        from(toolkitOutput) {
-            into("tools")
-        }
         from(rootProject.file("THIRD_PARTY_NOTICES.txt"))
         from(rustTarget.map { it.file("aarch64-linux-android/release/harnessgeek-supervisor") }) {
             into("bin")
@@ -381,9 +361,6 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
         from(rustTarget.map { it.file("aarch64-linux-android/release/harnessgeek_exec_guard") }) {
             into("bin")
             rename { "harnessgeek-exec-guard" }
-        }
-        from(rustTarget.map { it.file("aarch64-linux-android/release/apk-keygen") }) {
-            into("tools/bin")
         }
         helperJars.forEach { (api, task) ->
             from(task.flatMap { it.archiveFile }) {

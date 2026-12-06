@@ -25,13 +25,7 @@ Generated deterministically from tools/third-party-direct.tsv.
 [android] org.jetbrains.kotlinx:kotlinx-serialization-json 1.11.0 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization
 [build-tool] WinFlexBison 2.5.25 | GPL-3.0-or-later (build tool; not distributed) | https://github.com/lexxmark/winflexbison/releases/tag/v2.5.25
 [data] models.dev model catalog snapshot taken at module build | MIT | https://github.com/anomalyco/models.dev
-[native] 7-Zip (7zz, static build) 26.06 | LGPL-2.1-or-later with unRAR restriction | https://github.com/ip7z/7zip/releases/tag/26.06
-[native] apksigner 36.0.0 | Apache-2.0 | https://android.googlesource.com/platform/tools/apksig
-[native] busybox (meefik Android build) 1.34.1 | GPL-2.0-only (source: https://busybox.net/downloads/busybox-1.34.1.tar.bz2 and https://github.com/meefik/busybox) | https://github.com/meefik/busybox/releases/tag/1.34.1
-[native] jq 1.8.2 | MIT | https://github.com/jqlang/jq/releases/tag/jq-1.8.2
 [native] libpcap 1.10.6 | BSD-3-Clause | https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
-[native] ripgrep 16.0.0 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
-[native] sqlite 3.54.1 | Public domain | https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
 [rust] base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64
 [rust] bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes
 [rust] chrono 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono
@@ -44,7 +38,6 @@ Generated deterministically from tools/third-party-direct.tsv.
 [rust] hyper-util 0.1.20 | MIT | https://github.com/hyperium/hyper-util
 [rust] jni 0.22.4 | MIT OR Apache-2.0 | https://github.com/jni-rs/jni-rs
 [rust] libc 0.2.189 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc
-[rust] rcgen 0.14.5 | MIT OR Apache-2.0 | https://github.com/rustls/rcgen
 [rust] reqwest 0.13.4 | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest
 [rust] rrule 0.14.0 | MIT OR Apache-2.0 | https://github.com/fmeringdal/rust-rrule
 [rust] rustix 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix

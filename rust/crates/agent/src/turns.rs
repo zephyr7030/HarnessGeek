@@ -26,21 +26,6 @@ use std::{
 };
 
 const MISSING_SESSION_AGENT: &str = "the session's agent does not exist";
-const TOOLKIT: [&str; 13] = [
-    "busybox",
-    "7zz",
-    "rg",
-    "jq",
-    "curl",
-    "sqlite3",
-    "aapt2",
-    "zipalign",
-    "apk-keygen",
-    "apktool",
-    "smali",
-    "baksmali",
-    "apksigner",
-];
 const TITLE_PROMPT: &str = "Return only a short title for the conversation, in its language. \
     Use up to 12 Chinese characters of width. Omit quotation marks, markdown and final punctuation.";
 const TITLE_OUTPUT_TOKENS: u64 = 64;
@@ -687,14 +672,6 @@ impl AgentHost {
             std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
         });
         let device = self.device.fixed();
-        // Only what the module really ships is named: a missing tool sends the model searching.
-        let toolkit_dir = self.module_root.join("tools/bin");
-        let toolkit: Vec<&str> = TOOLKIT
-            .iter()
-            .copied()
-            .filter(|name| toolkit_dir.join(name).is_file())
-            .collect();
-        let toolkit_dir = toolkit_dir.display().to_string();
         let system = prompt::system_prompt(
             agent,
             &FixedFacts {
@@ -704,8 +681,6 @@ impl AgentHost {
                 harnessgeek_version: &self.version,
                 timezone: &device.timezone,
                 vision: spec.vision,
-                toolkit: &toolkit,
-                toolkit_dir: &toolkit_dir,
             },
             &skills.iter().collect::<Vec<_>>(),
             workspace_rules.as_deref(),

@@ -170,13 +170,10 @@ impl RootCommandGuard {
         quarantine: Arc<CommandQuarantine>,
         active_output: Arc<CommandOutputs>,
     ) -> Self {
-        let tools = guard_path
-            .parent()
-            .and_then(Path::parent)
-            .expect("guard is under the module bin directory")
-            .join("tools/bin");
-        let mut path = tools.into_os_string();
-        path.push(":/system/bin:/system/xbin:/vendor/bin:/product/bin:/system_ext/bin:/odm/bin");
+        // The module ships no command-line tools: commands see the system's own (architecture.md §8).
+        let path = std::ffi::OsString::from(
+            "/system/bin:/system/xbin:/vendor/bin:/product/bin:/system_ext/bin:/odm/bin",
+        );
         Self {
             base,
             guard_path,

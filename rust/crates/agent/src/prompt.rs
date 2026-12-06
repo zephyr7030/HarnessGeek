@@ -29,7 +29,7 @@ the user.
 # Files and commands
 - Edit text with filesystem write replacements (only these show the user a diff) and list the \
 full paths you changed.
-- Write shell scripts in POSIX sh that busybox ash runs. After changing another app's data or \
+- Write shell scripts in POSIX sh that both toybox sh and busybox ash run. After changing another app's data or \
 system files, restore their owner, mode and SELinux label.
 - Never run commands that wait for interactive input. When a command continues as a background \
 task, follow it with task_control instead of starting it again.
@@ -56,16 +56,12 @@ what you plan to do.
 - During multi-step investigations, share a one-sentence progress update every few steps saying \
 what you are checking and what you found.";
 
+/// The module ships no command-line tools (architecture.md §8): the model is told what the
+/// phone has and where to look before relying on anything else, never a list of tool names.
+const COMMANDS: &str = "\n- commands: the phone's own toybox and Android commands; no extra \
+toolkit is installed. Load the system-tools skill before relying on any other tool.";
+
 /// Facts that change only with the device, the module or the session's model and agent.
-/// Rules for APK work, given only when the toolkit has the APK tools they name, so a phone
-/// without them is never told about tools it lacks.
-const APK_RULES: &str = "
-
-# APKs
-- Modify APKs only on a copy; check them with apksigner and aapt2 before installing.
-- Sign with the key apk-keygen creates and reuses unless told otherwise; when the signature \
-changes, tell the user to uninstall the original first.";
-
 pub struct FixedFacts<'a> {
     pub device: &'a str,
     pub android: &'a str,
@@ -73,9 +69,6 @@ pub struct FixedFacts<'a> {
     pub harnessgeek_version: &'a str,
     pub timezone: &'a str,
     pub vision: bool,
-    /// The toolkit commands the module ships, found in `toolkit_dir`.
-    pub toolkit: &'a [&'a str],
-    pub toolkit_dir: &'a str,
 }
 
 /// The system prompt: base rules, the agent's prompt, fixed facts, the skill list and the
@@ -87,9 +80,6 @@ pub fn system_prompt(
     workspace_agents_md: Option<&str>,
 ) -> String {
     let mut prompt = String::from(BASE_RULES);
-    if facts.toolkit.contains(&"apksigner") {
-        prompt.push_str(APK_RULES);
-    }
     if !agent.prompt.is_empty() {
         let _ = write!(prompt, "\n\n# Agent: {}\n{}", agent.name, agent.prompt);
     }
@@ -103,16 +93,7 @@ pub fn system_prompt(
         facts.timezone,
         if facts.vision { "yes" } else { "no" },
     );
-    if facts.toolkit.is_empty() {
-        prompt.push_str("\n- extra toolkit: none installed; use toybox and Android's own commands");
-    } else {
-        let _ = write!(
-            prompt,
-            "\n- toolkit in {} (call by full path): {}",
-            facts.toolkit_dir,
-            facts.toolkit.join(" ")
-        );
-    }
+    prompt.push_str(COMMANDS);
     if let Some(workspace) = &agent.workspace {
         let _ = write!(prompt, "\n- default directory for commands: {workspace}");
     }
@@ -184,8 +165,8 @@ mod tests {
             builtin: true,
         };
         let skill = Skill {
-            name: "toolkit".into(),
-            description: "Toolkit usage".into(),
+            name: "system-tools".into(),
+            description: "Phone commands".into(),
             dir: PathBuf::new(),
             source: SkillSource::Builtin,
             web_search: None,
@@ -199,8 +180,6 @@ mod tests {
                 harnessgeek_version: "0.1.0",
                 timezone: "Asia/Shanghai",
                 vision: true,
-                toolkit: &["busybox", "rg"],
-                toolkit_dir: "/data/adb/modules/harnessgeek/tools/bin",
             },
             &[&skill],
             Some("Use tabs."),
@@ -209,8 +188,9 @@ mod tests {
             "You are HarnessGeek",
             "# Agent: geek\nBe terse.",
             "# Environment",
+            "no extra toolkit is installed",
             "default directory for commands: /sdcard/Scripts",
-            "- toolkit: Toolkit usage",
+            "- system-tools: Phone commands",
             "Use tabs.",
         ];
         let positions: Vec<usize> = order
@@ -231,42 +211,6 @@ mod tests {
         ] {
             assert!(BASE_RULES.contains(phrase), "missing `{phrase}`");
         }
-    }
-
-    #[test]
-    fn apk_rules_come_only_with_the_apk_tools() {
-        let agent = AgentDef {
-            name: "geek".into(),
-            description: String::new(),
-            model: None,
-            tools: vec!["all".into()],
-            skills: vec!["all".into()],
-            workspace: None,
-            prompt: String::new(),
-            builtin: true,
-        };
-        let prompt = |toolkit: &[&str]| {
-            system_prompt(
-                &agent,
-                &FixedFacts {
-                    device: "d",
-                    android: "17",
-                    root_manager: "KernelSU",
-                    harnessgeek_version: "0.1.0",
-                    timezone: "UTC",
-                    vision: false,
-                    toolkit,
-                    toolkit_dir: "/t",
-                },
-                &[],
-                None,
-            )
-        };
-        let bare = prompt(&[]);
-        for tool in ["apksigner", "aapt2", "apk-keygen", "# APKs"] {
-            assert!(!bare.contains(tool), "{tool}");
-        }
-        assert!(prompt(&["apksigner", "aapt2", "apk-keygen"]).contains("# APKs"));
     }
 
     #[test]

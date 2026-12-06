@@ -1,15 +1,43 @@
 ---
 name: apk-mod
-description: Modify, rebuild, verify, and install an APK using the available Android tools and a separate working copy.
+description: Inspect, modify, re-sign and install an APK; what the phone can do on its own and what needs apktool, aapt2, zipalign and apksigner.
 ---
 
-# Modify an APK
+# Work on an APK
 
-1. Identify the package and use `pm path PACKAGE` to locate its installed APKs. Check whether it has splits. Copy the source APKs into a separate working directory and keep them intact throughout the edit.
-2. Inspect the manifest and package information before choosing an edit. Use the packaged `apktool` to decode (`apktool d`) and rebuild (`apktool b`) when resources or smali need changes. Use the available smali tools only for a DEX-level edit. Change only the required resources or code.
-3. Rebuild to a fresh output file. Align it with `zipalign` before signing. Check the tool's help for the alignment options required by the target and use the same options to verify alignment.
-4. Use the project's signing key when provided. Otherwise use the packaged `apk-keygen` to create or reuse the module's private signing key and certificate. Run `apk-keygen` without arguments. It prints the private key path first and certificate path second, reusing the same pair on subsequent calls. Pass the resulting PKCS#8 key and certificate to `apksigner sign --key KEY --cert CERT --out SIGNED ALIGNED`.
-5. Before installation, verify the signed artifact with `apksigner verify --verbose --print-certs SIGNED` and inspect its manifest with `aapt2 dump badging SIGNED`. For a split installation, check that the set is complete and signed consistently.
-6. Install only when requested. An update needs the installed package's signing identity. A different signer requires a separate uninstall and reinstall, which removes package data. Explain the consequence before that operation. After installing, check the installed version and the behavior the user asked to change.
+Android ships none of apktool, aapt2, zipalign or apksigner. Find out early which of them you
+have (see the system-tools skill: `command -v`, then Termux), and say before you start which
+steps you can and cannot do.
 
-The environment summary lists the tools actually available. If a required tool is missing, explain which step is blocked.
+## What works with Android's own commands
+
+1. Locate it: `pm path PACKAGE` lists the installed APKs; more than one line means splits, and
+   all of them belong together. Copy them into a separate working directory and never change
+   the installed files.
+2. Read about it: `dumpsys package PACKAGE` gives version, SDK levels, permissions, components
+   and signing details; `unzip -l APK` lists its contents; `unzip -p APK PATH` reads one entry.
+   `AndroidManifest.xml` and `resources.arsc` inside the APK are binary: do not try to decode
+   them by hand.
+3. Install a finished APK: `pm install -r APK`, or for splits `pm install-create`,
+   `pm install-write` for each part and `pm install-commit`.
+
+## What needs the APK tools
+
+- Decode and rebuild resources or smali: `apktool d` / `apktool b` (apktool needs aapt2 to build).
+- Align before signing: `zipalign -p -f 4 IN OUT`, check with `zipalign -c -p 4 OUT`.
+- Sign and verify: `apksigner sign --ks KEYSTORE --out SIGNED ALIGNED`, then
+  `apksigner verify --verbose --print-certs SIGNED`.
+
+When one of them is missing, stop at that step: say which tool it needs and give the user the
+choices (install it in Termux, or do the step on a computer and put the result back on the
+phone). Do not download tools on your own.
+
+## Rules
+
+- Change only what the user asked for, on the copy, and build to a new file.
+- Use the user's signing key when they have one; otherwise ask before creating a new key, and
+  say where it is kept.
+- A different signature cannot update the installed app: it must be uninstalled first, which
+  deletes its data. Ask with ask_user before that.
+- Install only when asked. Afterwards check the installed version and the behaviour the user
+  wanted changed.

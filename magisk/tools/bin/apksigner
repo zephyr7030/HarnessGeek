@@ -1,4 +1,0 @@
-#!/system/bin/sh
-tool_bin="$(dirname -- "$0")"
-export CLASSPATH="$tool_bin/../java/apksigner.dex"
-exec /system/bin/app_process /system/bin com.android.apksigner.ApkSignerTool "$@"
