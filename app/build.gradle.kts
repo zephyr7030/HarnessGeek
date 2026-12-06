@@ -306,6 +306,22 @@ abstract class FetchModelCatalog : DefaultTask() {
     }
 }
 
+// The full license text of every third-party component the module ships (architecture.md §5.1).
+// The chat page's node_modules come from buildChatWeb's `npm ci`.
+val thirdPartyLicenses = layout.buildDirectory.file("generated/licenses/THIRD_PARTY_LICENSES.txt")
+val collectThirdPartyLicenses = tasks.register<Exec>("collectThirdPartyLicenses") {
+    dependsOn(buildChatWeb)
+    inputs.file(rootProject.file("tools/collect-licenses.py"))
+    inputs.dir(rootProject.file("tools/licenses"))
+    inputs.files(rootProject.file("rust/Cargo.lock"), rootProject.file("web/chat/package-lock.json"))
+    outputs.file(thirdPartyLicenses)
+    commandLine(
+        "python", rootProject.file("tools/collect-licenses.py").absolutePath,
+        "--root", rootProject.projectDir.absolutePath,
+        "--output", thirdPartyLicenses.get().asFile.absolutePath,
+    )
+}
+
 /**
  * The module of one build identity. The debug module carries this build's debug frontend; the
  * stable module is staged without it, because the release tooling adds the frontend only once
@@ -352,6 +368,7 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
             if (debugModule) exclude("module.prop")
         }
         from(rootProject.file("THIRD_PARTY_NOTICES.txt"))
+        from(collectThirdPartyLicenses.map { thirdPartyLicenses.get() })
         from(rustTarget.map { it.file("aarch64-linux-android/release/harnessgeek-supervisor") }) {
             into("bin")
         }
