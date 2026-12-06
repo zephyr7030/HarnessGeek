@@ -31,6 +31,7 @@ Generated deterministically from tools/third-party-direct.tsv.
 [native] jq 1.8.2 | MIT | https://github.com/jqlang/jq/releases/tag/jq-1.8.2
 [native] libpcap 1.10.6 | BSD-3-Clause | https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
 [native] ripgrep 16.0.0 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
+[native] sqlite 3.54.1 | Public domain | https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
 [rust] base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64
 [rust] bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes
 [rust] chrono 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono

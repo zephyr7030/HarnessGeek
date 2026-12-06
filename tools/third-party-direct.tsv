@@ -30,6 +30,7 @@ test	androidx.test.espresso:espresso-core	3.7.0	Apache-2.0	https://developer.and
 data	models.dev model catalog	snapshot taken at module build	MIT	https://github.com/anomalyco/models.dev
 native	apksigner	36.0.0	Apache-2.0	https://android.googlesource.com/platform/tools/apksig
 native	libpcap	1.10.6	BSD-3-Clause	https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
+native	sqlite	3.54.1	Public domain	https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
 native	ripgrep	16.0.0	Unlicense OR MIT	https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
 native	jq	1.8.2	MIT	https://github.com/jqlang/jq/releases/tag/jq-1.8.2
 native	7-Zip (7zz, static build)	26.06	LGPL-2.1-or-later with unRAR restriction	https://github.com/ip7z/7zip/releases/tag/26.06

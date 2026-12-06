@@ -52,6 +52,44 @@ PREBUILT = [
 ]
 
 
+# Sources compiled here with the NDK, so they link the system C library. The sqlite.org page publishes
+# the SHA3-256 of the amalgamation (92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30);
+# the pin below is the SHA-256 of the same archive.
+SQLITE = {
+    "name": "sqlite3",
+    "url": "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+    "sha256": "0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9",
+    "directory": "sqlite-amalgamation-3540100",
+}
+SQLITE_DEFINES = ["-DSQLITE_THREADSAFE=1", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_COLUMN_METADATA", "-DHAVE_USLEEP"]
+ANDROID_API = "33"
+
+
+def ndk_clang(ndk):
+    for pattern in ("toolchains/llvm/prebuilt/*/bin/clang.exe", "toolchains/llvm/prebuilt/*/bin/clang"):
+        found = sorted(ndk.glob(pattern))
+        if found:
+            return found[0]
+    raise ValueError(f"no clang under the NDK {ndk}")
+
+
+def compile_sqlite(output, cache, ndk):
+    archive = download(SQLITE, cache)
+    with tempfile.TemporaryDirectory(prefix="harnessgeek-sqlite-") as temporary:
+        source = Path(temporary)
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(source)
+        folder = source / SQLITE["directory"]
+        bin_dir = output / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [str(ndk_clang(ndk)), f"--target=aarch64-linux-android{ANDROID_API}", "-O2", "-s",
+             *SQLITE_DEFINES, str(folder / "shell.c"), str(folder / "sqlite3.c"),
+             "-o", str(bin_dir / "sqlite3"), "-ldl", "-lm"],
+            check=True,
+        )
+
+
 def download(entry, cache):
     """The pinned archive, from the cache when its digest matches, else fetched and verified."""
     target = cache / entry["sha256"]
@@ -115,7 +153,7 @@ def sdk_jar(build_tools, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("build-tools", "java", "output", "cache"):
+    for option in ("build-tools", "java", "output", "cache", "ndk"):
         parser.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args()
 
@@ -136,6 +174,7 @@ def main():
             output.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(dex[0], output / "apksigner.dex")
         install_prebuilt(args.output, args.cache)
+        compile_sqlite(args.output, args.cache, args.ndk)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\\n")
 
