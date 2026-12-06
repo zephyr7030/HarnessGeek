@@ -1208,25 +1208,13 @@ fun ModelChoicePage(viewModel: SettingsViewModel, field: String, back: () -> Uni
     Page(title, back, viewModel) {
         LazyColumn {
             item {
-                ChoiceRow(unset, current == null) { viewModel.saveSettings(mapOf(field to JsonNull), back) }
+                ModelChoiceRow(unset, null, current == null) { viewModel.saveSettings(mapOf(field to JsonNull), back) }
             }
-            state.providers.forEach { provider ->
-                items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
-                    val reference = "${provider.name}/${model.name}"
-                    ChoiceRow(reference, current == reference) { viewModel.saveSettings(mapOf(field to JsonPrimitive(reference)), back) }
-                }
+            modelChoices(state.providers, emptyList(), current) { reference ->
+                viewModel.saveSettings(mapOf(field to JsonPrimitive(reference)), back)
             }
         }
     }
-}
-
-@Composable
-private fun ChoiceRow(label: String, selected: Boolean, choose: () -> Unit) {
-    ListItem(
-        headlineContent = { Text(label) },
-        leadingContent = { RadioButton(selected = selected, onClick = choose) },
-        modifier = Modifier.clickable(onClick = choose),
-    )
 }
 
 /** A page of number settings, each showing its default (ui.md §4). */

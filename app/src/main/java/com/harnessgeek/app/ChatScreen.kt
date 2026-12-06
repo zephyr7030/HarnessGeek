@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -530,19 +531,9 @@ private fun ChatPage(
                 )
             }
             LazyColumn(Modifier.navigationBarsPadding()) {
-                state.providers.forEach { provider ->
-                    items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
-                        val reference = "${provider.name}/${model.name}"
-                        ListItem(
-                            headlineContent = { Text(model.name) },
-                            supportingContent = { Text(provider.name) },
-                            trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
-                            modifier = Modifier.clickable {
-                                viewModel.regenerate(targetSeq, reference.takeIf { it != state.modelRef })
-                                sheetScope.launch { sheetState.hide() }.invokeOnCompletion { viewModel.dismissRegenerate() }
-                            },
-                        )
-                    }
+                modelChoices(state.providers, state.recentModels, state.modelRef) { reference ->
+                    viewModel.regenerate(targetSeq, reference.takeIf { it != state.modelRef })
+                    sheetScope.launch { sheetState.hide() }.invokeOnCompletion { viewModel.dismissRegenerate() }
                 }
             }
         }
@@ -895,33 +886,42 @@ private fun InWindowModelSheet(
                         }
                         if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
                     }
-                    if (recent.isNotEmpty()) {
-                        item { SheetHeader(stringResource(R.string.chat_model_recent)) }
-                        items(recent, key = { "recent/$it" }) { reference ->
-                            val (provider, name) = reference.split('/', limit = 2)
-                            SheetModelRow(name, provider, reference == state.modelRef) { choose(reference) }
-                        }
-                        item { SheetHeader(stringResource(R.string.chat_model_all)) }
-                    }
-                    state.providers.forEach { provider ->
-                        items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
-                            val reference = "${provider.name}/${model.name}"
-                            SheetModelRow(model.name, provider.name, reference == state.modelRef) { choose(reference) }
-                        }
-                    }
+                    modelChoices(state.providers, recent, state.modelRef, choose)
                 }
             }
         }
     }
 }
 
+/**
+ * The models to choose from, one shape wherever a model is picked (ui.md §2.2): the recently used
+ * ones first when [recent] has any, then every offered model under its provider.
+ */
+internal fun LazyListScope.modelChoices(providers: List<ProviderInfo>, recent: List<String>, selected: String?, choose: (String) -> Unit) {
+    if (recent.isNotEmpty()) {
+        item { SheetHeader(stringResource(R.string.chat_model_recent)) }
+        items(recent, key = { "recent/$it" }) { reference ->
+            val (provider, name) = reference.split('/', limit = 2)
+            ModelChoiceRow(name, provider, reference == selected) { choose(reference) }
+        }
+        item { SheetHeader(stringResource(R.string.chat_model_all)) }
+    }
+    providers.forEach { provider ->
+        items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
+            val reference = "${provider.name}/${model.name}"
+            ModelChoiceRow(model.name, provider.name, reference == selected) { choose(reference) }
+        }
+    }
+}
+
+/** One choice of a model list; screen readers hear it as a radio button, chosen or not. */
 @Composable
-private fun SheetModelRow(name: String, provider: String, selected: Boolean, choose: () -> Unit) {
+internal fun ModelChoiceRow(name: String, provider: String?, selected: Boolean, choose: () -> Unit) {
     ListItem(
         headlineContent = { Text(name) },
-        supportingContent = { Text(provider) },
+        supportingContent = provider?.let { { Text(it) } },
         trailingContent = { if (selected) Icon(Icons.Outlined.Check, null) },
-        modifier = Modifier.clickable(onClick = choose),
+        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = choose),
     )
 }
 
