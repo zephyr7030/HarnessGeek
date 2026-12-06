@@ -3,6 +3,9 @@ package com.harnessgeek.app
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,7 +75,10 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
     val scope = rememberCoroutineScope()
     var loadingPage by remember(path) { mutableStateOf(false) }
     var pageError by remember(path) { mutableStateOf<String?>(null) }
-    LaunchedEffect(path) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var discarding by remember { mutableStateOf(false) }
+    val leave = { if (chosen.isNotEmpty()) discarding = true else close() }
+    LaunchedEffect(path, attempt) {
         folder = null
         error = null
         viewModel.listFolder(path)
@@ -83,8 +89,8 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
             }
     }
     Dialog(onDismissRequest = {
-        val parent = folder?.parent
-        if (parent != null) path = parent else close()
+        val parent = folder?.parent ?: parentOf(path)
+        if (parent != null) path = parent else leave()
     }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The picker draws under the status bar, whose icons take the page's contrast.
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -96,7 +102,7 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = close) { Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel)) }
+                    IconButton(onClick = leave) { Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel)) }
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.files_title), style = MaterialTheme.typography.titleMedium)
                         Text(
@@ -127,11 +133,15 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
                 HorizontalDivider()
                 val shown = folder
                 when {
-                    error != null -> Text(
-                        error.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(16.dp),
-                    )
+                    error != null -> Column(Modifier.padding(16.dp)) {
+                        Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.chat_retry)) }
+                            parentOf(path)?.let { parent ->
+                                TextButton(onClick = { path = parent }) { Text(stringResource(R.string.files_up)) }
+                            }
+                        }
+                    }
                     shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     else -> FolderList(shown, chosen, loadingPage, pageError, open = { path = it }) {
                         if (!loadingPage && shown.next != null) {
@@ -156,8 +166,20 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
                 }
             }
         }
+        if (discarding) {
+            AlertDialog(
+                onDismissRequest = { discarding = false },
+                title = { Text(pluralStringResource(R.plurals.files_discard, chosen.size, chosen.size)) },
+                confirmButton = { TextButton(onClick = close) { Text(stringResource(R.string.settings_discard)) } },
+                dismissButton = { TextButton(onClick = { discarding = false }) { Text(stringResource(R.string.action_cancel)) } },
+            )
+        }
     }
 }
+
+/** The folder above [path], read from the path itself while the daemon has not listed it. */
+internal fun parentOf(path: String): String? =
+    path.trimEnd('/').takeIf { it.isNotEmpty() }?.substringBeforeLast('/', "")?.ifEmpty { "/" }
 
 @Composable
 private fun FolderList(
@@ -203,6 +225,15 @@ private fun FolderList(
                     Modifier.toggleable(value = selected, role = Role.Checkbox) { on -> if (on) chosen += full else chosen -= full }
                 },
             )
+        }
+        if (folder.entries.isEmpty() && folder.next == null) {
+            item(key = "empty") {
+                Text(
+                    stringResource(R.string.files_empty),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
         }
         if (folder.next != null) {
             item(key = "more") {

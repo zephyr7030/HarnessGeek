@@ -214,6 +214,10 @@
     <string name="files_up">上一级</string>
     <string name="files_more">加载更多</string>
     <string name="files_loading_more">正在加载…</string>
+    <string name="files_empty">这个文件夹是空的</string>
+    <plurals name="files_discard">
+        <item quantity="other">放弃已选的 %d 个文件？</item>
+    </plurals>
     <string name="chat_hint_answer">回答上面的问题…</string>
     <string name="chat_hint_running">运行中，发消息会插进这一轮…</string>
     <string name="provider_custom">手动填写</string>

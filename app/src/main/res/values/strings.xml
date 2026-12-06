@@ -221,6 +221,11 @@
     <string name="files_up">Up one folder</string>
     <string name="files_more">Load more</string>
     <string name="files_loading_more">Loading more…</string>
+    <string name="files_empty">This folder is empty</string>
+    <plurals name="files_discard">
+        <item quantity="one">Drop the chosen file?</item>
+        <item quantity="other">Drop the %d chosen files?</item>
+    </plurals>
     <string name="chat_hint_answer">Answer the question above…</string>
     <string name="chat_hint_running">Running: a message joins this turn…</string>
     <string name="provider_custom">Custom</string>
