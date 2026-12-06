@@ -1497,7 +1497,7 @@ fn run_route_observer(
                 Some(libc::EINTR) => continue,
                 Some(libc::ENOBUFS) => {
                     drained = true;
-                    if last_error.as_deref() != Some("route notification buffer overflow") {
+                    if last_error != Some("route notification buffer overflow") {
                         eprintln!("harnessgeekd: route notification buffer overflow; resyncing");
                         last_error = Some("route notification buffer overflow");
                     }
