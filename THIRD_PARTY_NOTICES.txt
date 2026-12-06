@@ -18,8 +18,6 @@ Generated deterministically from tools/third-party-direct.tsv.
 [android] androidx.navigation3:navigation3-ui 1.1.7 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/navigation3
 [android] androidx.webkit:webkit 1.18.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/webkit
 [android] androidx.window:window 1.5.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/window
-[android] dev.rikka.shizuku:api 13.1.5 | Apache-2.0 | https://github.com/RikkaApps/Shizuku-API
-[android] dev.rikka.shizuku:provider 13.1.5 | Apache-2.0 | https://github.com/RikkaApps/Shizuku-API
 [android] org.jetbrains.kotlin:kotlin-bom 2.4.10 | Apache-2.0 | https://github.com/JetBrains/kotlin
 [android] org.jetbrains.kotlinx:kotlinx-coroutines-android 1.11.0 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines
 [android] org.jetbrains.kotlinx:kotlinx-serialization-json 1.11.0 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization

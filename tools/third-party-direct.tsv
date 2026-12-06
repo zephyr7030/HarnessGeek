@@ -19,8 +19,6 @@ android	androidx.core:core	1.19.0	Apache-2.0	https://developer.android.com/jetpa
 android	androidx.webkit:webkit	1.18.0	Apache-2.0	https://developer.android.com/jetpack/androidx/releases/webkit
 android	org.jetbrains.kotlinx:kotlinx-coroutines-android	1.11.0	Apache-2.0	https://github.com/Kotlin/kotlinx.coroutines
 android	org.jetbrains.kotlinx:kotlinx-serialization-json	1.11.0	Apache-2.0	https://github.com/Kotlin/kotlinx.serialization
-android	dev.rikka.shizuku:api	13.1.5	Apache-2.0	https://github.com/RikkaApps/Shizuku-API
-android	dev.rikka.shizuku:provider	13.1.5	Apache-2.0	https://github.com/RikkaApps/Shizuku-API
 test	junit:junit	4.13.2	EPL-1.0	https://github.com/junit-team/junit4
 test	androidx.test:runner	1.7.0	Apache-2.0	https://developer.android.com/jetpack/androidx/releases/test
 test	androidx.test:core	1.7.0	Apache-2.0	https://developer.android.com/jetpack/androidx/releases/test
