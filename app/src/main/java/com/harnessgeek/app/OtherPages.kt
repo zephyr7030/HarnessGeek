@@ -1,14 +1,12 @@
 package com.harnessgeek.app
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,12 +92,11 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
                         val lines = bodies[fileIndex]
                         items(lines.size, key = { lineIndex -> "line:$fileIndex:$lineIndex" }, contentType = { "line" }) { lineIndex ->
                             val line = lines[lineIndex]
-                            val lineScroll = rememberScrollState()
+                            // Long lines wrap: each line scrolling on its own would lose its context.
                             Text(
                                 line,
                                 fontFamily = FontFamily.Monospace,
                                 style = MaterialTheme.typography.bodySmall,
-                                softWrap = false,
                                 color = if (line.startsWith("@@")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -110,7 +107,6 @@ fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
                                             else -> Color.Transparent
                                         },
                                     )
-                                    .horizontalScroll(lineScroll)
                                     .padding(horizontal = 12.dp),
                             )
                         }
