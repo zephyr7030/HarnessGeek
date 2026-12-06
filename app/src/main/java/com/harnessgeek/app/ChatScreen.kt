@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.ui.res.pluralStringResource
@@ -460,6 +461,9 @@ private fun ChatPage(
                         alpha = shown.value
                     },
                 )
+                if (state.loading && timeline.records.isEmpty() && timeline.pending.isEmpty()) {
+                    SnapshotProgress(Modifier.align(Alignment.Center))
+                }
                 if (showEmpty) {
                     Box(
                         Modifier.fillMaxSize().keyboardPadding(keyboard).graphicsLayer {
@@ -924,6 +928,19 @@ internal fun ModelChoiceRow(name: String, provider: String?, selected: Boolean, 
         modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = choose),
     )
 }
+
+/** Shown while an opened conversation's records are on their way; a quick read never flashes it. */
+@Composable
+private fun SnapshotProgress(modifier: Modifier) {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(SNAPSHOT_PROGRESS_DELAY_MILLIS)
+        shown = true
+    }
+    if (shown) CircularProgressIndicator(modifier)
+}
+
+private const val SNAPSHOT_PROGRESS_DELAY_MILLIS = 300L
 
 /** The round keys' size, and the gap that keeps them off the capsule's edge. */
 private val KEY_GAP = 6.dp
