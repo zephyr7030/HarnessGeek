@@ -1,6 +1,6 @@
 // Waiting dots keyframes & layout adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
 import clsx from "clsx";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { postToApp, type JsonValue } from "../bridge.ts";
 import { Markdown } from "../markdown/Markdown.tsx";
 import type { ChatStrings } from "../strings.ts";
@@ -74,6 +74,11 @@ const ThinkingView = memo(function ThinkingView({
   onUpdate?: () => void;
 }) {
   const [open, setOpen] = useState(item.live);
+  const touched = useRef(false);
+  // ui.md §2.1: expanded while thinking, folded once it ends, unless the user toggled it by hand.
+  useEffect(() => {
+    if (!item.live && !touched.current) setOpen(false);
+  }, [item.live]);
   const label = item.live
     ? strings.thinking
     : item.millis != null
@@ -82,7 +87,14 @@ const ThinkingView = memo(function ThinkingView({
 
   return (
     <div className="thinking-block">
-      <button type="button" className="collapse-header" onClick={() => setOpen((v) => !v)}>
+      <button
+        type="button"
+        className="collapse-header"
+        onClick={() => {
+          touched.current = true;
+          setOpen((v) => !v);
+        }}
+      >
         <span className={clsx("thinking-title", item.live && "thinking-shimmer")}>{label}</span>
         <span className="chevron">{open ? "\u25be" : "\u25b8"}</span>
       </button>
@@ -339,7 +351,7 @@ const AskView = memo(function AskView({
             >
               <span className="ask-num">{index + 1}.</span>
               <span className="ask-opt-text">{option}</span>
-              {chosen ? <span className="added">\u2713</span> : open ? <span className="muted">\u203a</span> : null}
+              {chosen ? <span className="added">{"\u2713"}</span> : open ? <span className="muted">{"\u203a"}</span> : null}
             </button>
           );
         })}
@@ -348,7 +360,7 @@ const AskView = memo(function AskView({
         ) : item.answer !== null && !item.options.includes(item.answer) ? (
           <div className="ask-option chosen">
             <span className="ask-opt-text">{item.answer}</span>
-            <span className="added">\u2713</span>
+            <span className="added">{"\u2713"}</span>
           </div>
         ) : open ? (
           <button
@@ -363,7 +375,7 @@ const AskView = memo(function AskView({
             }
           >
             <span className="ask-opt-text">{strings.askOther}</span>
-            <span className="muted">\u203a</span>
+            <span className="muted">{"\u203a"}</span>
           </button>
         ) : null}
       </div>
