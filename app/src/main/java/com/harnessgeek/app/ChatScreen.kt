@@ -195,8 +195,15 @@ private val CompletedColor: Color @Composable @ReadOnlyComposable get() = if (da
 @Composable
 fun noModelTexts(): (NoModelReason) -> String {
     val noProvider = stringResource(R.string.chat_no_model)
+    val noModels = stringResource(R.string.chat_no_models)
     val limitsMissing = stringResource(R.string.chat_models_incomplete)
-    return { reason -> if (reason == NoModelReason.NoProvider) noProvider else limitsMissing }
+    return { reason ->
+        when (reason) {
+            NoModelReason.NoProvider -> noProvider
+            NoModelReason.NoModels -> noModels
+            NoModelReason.LimitsMissing -> limitsMissing
+        }
+    }
 }
 
 @Composable

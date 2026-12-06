@@ -94,7 +94,7 @@ data class ProviderInfo(
 }
 
 /** What stops a message from being sent for lack of a model; each has a different place to fix it. */
-enum class NoModelReason { NoProvider, LimitsMissing }
+enum class NoModelReason { NoProvider, NoModels, LimitsMissing }
 
 data class AgentInfo(
     val name: String,
@@ -179,6 +179,7 @@ data class ChatState(
     val noModelReason: NoModelReason?
         get() = when {
             providers.isEmpty() -> NoModelReason.NoProvider
+            providers.all { provider -> provider.models.isEmpty() } -> NoModelReason.NoModels
             providers.none { provider -> provider.availableModels.isNotEmpty() } -> NoModelReason.LimitsMissing
             else -> null
         }

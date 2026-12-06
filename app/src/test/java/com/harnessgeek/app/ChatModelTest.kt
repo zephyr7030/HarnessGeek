@@ -35,6 +35,7 @@ class ChatModelTest {
         assertEquals(null, chat.noModelReason)
         assertEquals(NoModelReason.LimitsMissing, chat.copy(providers = listOf(provider.copy(models = listOf(incomplete)))).noModelReason)
         assertEquals(NoModelReason.NoProvider, ChatState().noModelReason)
+        assertEquals(NoModelReason.NoModels, chat.copy(providers = listOf(provider.copy(models = emptyList()))).noModelReason)
     }
 
     @Test
