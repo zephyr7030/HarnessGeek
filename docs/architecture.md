@@ -3,7 +3,7 @@
 状态：**定稿，2026-12-01 由项目所有者确认**；同日按两轮交叉审查补充了实现约定（不改架构和界面布局）。
 之后不再调整；确需改动时，必须由所有者明确提出。§12 记录所有者对实现取舍的决定。
 需求见 [requirements.md](requirements.md)，智能体行为见 [agent.md](agent.md)，界面布局见 [ui.md](ui.md)。
-本文是实现层面事实的唯一来源：进程、数据、帧、原文格式、工具包、构建、验证项都只写在这里。
+本文是实现层面事实的唯一来源：进程、数据、帧、原文格式、命令环境、构建、验证项都只写在这里。
 
 ## 1. 总览
 
@@ -16,8 +16,7 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 │                                     │           automation / task_control / network / context
 │                                     ├─ Agent 子系统（新增）：模型客户端、智能体循环、上下文、
 │                                     │           会话存储、diff、智能体与 skill 加载
-│                                     ├─ framework 辅助进程（app_process，随 daemon 启停）
-│                                     └─ 工具包进程（tools/bin，Java 工具经 app_process）
+│                                     └─ framework 辅助进程（app_process，随 daemon 启停）
 │                                              ▲
 │                              abstract socket │ daemon 主动连接，双方按对端身份认证
 │                                              ▼
@@ -37,7 +36,6 @@ Magisk / KernelSU / APatch 模块 harnessgeek
 | `harnessgeek-supervisor` | root | 常驻 | 由 `service.sh` 开机启动；等待全部唤醒源（App、到点、网络变化）、按需拉起 daemon；把 daemon 的 stderr 有界落盘（沿用并扩展） |
 | `harnessgeekd` | root | 按需 | 唯一的状态持有者：Runtime、Agent 子系统、自动化调度、任务、设置、密钥（沿用并扩展） |
 | framework 辅助进程 | root，经 `app_process` | 按需 | 第一次需要时启动，30 秒没用就停，daemon 退出时一并停；挂掉则换代重启；读控件树、剪贴板等（沿用，启停方式 2026-12-04 改） |
-| 工具进程 | root | 按需 | 工具包命令；Java 类工具由包装脚本经 `app_process` 运行 |
 | App `com.harnessgeek` | 普通应用 | 按需 | 显示与输入；替后台执行 WebView 搜索、发通知；不持有任何业务状态 |
 
 ### 2.1 后台生命周期（2026-12-04 重新设计，所有者要求：最小占用保活，有任务才活动）
@@ -130,7 +128,7 @@ supervisor 单线程，用一个 epoll 等下面几类事件，不做其他事�
 | `persistence` | 保留；原子写入接口公开给 agent 使用 |
 | `daemon` | 保留；去掉 MCP、通道相关的启动和设置；前端链路按 §6 扩展；空闲退出、唤醒锁、启动原因 |
 | `supervisor` | 扩展：唤醒 socket、闹钟 timerfd、按需的 netlink 网络监听、启动原因、空闲退出码、到点时间和监听项的接收；数据根改用 `domain` 的函数 |
-| `app_native` | 只有两个可执行文件：`exec_guard` 和 `apk-keygen`（依赖 rcgen） |
+| `app_native` | 只有一个可执行文件：`exec_guard` |
 | `agent`（新增） | 见 §4 |
 
 发布配置：`strip = "symbols"`、`lto = "fat"`、`codegen-units = 1`（数据见 requirements.md §6）。
@@ -157,7 +155,7 @@ supervisor 单线程，用一个 epoll 等下面几类事件，不做其他事�
 
 - 三种协议（OpenAI Chat Completions、Anthropic Messages、Gemini `streamGenerateContent`）各自实现，不引入通用 LLM 框架；HTTP 复用已有的 reqwest + rustls。
 - 新增依赖（开工时选定具体 crate、核实许可后固定版本）：HTML 转 Markdown（`fetch`）、YAML 解析（智能体定义和
-  `SKILL.md` 的头部）、文本 diff；`app_native` 引入 rcgen（`apk-keygen`）。
+  `SKILL.md` 的头部）、文本 diff。
 
 ### 4.1 模型与服务商
 
@@ -274,8 +272,8 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
   智能体永远拿不到正文（2026-12-04 真机）。
 - 屏幕：`visual.observe` 给出节点的文字、描述、id 和 bounds，不给节点引用；点按、长按、滑动都用坐标，三种手势的坐标参数写法一致。
   自动化的元素查找步骤在 root 宿主上用 uiautomator 层级按文字、id 匹配，`wait_ms` 是硬上限，到点返回 `NOT_FOUND`；取消在 1 秒内生效。
-- 命令的 PATH 由 daemon 显式设置为 `<模块>/tools/bin` 加系统路径，不继承 root 管理器的环境；
-  busybox 不建立命令链接，以 `busybox <命令>` 调用，系统 toybox 优先。
+- 命令的 PATH 由 daemon 显式设置为系统路径（`/system/bin`、`/system/xbin`、`/vendor/bin`、`/product/bin`、
+  `/system_ext/bin`、`/odm/bin`），不继承 root 管理器的环境；模块不带命令行工具（§8）。
 
 ### 4.5 屏幕队列
 
@@ -309,19 +307,18 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 ```
 bin/          harnessgeekd  harnessgeek-supervisor  harnessgeek-exec-guard
-tools/bin/    busybox 7zz rg jq curl sqlite3 aapt2 zipalign apk-keygen
-              apktool smali baksmali apksigner      ← 包装脚本，经 app_process 运行
-tools/java/   apktool-art.jar（不含内置框架资源） apksigner.dex
 skills/       内置 skill（清单见 agent.md §3.4）
 catalog/      models.json：构建模块时从 models.dev 生成的模型资料（id、上下文、输出上限、看图、思考）
 agents/       内置智能体 geek.md
 framework/    harnessgeek-framework-api33…37.jar
 run/          运行时创建：framework 辅助进程的 socket（沿用）
 frontend.apk  frontend.package  frontend.sh  root-provider
-module.prop  update.json  service.sh  customize.sh  uninstall.sh  THIRD_PARTY_NOTICES.txt
+module.prop  update.json  service.sh  customize.sh  uninstall.sh
+THIRD_PARTY_NOTICES.txt   第三方组件清单
+THIRD_PARTY_LICENSES.txt  模块里每个第三方组件的许可证全文，构建时由 `tools/collect-licenses.py` 收集
 ```
 
-- `customize.sh` 为 `bin/`、`tools/bin/` 设置 0755，其余 0644。
+- `customize.sh` 为 `bin/` 设置 0755，其余 0644。
 
 ### 5.2 数据根 `/data/adb/harnessgeek/<模块 id>/`（权限 0700，模块更新保留，卸载删除）
 
@@ -331,10 +328,8 @@ module.prop  update.json  service.sh  customize.sh  uninstall.sh  THIRD_PARTY_NO
 （沿用）Runtime 的状态存储：自动化、任务、执行记录、故障文件；tmp/ 归 Runtime 的任务和 visual 使用
 config/settings.json      默认模型、摘要模型、上下文阈值、命令前台等待阈值、截图保留天数、停用的 skill、通知开关
 config/providers.json     服务商：协议、名称、地址、密钥、模型列表（含每个模型的思考开关）（0600）
-keys/                     改 APK 用的签名密钥：`apk-keygen` 首次生成的随机 PKCS#8 私钥和证书（apksigner `--key` / `--cert`）
 agents/<名字>.md          用户智能体；与内置同名时覆盖内置，删除覆盖文件即恢复内置
 skills/<名字>/SKILL.md    用户 skill
-tool-home/                Java 类工具的 HOME 和临时目录；apktool 由包装脚本用文件锁串行执行
 sessions/<会话 id>/
     meta.json             标题、标题来源（旧文件按默认标题读取）、智能体、模型、状态、来源、时间、已读位置（旧文件按全部已读）
     transcript.jsonl      原文（§4.2）
@@ -457,24 +452,21 @@ App → 页面
 4. 模型发起工具调用 → `agent::tools` 执行（屏幕操作经 §4.5 队列）；结果追加原文、推送给 App。
 5. 重复 2–4，直到模型给出最终回复，写 `turn_end`。
 
-## 8. 工具包
+## 8. 命令环境（不带工具包）
 
-| 工具 | 来源 | 许可 |
-|---|---|---|
-| busybox | meefik 安卓版 | GPL-2.0 |
-| 7-Zip（7zz） | 官方 linux-arm64 的静态版 `7zzs`（动态版需要 glibc，Android 上不能运行），装成 `7zz` | LGPL-2.1 + unRAR 限制 |
-| ripgrep | 官方 aarch64 musl 静态版 | Unlicense / MIT |
-| jq | 官方 linux-arm64 | MIT |
-| curl | NDK 从源码编译，链接系统 C 库，使用系统域名解析 | curl 许可 |
-| sqlite3 | NDK 从源码编译 | 公有领域 |
-| apktool（含 smali、baksmali） | 官方 jar 经 d8 转 dex，去掉内置框架资源，使用系统 `/system/framework/framework-res.apk` | Apache-2.0 / BSD |
-| apksigner | Android SDK build-tools 的 jar 经 d8 转 dex | Apache-2.0 |
-| aapt2、zipalign | arm64 原生版，自行从 AOSP 源码用 NDK 编译 | Apache-2.0 |
-| apk-keygen | 本仓库 `app_native` 的第二个可执行文件，用 rcgen 生成随机私钥和自签证书 | Apache-2.0（本仓库） |
+所有者 2026-12-06 决定：模块不带命令行工具包（D19）。原因：系统自带的 toybox 和 Android 命令已覆盖常用操作，
+root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download` 负责；随模块发二进制要逐个维护版本、校验和许可，
+得不偿失。
 
-- 不含 fd、aria2：分别由 `rg --files` / `busybox find`、curl / `filesystem.download` 代替。
-- ART 运行参数（实测）：apktool 需 `-Dos.name=Linux -Dsun.arch.data.model=64`，`HOME`、`-Duser.home`、
-  `-Djava.io.tmpdir` 指向 `tool-home/`；apksigner 使用 PKCS12 密钥库时需 `--ks-type PKCS12`。
+- 智能体能用的命令：系统 PATH 里的 toybox 和 Android 命令（`dumpsys`、`cmd`、`pm`、`am`、`settings`、`content`、
+  `getprop`、`logcat` 等）；root 管理器的 busybox（Magisk `/data/adb/magisk/busybox`、KernelSU `/data/adb/ksu/bin/busybox`、
+  APatch `/data/adb/ap/bin/busybox`），按完整路径调用；装了 Termux 时它的 `bin/` 里的命令（需要设置它的库路径）。
+- 不确定某个命令是否存在时先用 `command -v` 确认（agent.md §4.1）。
+- 内置 skill `system-tools` 写明：常见工具（ripgrep、jq、7-Zip、curl、sqlite3）各自的系统替代做法，怎样找 busybox 和 Termux 里的命令，
+  以及都找不到时怎么办：说明哪一步做不了和原因，给出用户可选的办法（例如在 Termux 里安装、在电脑上完成），
+  不自行下载或安装可执行文件。
+- 改 APK 需要的 apktool、aapt2、zipalign、apksigner 手机系统都不带：`apk-mod` skill 先用系统命令完成能做的部分
+  （找到安装包、`dumpsys package` 看清单信息、`unzip -l` 看内容），需要反编译、回编或签名时按上一条找工具，找不到就告诉用户。
 
 ## 9. 构建与发布
 
@@ -544,17 +536,16 @@ App → 页面
 2. 闹钟 timerfd 加唤醒锁：休眠中自动化能否准点唤醒并执行完毕。
 3. `am start-foreground-service` 启动被强行停止的 App：能否发通知、完成 WebView 搜索。
 4. 投影后的工具定义 Anthropic 是否接受（DeepSeek 一侧已验证，见 §11.1）。
-5. apktool 使用系统 `framework-res.apk` 反编译；`apktool b` 回编配合自编译的 aapt2、zipalign。
-6. R8 开启后 App 的运行（反射、序列化的保留规则）。
-7. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。
-8. 打开 App 到 daemon 连上的耗时。
+5. R8 开启后 App 的运行（反射、序列化的保留规则）。
+6. 开机状态下安装新模块时，现有模块目录的 `module.prop` 是否被立即替换。
+7. 打开 App 到 daemon 连上的耗时。
 
 ## 12. 所有者决定（2026-12-01）
 
 | 编号 | 事项 | 决定 |
 |---|---|---|
 | D1 | 模型的上下文窗口和最大输出从哪来 | 服务商设置的模型表单增加「上下文窗口」「最大输出」两个数字（§4.1） |
-| D2 | 改 APK 用的签名密钥 | 随机生成即可：工具包命令 `apk-keygen`（基于 rcgen）首次需要时生成，`apk-mod` skill 告诉智能体怎么用；界面不涉及（§5.2、§8） |
+| D2 | 改 APK 用的签名密钥 | ~~随机生成，工具包命令 `apk-keygen`~~：随工具包一起取消（D19） |
 | D3 | 导入 skill 的格式 | zip 包和单个 `SKILL.md` |
 | D4 | 通知 | daemon 以 root 授予通知权限；App 设置里有通知开关，默认开；只发最少的必要通知（requirements.md §3.4） |
 | D5 | 自动化的屏幕步骤与对话抢屏幕 | 进入同一队列等待（§4.5） |
@@ -576,3 +567,4 @@ App → 页面
 | D16 | 工具链（代定） | 对话页用 npm + esbuild + `node --test`，不引入 pnpm、rspack、测试框架（§9） |
 | D17 | 状态灯（代定） | 红灯、绿灯在打开会话后熄灭；自动化文件夹默认收起，灯取 黄 > 红 > 蓝 > 绿（ui.md §3） |
 | D18 | 输出文件（代定） | 命令长输出写 `tmp/outputs/`，随 Runtime 的 `tmp/` 一天内清理（§4.4） |
+| D19 | 命令行工具包（2026-12-06） | 模块不带任何命令行工具；智能体用系统自带的命令，缺的工具按 `system-tools` skill 处理（§8） |

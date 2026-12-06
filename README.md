@@ -22,11 +22,11 @@ Phone AI apps can chat. HarnessGeek can *act*: it is a Magisk / KernelSU / APatc
 |---|---|
 | **Scripts & text** | Read, write and precisely edit files anywhere on the device; every edit is recorded as a diff you can review. Shell and Magisk-module aware. |
 | **Phone automation** | Observe the screen (UI tree + screenshot), tap, swipe, type, press keys, launch apps and intents; create and run automations with timers, calendar rules and event triggers. |
-| **APK patching** | Sign, verify and install APKs on the phone, with no JDK. Decompiling and rebuilding (apktool, aapt2, zipalign) are coming in the next release. |
+| **APKs** | Find, inspect and install APKs with Android's own tools; for decompiling, rebuilding and signing it uses apktool, aapt2, zipalign and apksigner when the phone has them (for example from Termux) and says what is missing when it does not. |
 | **Web** | `fetch` turns pages into Markdown; search providers are skills, with an invisible-WebView Bing fallback. |
 | **Network** | Inspect, diagnose, capture and inject packets. |
 
-Bundled toolkit: busybox, 7-Zip, ripgrep, jq, sqlite3, apksigner. Planned: curl, apktool (with smali/baksmali), aapt2, zipalign.
+No toolkit is bundled: the agent uses the commands the phone already has (toybox, Android's own commands, your root manager's busybox), and a built-in skill tells it what to use instead of ripgrep, jq, 7-Zip, curl or sqlite3, and what to do when a tool is missing.
 
 ## How it works
 
@@ -35,9 +35,8 @@ Magisk / KernelSU / APatch module
 ├─ supervisor (root, resident, only waits)
 │    └─ starts on demand ─▶ harnessgeekd (root daemon, owns all state, exits when idle)
 │                            ├─ agent: model clients, turn loop, context, sessions, diffs
-│                            ├─ runtime tools: filesystem, command, visual, android,
-│                            │                 automation, tasks, network
-│                            └─ toolkit processes
+│                            └─ runtime tools: filesystem, command, visual, android,
+│                                              automation, tasks, network
 │                                      ▲ abstract socket, both sides authenticate the peer
 └─ App: chat UI only — shows and sends, holds no state
 ```

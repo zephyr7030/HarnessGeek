@@ -22,11 +22,11 @@
 |---|---|
 | **脚本与文本** | 读写、精确编辑设备上任意位置的文件，每次修改都记录 diff 供你查看；懂 Shell 和 Magisk 模块。 |
 | **自动化操作手机** | 看屏（控件树加截图）、点按、滑动、输入、按键、启动 App 和 intent；创建并运行带定时、日历规则、事件触发的自动化。 |
-| **修改 APK** | 在手机上签名、校验、安装 APK，不需要 JDK。反编译和回编（apktool、aapt2、zipalign）在下一个版本提供。 |
+| **APK** | 用 Android 自带的命令找到、查看、安装 APK；反编译、回编、签名时，手机上有 apktool、aapt2、zipalign、apksigner（例如装在 Termux 里）就用，没有就说明缺什么。 |
 | **联网** | `fetch` 把网页转成 Markdown；搜索服务商做成 skill，没装时用不可见 WebView 走必应。 |
 | **网络** | 网络诊断、抓包、注包。 |
 
-内置工具包：busybox、7-Zip、ripgrep、jq、sqlite3、apksigner。计划加入：curl、apktool（含 smali/baksmali）、aapt2、zipalign。
+不内置工具包：智能体用手机已有的命令（toybox、Android 自带命令、root 管理器的 busybox）；内置 skill 告诉它 ripgrep、jq、7-Zip、curl、sqlite3 各用什么代替，缺工具时怎么办。
 
 ## 工作方式
 
@@ -35,8 +35,7 @@ Magisk / KernelSU / APatch 模块
 ├─ supervisor（root，常驻，只等待唤醒）
 │    └─按需拉起─▶ harnessgeekd（root 后台，持有全部状态，空闲退出）
 │                  ├─ 智能体：模型客户端、对话循环、上下文、会话、diff
-│                  ├─ Runtime 工具：文件、命令、屏幕、Android、自动化、任务、网络
-│                  └─ 工具包进程
+│                  └─ Runtime 工具：文件、命令、屏幕、Android、自动化、任务、网络
 │                            ▲ abstract socket，双方都校验对端身份
 └─ App：只负责显示和输入，不持有状态
 ```
