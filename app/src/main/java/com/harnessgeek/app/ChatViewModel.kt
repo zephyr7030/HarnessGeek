@@ -1023,11 +1023,12 @@ class ChatViewModel internal constructor(
     }
 
     /** The full record behind a preview: a whole tool output or a diff's text. */
-    suspend fun record(seq: Long): Record? {
-        val id = state.value.sessionId ?: return null
+    /** One record of the open conversation; the page that asked shows a failure itself. */
+    suspend fun record(seq: Long): Result<Record?> {
+        val id = state.value.sessionId ?: return Result.success(null)
         return runCatching {
             connection.call("session.record", buildJsonObject { put("id", id); put("seq", seq) })
-        }.onFailure(::report).getOrNull()?.let(Records::parse)
+        }.map(Records::parse)
     }
 
     private fun sessionCall(operation: String, done: (Boolean) -> Unit = {}, fields: JsonObjectBuilder.() -> Unit = {}) {

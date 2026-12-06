@@ -19,10 +19,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,8 +55,21 @@ private fun SimplePage(title: String, back: () -> Unit, content: @Composable () 
 @Composable
 fun DiffPage(viewModel: ChatViewModel, seqs: List<Long>, back: () -> Unit) {
     var diffs by remember { mutableStateOf<List<RecordBody.Diff>?>(null) }
-    LaunchedEffect(seqs) { diffs = seqs.mapNotNull { viewModel.record(it)?.body as? RecordBody.Diff } }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(seqs, attempt) {
+        diffs = null
+        failure = null
+        val read = seqs.map { viewModel.record(it) }
+        val error = read.firstNotNullOfOrNull { it.exceptionOrNull() }
+        if (error != null) failure = failureText(error) else diffs = read.mapNotNull { it.getOrNull()?.body as? RecordBody.Diff }
+    }
     SimplePage(stringResource(R.string.diff_title), back) {
+        failure?.let { reason ->
+            Text(reason, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 24.dp, top = 24.dp, end = 24.dp))
+            TextButton(onClick = { attempt++ }, modifier = Modifier.padding(horizontal = 12.dp)) { Text(stringResource(R.string.chat_retry)) }
+            return@SimplePage
+        }
         val loaded = diffs
         if (loaded == null) {
             CircularProgressIndicator(Modifier.padding(24.dp))
