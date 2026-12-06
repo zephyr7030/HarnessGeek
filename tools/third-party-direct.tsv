@@ -30,6 +30,10 @@ test	androidx.test.espresso:espresso-core	3.7.0	Apache-2.0	https://developer.and
 data	models.dev model catalog	snapshot taken at module build	MIT	https://github.com/anomalyco/models.dev
 native	apksigner	36.0.0	Apache-2.0	https://android.googlesource.com/platform/tools/apksig
 native	libpcap	1.10.6	BSD-3-Clause	https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
+native	ripgrep	16.0.0	Unlicense OR MIT	https://github.com/BurntSushi/ripgrep/releases/tag/16.0.0
+native	jq	1.8.2	MIT	https://github.com/jqlang/jq/releases/tag/jq-1.8.2
+native	7-Zip (7zz, static build)	26.06	LGPL-2.1-or-later with unRAR restriction	https://github.com/ip7z/7zip/releases/tag/26.06
+native	busybox (meefik Android build)	1.34.1	GPL-2.0-only (source: https://busybox.net/downloads/busybox-1.34.1.tar.bz2 and https://github.com/meefik/busybox)	https://github.com/meefik/busybox/releases/tag/1.34.1
 build-tool	WinFlexBison	2.5.25	GPL-3.0-or-later (build tool; not distributed)	https://github.com/lexxmark/winflexbison/releases/tag/v2.5.25
 rust	serde	1.0.229	MIT OR Apache-2.0	https://github.com/serde-rs/serde
 rust	serde_json	1.0.151	MIT OR Apache-2.0	https://github.com/serde-rs/json

@@ -317,6 +317,7 @@ val prepareToolkit = tasks.register<Exec>("prepareMagiskToolkit") {
         "--build-tools", androidBuildTools.absolutePath,
         "--java", buildJava.absolutePath,
         "--output", toolkitOutput.get().asFile.absolutePath,
+        "--cache", layout.buildDirectory.dir("toolkit-cache").get().asFile.absolutePath,
     )
 }
 
