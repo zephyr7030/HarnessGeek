@@ -341,7 +341,10 @@ class ChatViewModel internal constructor(
             when (event.event) {
                 "sessions_changed" -> scope.launch { reloadSessions() }
                 "session_blobs_changed" -> refreshImages()
-                "error" -> event.payload.text("reason")?.let { mutableMessages.trySend(it) }
+                "error" -> {
+                    event.payload.text("session_id")?.let(compacting::remove)
+                    event.payload.text("reason")?.let { mutableMessages.trySend(it) }
+                }
             }
             return
         }
@@ -443,6 +446,12 @@ class ChatViewModel internal constructor(
         val reply = runCatching { connection.call("sessions.list") }.getOrNull() ?: return
         if (requestSeq != sessionsReloadSeq) return
         val sessions = parseSessions(reply)
+        compacting.entries.filter { (id, entry) ->
+            requestSeq > entry.second && sessions.none { it.id == id && it.state == "running" }
+        }.forEach { (id, entry) ->
+            compacting.remove(id)
+            notice(entry.first.format(sessions.firstOrNull { it.id == id }?.title.orEmpty()))
+        }
         val previous = state.value
         val next = mutableState.updateAndGet { current ->
             // A session deleted elsewhere closes here too.
@@ -998,7 +1007,20 @@ class ChatViewModel internal constructor(
     fun rename(id: String, title: String, done: (Boolean) -> Unit) =
         call("sessions.rename", buildJsonObject { put("id", id); put("title", title) }, done)
 
-    fun compact(id: String) = call("sessions.compact", idPayload(id))
+    /** Sessions being compacted from the drawer: what to say when each ends, and from which reload on. */
+    private val compacting = mutableMapOf<String, Pair<String, Long>>()
+
+    /**
+     * Compacts [id]; says [started] once the daemon takes it and [done] (with the title) when the
+     * session stops running. A failure is said by the daemon's error event instead.
+     */
+    fun compact(id: String, started: String, done: String) = call("sessions.compact", idPayload(id)) { accepted ->
+        if (accepted) {
+            // Only a list read after this point can show the compaction finished.
+            compacting[id] = done to sessionsReloadSeq
+            notice(started)
+        }
+    }
 
     fun delete(id: String) = call("sessions.delete", idPayload(id))
 

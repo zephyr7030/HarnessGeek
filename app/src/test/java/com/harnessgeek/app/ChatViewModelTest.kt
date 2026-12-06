@@ -35,6 +35,7 @@ private class FakeChatBackend : ChatBackend {
     var rawRecordDelay: CompletableDeferred<Unit>? = null
     var sendDelay: CompletableDeferred<Unit>? = null
     var taskCallsBeforeStop = 0
+    var sessionState = "idle"
 
     override suspend fun call(operation: String, payload: JsonObject): JsonObject {
         calls += operation to payload
@@ -68,6 +69,9 @@ private class FakeChatBackend : ChatBackend {
                     """{"seq":2,"at_ms":2,"body":{"kind":"assistant","text":"full-reply","complete":true}}""",
                 ).jsonObject
             }
+            "sessions.list" -> Json.parseToJsonElement(
+                """{"sessions":[{"id":"s-1","title":"Notes","state":"$sessionState"}]}""",
+            ).jsonObject
             "chat.send" -> {
                 sendDelay?.await()
                 buildJsonObject { put("accepted", true) }
@@ -254,6 +258,35 @@ class ChatViewModelTest {
             assertEquals(requestsAtSwitch, backend.taskRequests.size)
             assertEquals(eventsAtSwitch, taskEvents.size)
             collector.cancel()
+        } finally {
+            scope.cancel()
+        }
+    }
+    @Test
+    fun compaction_says_when_it_starts_and_when_it_ends() = runBlocking {
+        val backend = FakeChatBackend()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val vm = ChatViewModel(backend, UnusedAttachments(), customScope = scope)
+            val said = mutableListOf<String>()
+            scope.launch { vm.messages.collect { said += it } }
+            suspend fun sessionsChanged() = backend.events.emit(LinkEvent(null, 0L, "sessions_changed", buildJsonObject {}))
+
+            backend.sessionState = "running"
+            vm.compact("s-1", "started", "%1${"$"}s done")
+            sessionsChanged()
+            assertEquals(listOf("started"), said)
+            backend.sessionState = "idle"
+            sessionsChanged()
+            assertEquals(listOf("started", "Notes done"), said)
+
+            // A failed compaction is reported by the daemon's error, never as done.
+            backend.sessionState = "running"
+            vm.compact("s-1", "started", "%1${"$"}s done")
+            backend.events.emit(LinkEvent(null, 0L, "error", buildJsonObject { put("session_id", "s-1"); put("reason", "no model") }))
+            backend.sessionState = "idle"
+            sessionsChanged()
+            assertEquals(listOf("started", "Notes done", "started", "no model"), said)
         } finally {
             scope.cancel()
         }

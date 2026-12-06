@@ -59,7 +59,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
+import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -215,6 +215,8 @@ fun ChatRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val alreadyNew = stringResource(R.string.chat_already_new)
+    val compactStarted = stringResource(R.string.chat_compact_started)
+    val compactDone = stringResource(R.string.chat_compact_done)
     val snackbar = remember { SnackbarHostState() }
     var modelSheet by remember(state.view) { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
@@ -242,7 +244,7 @@ fun ChatRoute(
                     }
                 },
                 rename = viewModel::rename,
-                compact = viewModel::compact,
+                compact = { id -> viewModel.compact(id, compactStarted, compactDone) },
                 delete = viewModel::delete,
                 openSettings = openSettings,
             )
@@ -1457,7 +1459,7 @@ private fun SwipeSessionRow(
         if (showActions) {
             Row(Modifier.width(DrawerActionsWidth).align(Alignment.CenterStart)) {
                 IconButton(onClick = rename, enabled = revealed) { Icon(Icons.Outlined.Edit, renameLabel) }
-                IconButton(onClick = compact, enabled = revealed && canCompact) { Icon(Icons.Outlined.RemoveCircleOutline, compactLabel) }
+                IconButton(onClick = compact, enabled = revealed && canCompact) { Icon(Icons.Outlined.Compress, compactLabel) }
                 IconButton(onClick = delete, enabled = revealed) { Icon(Icons.Outlined.Delete, deleteLabel) }
             }
         }

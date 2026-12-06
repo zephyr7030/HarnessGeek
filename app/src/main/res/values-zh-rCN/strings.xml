@@ -13,6 +13,8 @@
     <string name="chat_attach">附件</string>
     <string name="chat_automated">自动化</string>
     <string name="chat_compact">压缩</string>
+    <string name="chat_compact_started">正在压缩对话，完成后会提示</string>
+    <string name="chat_compact_done">「%1$s」已压缩</string>
     <string name="chat_compacted">以上内容已压缩</string>
     <string name="chat_delete">删除</string>
     <string name="chat_delete_title">删除这个对话？</string>

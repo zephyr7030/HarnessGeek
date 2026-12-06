@@ -15,6 +15,8 @@
     <string name="chat_attach">Attach</string>
     <string name="chat_automated">Automation</string>
     <string name="chat_compact">Compact</string>
+    <string name="chat_compact_started">Compacting the conversation; you will be told when it is done</string>
+    <string name="chat_compact_done">“%1$s” is compacted</string>
     <string name="chat_compacted">Everything above is compacted</string>
     <string name="chat_delete">Delete</string>
     <string name="chat_delete_title">Delete this conversation?</string>
