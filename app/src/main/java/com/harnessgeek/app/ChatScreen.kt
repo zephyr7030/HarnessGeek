@@ -656,7 +656,8 @@ private fun InputArea(
     }
     val noModelTexts = noModelTexts()
     val noModelReason = state.noModelReason
-    if (noModelReason != null && state.loaded && !state.waiting) {
+    // A running turn keeps the input, so its stop key stays reachable.
+    if (noModelReason != null && state.loaded && !state.waiting && !state.running) {
         InputBox(Modifier.clickable(onClick = openProviders)) {
             Text(
                 noModelTexts(noModelReason),
