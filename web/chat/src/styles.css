@@ -687,3 +687,29 @@ body,
   border-radius: 50%;
   background: var(--hg-primary);
 }
+
+/* Small controls answer touches over at least 48px (Android's minimum) without changing what is
+   drawn: an invisible box centred on each one. Positioned controls already contain it. */
+.collapse-header,
+.diff-badge-btn,
+.reply-icon-btn,
+.text-btn,
+.load-older-btn,
+.md-code-copy-btn {
+  position: relative;
+}
+.collapse-header::after,
+.diff-badge-btn::after,
+.reply-icon-btn::after,
+.text-btn::after,
+.load-older-btn::after,
+.md-code-copy-btn::after,
+.jump-bottom-fab::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(100%, 48px);
+  height: max(100%, 48px);
+  transform: translate(-50%, -50%);
+}
