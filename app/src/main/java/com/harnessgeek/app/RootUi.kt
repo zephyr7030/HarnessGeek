@@ -142,6 +142,10 @@ fun RootUi(
                     ChatRoute(
                         viewModel = chat,
                         openSettings = { backStack.add(Settings) },
+                        openProviders = {
+                            backStack.add(Settings)
+                            backStack.add(SettingsSub(SettingsPage.Providers))
+                        },
                         openDiff = { seqs -> backStack.add(Diff(seqs)) },
                     )
                 }

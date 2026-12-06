@@ -162,7 +162,7 @@ internal fun ChatWebView(
 
     val bridge = remember(reloadToken) { WebChatBridgeSession() }
     val errorDefault = stringResource(R.string.chat_web_error)
-    val noModelText = stringResource(R.string.chat_no_model)
+    val noModelText = noModelTexts()
 
     LaunchedEffect(bridge, currentStyle) {
         if (bridge.isReady) bridge.send(currentStyle)

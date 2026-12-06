@@ -192,7 +192,7 @@ class ChatViewModelTest {
             vm.watchTask(staleGen, "t-1")
             vm.cancelTask(staleGen, "t-1")
             vm.startEdit(staleGen, 1L, "edited")
-            vm.requestRegenerate(staleGen, 2L, "missing model")
+            vm.requestRegenerate(staleGen, 2L) { "missing model" }
             vm.exportReply(staleGen, 2L)
             vm.answerOption(staleGen, "c-1", "Yes")
             vm.requestAnswerOther(staleGen, "c-1")

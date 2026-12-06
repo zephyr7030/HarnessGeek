@@ -93,6 +93,9 @@ data class ProviderInfo(
     val availableModels: List<ModelSpec> get() = models.filter(ModelSpec::limitsValid)
 }
 
+/** What stops a message from being sent for lack of a model; each has a different place to fix it. */
+enum class NoModelReason { NoProvider, LimitsMissing }
+
 data class AgentInfo(
     val name: String,
     val description: String,
@@ -172,7 +175,15 @@ data class ChatState(
     val waiting: Boolean get() = session?.state == "waiting" || timeline.openQuestion() != null
     val canEditMessage: Boolean get() = !running && !waiting
 
-    val hasModel: Boolean get() = providers.any { provider -> provider.models.any(ModelSpec::limitsValid) }
+    /** Why no model can be chosen, or null when one can. The only derivation of "has a model". */
+    val noModelReason: NoModelReason?
+        get() = when {
+            providers.isEmpty() -> NoModelReason.NoProvider
+            providers.none { provider -> provider.availableModels.isNotEmpty() } -> NoModelReason.LimitsMissing
+            else -> null
+        }
+
+    val hasModel: Boolean get() = noModelReason == null
 
     companion object {
         const val DEFAULT_AGENT = "geek"
@@ -908,13 +919,13 @@ class ChatViewModel internal constructor(
         taskWatchJobs.clear()
     }
 
-    fun requestRegenerate(generation: Int, seq: Long, noModelNotice: String) {
+    fun requestRegenerate(generation: Int, seq: Long, noModelNotice: (NoModelReason) -> String) {
         val current = state.value
         if (generation != current.view || current.running) return
         if (current.hasModel) {
             mutableState.update { it.copy(regeneratingSeq = seq) }
         } else {
-            notice(noModelNotice)
+            current.noModelReason?.let { notice(noModelNotice(it)) }
         }
     }
 

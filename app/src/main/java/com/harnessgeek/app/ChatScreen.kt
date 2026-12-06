@@ -190,10 +190,19 @@ private val WaitingColor: Color @Composable @ReadOnlyComposable get() = if (dark
 private val FailedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFFF87171) else Color(0xFFDC2626)
 private val CompletedColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFF4ADE80) else Color(0xFF16A34A)
 
+/** The message for each reason a model is missing: the one place these strings are chosen. */
+@Composable
+fun noModelTexts(): (NoModelReason) -> String {
+    val noProvider = stringResource(R.string.chat_no_model)
+    val limitsMissing = stringResource(R.string.chat_models_incomplete)
+    return { reason -> if (reason == NoModelReason.NoProvider) noProvider else limitsMissing }
+}
+
 @Composable
 fun ChatRoute(
     viewModel: ChatViewModel,
     openSettings: () -> Unit,
+    openProviders: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -243,7 +252,7 @@ fun ChatRoute(
                         drawerState.swipeFromPage(swipe, drawerWidth.toPx(), ChatDrawerSwipeThreshold.toPx())
                     }
                 },
-                openSettings = openSettings,
+                openProviders = openProviders,
                 openDiff = openDiff,
             )
         }
@@ -272,7 +281,7 @@ private fun ChatPage(
     setModelSheet: (Boolean) -> Unit,
     openMenu: (() -> Unit)?,
     onDrawerSwipe: (ChatSwipe) -> Unit,
-    openSettings: () -> Unit,
+    openProviders: () -> Unit,
     openDiff: (List<Long>) -> Unit,
 ) {
     var renaming by remember(state.conversationKey) { mutableStateOf(false) }
@@ -470,7 +479,7 @@ private fun ChatPage(
                     InputArea(
                         state = state,
                         viewModel = viewModel,
-                        openSettings = openSettings,
+                        openProviders = openProviders,
                         answerFocus = answerFocus,
                         consumedFocusTick = consumedFocusTick,
                         onFocusConsumed = { consumedFocusTick = it },
@@ -570,7 +579,7 @@ private fun EmptyChat(modifier: Modifier) {
 private fun InputArea(
     state: ChatState,
     viewModel: ChatViewModel,
-    openSettings: () -> Unit,
+    openProviders: () -> Unit,
     answerFocus: Int,
     consumedFocusTick: Int,
     onFocusConsumed: (Int) -> Unit,
@@ -635,10 +644,12 @@ private fun InputArea(
             }
         }
     }
-    if (!state.hasModel && state.loaded && !state.waiting) {
-        InputBox(Modifier.clickable(onClick = openSettings)) {
+    val noModelTexts = noModelTexts()
+    val noModelReason = state.noModelReason
+    if (noModelReason != null && state.loaded && !state.waiting) {
+        InputBox(Modifier.clickable(onClick = openProviders)) {
             Text(
-                stringResource(R.string.chat_no_model),
+                noModelTexts(noModelReason),
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
             )
@@ -667,7 +678,6 @@ private fun InputArea(
         else -> state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
             ?: stringResource(R.string.chat_tap_to_send)
     }
-    val noModel = stringResource(R.string.chat_no_model)
     val endEdit = {
         viewModel.cancelEdit()
         input.setTextAndPlaceCursorAtEnd(beforeEdit)
@@ -765,7 +775,7 @@ private fun InputArea(
                                 trailing = Icons.Outlined.ExpandMore,
                                 enabled = !waiting,
                                 // With no model to choose, a sheet would open empty: say why instead.
-                                onClick = { if (state.hasModel) openModelSheet() else viewModel.notice(noModel) },
+                                onClick = { if (state.hasModel) openModelSheet() else noModelReason?.let { viewModel.notice(noModelTexts(it)) } },
                             )
                         }
                     }
