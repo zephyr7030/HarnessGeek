@@ -4,7 +4,7 @@
 
 [English](README.md)
 
-> **状态：早期开发中。** 智能体核心（模型客户端、会话存储、对话循环）已完成，正在接入后台进程和重做界面。暂无发布版本，可以 Star 或 Watch 关注进度。
+> **状态：0.1.0，首个版本。** 包含什么、还缺什么见[更新日志](CHANGELOG.md)。
 
 ## 为什么做它
 
@@ -22,11 +22,11 @@
 |---|---|
 | **脚本与文本** | 读写、精确编辑设备上任意位置的文件，每次修改都记录 diff 供你查看；懂 Shell 和 Magisk 模块。 |
 | **自动化操作手机** | 看屏（控件树加截图）、点按、滑动、输入、按键、启动 App 和 intent；创建并运行带定时、日历规则、事件触发的自动化。 |
-| **修改 APK** | 在手机上反编译、改 smali 或资源、回编、对齐、签名、安装，不需要 JDK。 |
+| **修改 APK** | 在手机上签名、校验、安装 APK，不需要 JDK。反编译和回编（apktool、aapt2、zipalign）在下一个版本提供。 |
 | **联网** | `fetch` 把网页转成 Markdown；搜索服务商做成 skill，没装时用不可见 WebView 走必应。 |
 | **网络** | 网络诊断、抓包、注包。 |
 
-内置工具包：busybox、7-Zip、ripgrep、jq、curl、sqlite3、apktool（含 smali/baksmali）、apksigner、aapt2、zipalign。
+内置工具包：busybox、7-Zip、ripgrep、jq、sqlite3、apksigner。计划加入：curl、apktool（含 smali/baksmali）、aapt2、zipalign。
 
 ## 工作方式
 

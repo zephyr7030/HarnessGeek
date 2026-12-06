@@ -4,7 +4,7 @@
 
 [简体中文](README.zh-CN.md)
 
-> **Status: early development.** The agent core (model clients, session store, turn loop) is in place; daemon integration and the new UI are in progress. There is no release yet — star or watch the repo to follow along.
+> **Status: 0.1.0, first release.** See the [changelog](CHANGELOG.md) for what is in it and what is still missing.
 
 ## Why
 
@@ -22,11 +22,11 @@ Phone AI apps can chat. HarnessGeek can *act*: it is a Magisk / KernelSU / APatc
 |---|---|
 | **Scripts & text** | Read, write and precisely edit files anywhere on the device; every edit is recorded as a diff you can review. Shell and Magisk-module aware. |
 | **Phone automation** | Observe the screen (UI tree + screenshot), tap, swipe, type, press keys, launch apps and intents; create and run automations with timers, calendar rules and event triggers. |
-| **APK patching** | Decompile, edit smali or resources, rebuild, align, sign and install — on the phone, with no JDK. |
+| **APK patching** | Sign, verify and install APKs on the phone, with no JDK. Decompiling and rebuilding (apktool, aapt2, zipalign) are coming in the next release. |
 | **Web** | `fetch` turns pages into Markdown; search providers are skills, with an invisible-WebView Bing fallback. |
 | **Network** | Inspect, diagnose, capture and inject packets. |
 
-Bundled toolkit: busybox, 7-Zip, ripgrep, jq, curl, sqlite3, apktool (with smali/baksmali), apksigner, aapt2, zipalign.
+Bundled toolkit: busybox, 7-Zip, ripgrep, jq, sqlite3, apksigner. Planned: curl, apktool (with smali/baksmali), aapt2, zipalign.
 
 ## How it works
 
