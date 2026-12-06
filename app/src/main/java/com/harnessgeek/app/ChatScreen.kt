@@ -157,6 +157,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -1130,6 +1131,14 @@ private fun InputBox(modifier: Modifier = Modifier, inset: Boolean = true, conte
     ) { content() }
 }
 
+/**
+ * The fill of a control inside the input box (capsules, round buttons). The box is a tinted surface, so
+ * controls take the lowest surface and a hairline: they stand apart in both themes. Accent fills need no edge.
+ */
+@Composable
+private fun Modifier.controlFill(color: Color, accent: Boolean, shape: Shape): Modifier =
+    background(color, shape).let { if (accent) it else it.border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape) }
+
 /** A capsule in the input: on in the theme colour when [selected], a menu or chip otherwise. */
 @Composable
 private fun Pill(
@@ -1154,7 +1163,7 @@ private fun Pill(
     Row(
         modifier
             .clip(shape)
-            .background(if (selected) colors.primaryContainer else colors.surface)
+            .controlFill(if (selected) colors.primaryContainer else colors.surfaceContainerLowest, selected, shape)
             .then(
                 when (role) {
                     Role.Switch -> Modifier.toggleable(value = selected, enabled = enabled, role = role) { onClick() }
@@ -1188,11 +1197,7 @@ private fun RoundButton(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val background = when {
-        filled && enabled -> colors.primary
-        // Inside the input bubble a button stands apart from it, like the capsules beside it.
-        else -> colors.surface
-    }
+    val background = if (filled && enabled) colors.primary else colors.surfaceContainerLowest
     val tint = when {
         filled && enabled -> colors.onPrimary
         enabled -> colors.onSurface
@@ -1202,7 +1207,7 @@ private fun RoundButton(
         Modifier
             .size(InputButtonSize)
             .clip(CircleShape)
-            .background(background)
+            .controlFill(background, filled && enabled, CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, Modifier.size(20.dp), tint = tint) }
