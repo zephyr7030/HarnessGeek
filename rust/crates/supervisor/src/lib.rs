@@ -456,7 +456,10 @@ pub mod process {
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
                     .trim_end_matches(['\r', '\n']);
                 if line == DAEMON_READY_LINE {
+                    // The daemon's wake socket is live (again): a wake that could not be
+                    // forwarded while it was closed has been taken over by the daemon.
                     self.ready = true;
+                    self.app_wake_pending = false;
                 } else if line == DAEMON_WATCH_NETWORK_LINE {
                     self.watch_network = true;
                 } else if let Some(time) = line.strip_prefix(DAEMON_NEXT_DUE_PREFIX) {
@@ -585,6 +588,20 @@ pub mod process {
                 .unwrap();
             assert_eq!(handoff.next_due, Some(120_000));
             assert!(handoff.watch_network);
+        }
+
+        #[test]
+        fn a_ready_daemon_takes_over_an_app_wake_it_missed() {
+            let mut handoff = Handoff {
+                app_wake_pending: true,
+                ..Handoff::default()
+            };
+            handoff
+                .push(format!("{DAEMON_READY_LINE}
+").as_bytes())
+                .unwrap();
+            assert!(handoff.ready);
+            assert!(!handoff.app_wake_pending);
         }
 
         #[test]

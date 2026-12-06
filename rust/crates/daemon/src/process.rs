@@ -429,10 +429,24 @@ impl Daemon {
         // either bumps revision here or gets NotFound in the supervisor and triggers immediate restart.
         let _ = app_wake.take();
         if !self.pusher.begin_idle_shutdown(frontend) {
-            drop(idle);
-            drop(slot);
-            *app_wake = Some(self.bind_wake_socket()?);
-            return Ok(None);
+            match self.bind_wake_socket() {
+                Ok(socket) => {
+                    drop(idle);
+                    drop(slot);
+                    *app_wake = Some(socket);
+                    // The supervisor may have failed to forward an App wake while the socket
+                    // was closed: say the socket is live again, and act on that wake here.
+                    write_startup_line(DAEMON_READY_LINE)?;
+                    self.pusher.app_woke();
+                    return Ok(None);
+                }
+                // Without a wake socket nothing could reach this daemon: exit idle instead of
+                // failing, so the supervisor takes wakes again without crash backoff.
+                Err(error) => eprintln!(
+                    "harnessgeekd: cannot reopen the wake socket, exiting idle: {}",
+                    error.reason
+                ),
+            }
         }
         let host = slot.host.take().expect("idle host is present");
         drop(slot);
