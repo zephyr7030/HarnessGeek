@@ -475,6 +475,40 @@ async fn i9_g03_only_the_two_registered_events_admit_exact_matches() {
 }
 
 #[tokio::test]
+async fn learning_a_transport_for_the_same_interface_does_not_trigger_an_automation() {
+    let (core, persistence) = make_core();
+    save(
+        &core,
+        1,
+        "wifi",
+        true,
+        json!({"type": "event", "name": "network.default_changed", "match": {"transport": "wifi"}}),
+    )
+    .await;
+    let scheduler = AutomationScheduler::new(core, ManualClock::at(&at_minutes(1)));
+    let observe = |interface: &str, transport: Option<&str>| {
+        scheduler.observe_network_default_changed(NetworkDefaultChangedEvent::new(
+            Some(interface.to_owned()),
+            transport.map(str::to_owned),
+        ))
+    };
+    assert_eq!(observe("wlan0", None).await.unwrap(), 0);
+    assert_eq!(observe("wlan0", Some("wifi")).await.unwrap(), 0);
+    assert_eq!(observe("wlan0", None).await.unwrap(), 0);
+    assert_eq!(
+        persistence
+            .snapshot()
+            .last_default_network
+            .unwrap()
+            .transport
+            .as_deref(),
+        Some("wifi")
+    );
+    assert_eq!(observe("wlan1", Some("wifi")).await.unwrap(), 1);
+    settled(&persistence, 1).await;
+}
+
+#[tokio::test]
 async fn i9_g08_busy_event_arrivals_are_dropped_not_queued() {
     let (core, persistence) = make_core();
     let wifi = save(

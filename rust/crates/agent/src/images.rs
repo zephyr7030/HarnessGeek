@@ -137,8 +137,9 @@ pub(crate) fn resolve_blob(blobs: &Path, vision: bool, name: &str) -> Part {
     let extension = Path::new(name)
         .extension()
         .and_then(|extension| extension.to_str())
-        .filter(|_| !name.starts_with(UPLOAD_PREFIX));
-    let media_type = match extension {
+        .filter(|_| !name.starts_with(UPLOAD_PREFIX))
+        .map(str::to_ascii_lowercase);
+    let media_type = match extension.as_deref() {
         Some("png") => Some("image/png"),
         Some("jpg" | "jpeg") => Some("image/jpeg"),
         Some("webp") => Some("image/webp"),

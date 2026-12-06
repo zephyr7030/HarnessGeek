@@ -216,17 +216,7 @@ impl Daemon {
         if reason == DaemonStart::Wake {
             self.pusher.app_woke();
         }
-        let pusher = Arc::clone(&self.pusher);
-        let alarm = Arc::clone(&self.alarm);
-        let _app_wake = ActiveWakeSocket::bind(
-            &self.base,
-            Arc::clone(&self.recycle),
-            move |wake| match wake {
-                DAEMON_APP_WAKE => pusher.app_woke(),
-                DAEMON_ALARM_WAKE => alarm.wake(),
-                _ => (),
-            },
-        )?;
+        let mut app_wake = Some(self.bind_wake_socket()?);
         watch_modules(&self.module_root, Arc::clone(&self.recycle))?;
         let mut wake_lock = WakeLock::new(self.identity);
         let daemon = Arc::downgrade(&self);
@@ -277,7 +267,13 @@ impl Daemon {
             let expiry = self.refresh_file_expiry(&agent);
             self.maintain_host();
             self.connect_frontend();
-            let alarm_processed = self.alarm.take_processed();
+            let alarm_available = self
+                .slot()
+                .host
+                .as_ref()
+                .is_some_and(MagiskHost::wake_alarm_ready);
+            let alarm_processed = self.alarm.take_processed()
+                || (!alarm_available && self.alarm.acknowledge_unhandled());
             let (revision, lifecycle, grace) = self.lifecycle_activity();
             wake_lock.set(!lifecycle.reasons.is_empty());
             if last_lifecycle.as_ref() != Some(&lifecycle) {
@@ -289,17 +285,12 @@ impl Daemon {
             }
             let now = Duration::from_millis(BoottimeClock.boot_millis()?);
             if let Some((front, runtime)) = idle.observe(now, revision, grace) {
-                if let Some(next_due) = self.try_idle_exit(front, runtime) {
+                if let Some(next_due) = self.try_idle_exit(front, runtime, &mut app_wake)? {
                     return Ok(next_due);
                 }
                 idle.restart(now, (front, runtime));
             }
             let idle_remaining = idle.remaining(now, grace);
-            let alarm_available = self
-                .slot()
-                .host
-                .as_ref()
-                .is_some_and(MagiskHost::wake_alarm_ready);
             let next_maintenance_due = crate::maintenance_due_ms(expiry, alarm_available);
             if next_maintenance_due != maintenance_due {
                 if let Some(due) = next_maintenance_due {
@@ -395,23 +386,53 @@ impl Daemon {
         }
     }
 
-    fn try_idle_exit(&self, frontend: u64, runtime: u64) -> Option<IdleHandoff> {
+    fn bind_wake_socket(&self) -> Result<ActiveWakeSocket, DomainError> {
+        let pusher = Arc::clone(&self.pusher);
+        let alarm = Arc::clone(&self.alarm);
+        ActiveWakeSocket::bind(
+            &self.base,
+            Arc::clone(&self.recycle),
+            move |wake| match wake {
+                DAEMON_APP_WAKE => pusher.app_woke(),
+                DAEMON_ALARM_WAKE => alarm.wake(),
+                _ => (),
+            },
+        )
+    }
+
+    fn try_idle_exit(
+        &self,
+        frontend: u64,
+        runtime: u64,
+        app_wake: &mut Option<ActiveWakeSocket>,
+    ) -> Result<Option<IdleHandoff>, DomainError> {
         let mut slot = self.slot();
-        let host = slot.host.as_ref()?;
+        let Some(host) = slot.host.as_ref() else {
+            return Ok(None);
+        };
         let (idle, watch_network) = match host.lock_idle(runtime) {
-            Ok(idle) => idle?,
+            Ok(Some(idle)) => idle,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 eprintln!("harnessgeekd: cannot confirm idle exit: {}", error.reason);
-                return None;
+                return Ok(None);
             }
         };
         if self
             .agent
             .get()
             .is_some_and(|agent| agent.keeps_daemon_active())
-            || !self.pusher.begin_idle_shutdown(frontend)
         {
-            return None;
+            return Ok(None);
+        }
+        // Close the wake socket before checking frontend revision so any concurrent App wake
+        // either bumps revision here or gets NotFound in the supervisor and triggers immediate restart.
+        let _ = app_wake.take();
+        if !self.pusher.begin_idle_shutdown(frontend) {
+            drop(idle);
+            drop(slot);
+            *app_wake = Some(self.bind_wake_socket()?);
+            return Ok(None);
         }
         let host = slot.host.take().expect("idle host is present");
         drop(slot);
@@ -436,10 +457,10 @@ impl Daemon {
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
         drop(idle);
-        Some(IdleHandoff {
+        Ok(Some(IdleHandoff {
             next_due,
             watch_network,
-        })
+        }))
     }
 
     /// Activates the host when its retry is due and observes an active host's facts.

@@ -252,7 +252,7 @@ pub(super) fn from_status(
     error.retry_after = header("retry-after-ms")
         .and_then(|value| value.trim().parse::<f64>().ok())
         .filter(|millis| millis.is_finite() && *millis >= 0.0)
-        .map(|millis| Duration::from_secs_f64(millis / 1000.0))
+        .and_then(|millis| Duration::try_from_secs_f64(millis / 1000.0).ok())
         .or_else(|| header("retry-after").and_then(retry_after));
     error.never_ran = matches!(status, 429 | 503 | 529);
     error
@@ -262,7 +262,9 @@ pub(super) fn from_status(
 fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<f64>() {
-        return (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds));
+        return (seconds.is_finite() && seconds >= 0.0)
+            .then(|| Duration::try_from_secs_f64(seconds).ok())
+            .flatten();
     }
     let at = http_date(value)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();

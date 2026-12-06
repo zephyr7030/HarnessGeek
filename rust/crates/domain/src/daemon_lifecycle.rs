@@ -10,8 +10,9 @@ pub const DAEMON_MAINTENANCE_DUE_PREFIX: &str = "maintenance_due_ms=";
 pub const SUPERVISOR_ALARM_ENV: &str = "HARNESSGEEK_SUPERVISOR_ALARM";
 pub const DAEMON_APP_WAKE: u8 = 1;
 pub const DAEMON_ALARM_WAKE: u8 = 2;
-/// Linux rtnetlink multicast group IDs for link, IPv4 route and IPv6 route notifications.
-pub const ROUTE_NOTIFICATION_GROUPS: [u32; 3] = [1, 7, 11];
+/// Linux rtnetlink groups for link, IPv4 route/rule and IPv6 route/rule notifications.
+/// Android can switch the default by changing policy rules while both route tables stay intact.
+pub const ROUTE_NOTIFICATION_GROUPS: [u32; 5] = [1, 7, 8, 11, 19];
 
 pub fn route_notification_mask() -> u32 {
     ROUTE_NOTIFICATION_GROUPS

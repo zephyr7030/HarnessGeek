@@ -6,13 +6,11 @@ APK="$MODDIR/frontend.apk"
 [ -f "$APK" ] || exit 0
 PACKAGE=$(cat "$MODDIR/frontend.package") || exit 1
 WANTED=$(sed -n 's/^versionCode=//p' "$MODDIR/module.prop")
-INSTALLED=$(pm list packages --show-versioncode "$PACKAGE" 2>/dev/null | sed -n "s/^package:$PACKAGE versionCode:\([0-9]*\)\$/\1/p")
+ESCAPED_PACKAGE=$(printf '%s\n' "$PACKAGE" | sed 's/\./\\./g')
+INSTALLED=$(pm list packages --show-versioncode "$PACKAGE" 2>/dev/null | sed -n "s/^package:$ESCAPED_PACKAGE versionCode:\([0-9]*\)\$/\1/p")
 if [ -z "$WANTED" ] || [ "$INSTALLED" != "$WANTED" ]; then
-    # The package installer reads the APK from shell storage, which it can always reach.
-    STAGED=/data/local/tmp/harnessgeek-frontend.apk
-    cp "$APK" "$STAGED" && chmod 0644 "$STAGED" && pm install -r "$STAGED"
-    STATUS=$?
-    rm -f "$STAGED"
-    [ "$STATUS" -eq 0 ] || exit "$STATUS"
+    # Stream directly to pm install so parallel module boots never collide in /data/local/tmp.
+    SIZE=$(wc -c < "$APK" | tr -d '[:space:]')
+    pm install -r -S "$SIZE" < "$APK" || exit $?
 fi
 exec "$MODDIR/bin/harnessgeekd" --grant-frontend-notifications

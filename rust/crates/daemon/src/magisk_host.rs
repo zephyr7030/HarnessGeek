@@ -415,7 +415,9 @@ impl MagiskHost {
             host_control,
         )
         .with_screen_queue(screen_queue)
-        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::default()));
+        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::new(
+            helper_port,
+        )));
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()

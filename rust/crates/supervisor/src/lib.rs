@@ -181,7 +181,11 @@ pub mod process {
             match outcome {
                 Ok((status, protocol)) if status.code() == Some(i32::from(DAEMON_IDLE_EXIT)) => {
                     backoff = RestartBackoff::default();
-                    reason = wait_for_wake(&mut sources, &canonical_base, protocol);
+                    reason = if protocol.app_wake_pending {
+                        DaemonStart::Wake
+                    } else {
+                        wait_for_wake(&mut sources, &canonical_base, protocol)
+                    };
                     continue;
                 }
                 Ok((status, _)) => {
@@ -335,15 +339,15 @@ pub mod process {
                     }
                 }
                 Ok(Signal::App) => {
-                    if let Err(error) = forward_wake(base, DAEMON_APP_WAKE)
-                        && !matches!(
+                    if let Err(error) = forward_wake(base, DAEMON_APP_WAKE) {
+                        if matches!(
                             error.kind(),
-                            io::ErrorKind::NotFound
-                                | io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::WouldBlock
-                        )
-                    {
-                        log_error(base, "cannot forward App wake", &error);
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) {
+                            handoff.app_wake_pending = true;
+                        } else if error.kind() != io::ErrorKind::WouldBlock {
+                            log_error(base, "cannot forward App wake", &error);
+                        }
                     }
                 }
                 Ok(Signal::Alarm) => {
@@ -351,10 +355,12 @@ pub mod process {
                     awaiting_ready = true;
                     if let Err(error) = forward_wake(base, DAEMON_ALARM_WAKE) {
                         log_error(base, "cannot forward alarm wake", &error);
-                        // The live socket can disappear during a normal idle exit.
+                        // The live socket can disappear during a normal idle exit or fill briefly.
                         if !matches!(
                             error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                            io::ErrorKind::NotFound
+                                | io::ErrorKind::ConnectionRefused
+                                | io::ErrorKind::WouldBlock
                         ) {
                             return Err(error);
                         }
@@ -368,6 +374,7 @@ pub mod process {
             }
             if std::mem::take(&mut handoff.ready) {
                 awaiting_ready = false;
+                handoff.rearm = true;
                 sources.watch_network(false)?;
             }
             if !awaiting_ready && handoff.rearm {
@@ -428,6 +435,7 @@ pub mod process {
         rearm: bool,
         next_due: Option<i64>,
         watch_network: bool,
+        app_wake_pending: bool,
         line: Vec<u8>,
     }
 

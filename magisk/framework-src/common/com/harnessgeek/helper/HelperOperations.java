@@ -105,6 +105,9 @@ final class HelperOperations implements NotificationSink {
                 case "network_dns":
                     requireKeys(request);
                     return success(NetworkFramework.dnsServers());
+                case "network_default":
+                    requireKeys(request);
+                    return success(NetworkFramework.defaultNetwork());
                 case "image_transform":
                     requireKeys(request, "source", "output", "region");
                     return success(VisualFramework.transform(
@@ -373,7 +376,7 @@ final class HelperOperations implements NotificationSink {
 
     private static String bounded(String value, int maxBytes) throws HelperException {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (value.indexOf(' ') >= 0 || bytes.length > maxBytes) {
+        if (value.indexOf('\0') >= 0 || bytes.length > maxBytes) {
             throw new HelperException("INVALID_ARGUMENT");
         }
         return value;

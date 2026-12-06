@@ -107,7 +107,7 @@ impl AgentHost {
         text: String,
         attachments: Vec<String>,
     ) -> Result<Value, DomainError> {
-        let live = self.open(id)?;
+        let _ = self.open(id)?;
         let blobs = self.sessions.blobs(id);
         for name in &attachments {
             // An upload in the session's blobs, or a file on the phone named by its full path.
@@ -122,10 +122,6 @@ impl AgentHost {
                     "an attachment was not uploaded or no longer exists",
                 ));
             }
-        }
-        if let Some(control) = lock(&live.run).as_ref() {
-            control.interject(text, attachments);
-            return Ok(json!({"accepted": true}));
         }
         self.start(
             id,
@@ -279,8 +275,7 @@ impl AgentHost {
 
     /// The one way a run starts: under the run lock, switches to `model`, voids the records
     /// after `rewind_to`, appends `record`, and runs the turn. A new message needs a session
-    /// that, once the rewind applies, is not waiting for an answer. Nothing changes unless the
-    /// run is accepted.
+    /// that is not waiting for an answer. Nothing changes unless the run is accepted.
     fn begin(
         self: &Arc<Self>,
         id: &UuidV4,
@@ -291,7 +286,19 @@ impl AgentHost {
         let live = self.open(id)?;
         let (control, config) = {
             let mut run = lock(&live.run);
-            if run.is_some() {
+            if let Some(existing) = run.as_ref() {
+                if rewind_to.is_none()
+                    && model.is_none()
+                    && let Some(contract::RecordBody::User {
+                        text,
+                        attachments,
+                        source: UserSource::User,
+                        ..
+                    }) = record
+                {
+                    existing.interject(text, attachments);
+                    return Ok(json!({"accepted": true}));
+                }
                 return Err(DomainError::new(
                     ErrorCode::RevisionConflict,
                     "a turn is already running; interject instead",
@@ -309,7 +316,31 @@ impl AgentHost {
                 &record,
                 Some(contract::RecordBody::User { source, .. }) if *source != UserSource::Answer
             );
-            if opens_turn && runner::session_state(&kept) != SessionState::Idle {
+            if let Some(contract::RecordBody::User {
+                source: UserSource::Answer,
+                answers_call,
+                ..
+            }) = &record
+            {
+                match runner::session_state(&kept) {
+                    SessionState::Waiting { call_id }
+                        if answers_call.as_ref() == Some(&call_id) => {}
+                    _ => {
+                        return Err(DomainError::new(
+                            ErrorCode::StaleReference,
+                            "that question is no longer open",
+                        ));
+                    }
+                }
+            }
+            if opens_turn
+                && (runner::session_state(&kept) != SessionState::Idle
+                    || (rewind_to.is_some()
+                        && matches!(
+                            runner::session_state(transcript.records()),
+                            SessionState::Waiting { .. }
+                        )))
+            {
                 return Err(DomainError::new(
                     ErrorCode::RevisionConflict,
                     "the session is waiting for an answer",
@@ -326,7 +357,7 @@ impl AgentHost {
                 self.resolve_turn_config(meta, saved.as_ref())
             };
             if let Err(error) = &config
-                && error.reason == MISSING_SESSION_AGENT
+                && (rewind_to.is_some() || error.reason == MISSING_SESSION_AGENT)
             {
                 return Err(error.clone());
             }
@@ -403,7 +434,32 @@ impl AgentHost {
         self.sessions_changed();
         let host = Arc::clone(self);
         self.reactor.spawn(async move {
-            let permit = Arc::clone(&host.slots).acquire_owned().await;
+            let mut slot_guard = RunSlotGuard::new(Arc::clone(&host), Arc::clone(&live));
+            let permit = tokio::select! {
+                permit = Arc::clone(&host.slots).acquire_owned() => permit,
+                () = control.wait_stop() => {
+                    let mut run = lock(&live.run);
+                    let mut transcript = lock(&live.transcript);
+                    if let Ok(record) = transcript.append(
+                        runner::now_ms(),
+                        None,
+                        contract::RecordBody::TurnEnd {
+                            status: contract::TurnEndStatus::Stopped,
+                            error: None,
+                            cause: None,
+                        },
+                    ) {
+                        host.emit_record(&id, record);
+                    }
+                    *lock(&live.running) = false;
+                    *run = None;
+                    drop(transcript);
+                    drop(run);
+                    slot_guard.disarm();
+                    host.sessions_changed();
+                    return;
+                }
+            };
             *lock(&live.running) = true;
             host.sessions_changed();
             let mut control = control;
@@ -527,6 +583,7 @@ impl AgentHost {
                 *lock(&live.running) = false;
                 *run = None;
             }
+            slot_guard.disarm();
             host.sessions_changed();
         });
     }
@@ -878,6 +935,7 @@ impl AgentHost {
         let host = Arc::clone(self);
         let id = id.clone();
         self.reactor.spawn(async move {
+            let mut slot_guard = RunSlotGuard::new(Arc::clone(&host), Arc::clone(&live));
             let done = host.compact_now(&id, &live, &control, &config).await;
             let pending = {
                 let mut run = lock(&live.run);
@@ -886,12 +944,15 @@ impl AgentHost {
                     .map(|control| control.take_pending().0)
                     .unwrap_or_default()
             };
+            slot_guard.disarm();
             if let Err(error) = done {
                 host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
             }
             host.sessions_changed();
             for item in pending {
-                let _ = host.send(&id, item.text, item.attachments);
+                if let Err(error) = host.send(&id, item.text, item.attachments) {
+                    host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                }
             }
         });
         Ok(json!({"accepted": true}))
@@ -1278,6 +1339,39 @@ fn trim_title(text: &str) -> String {
                 )
         })
         .to_owned()
+}
+
+struct RunSlotGuard {
+    host: Arc<AgentHost>,
+    live: Arc<Live>,
+    armed: bool,
+}
+
+impl RunSlotGuard {
+    fn new(host: Arc<AgentHost>, live: Arc<Live>) -> Self {
+        Self {
+            host,
+            live,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RunSlotGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut run = lock(&self.live.run);
+        *lock(&self.live.running) = false;
+        *run = None;
+        drop(run);
+        self.host.sessions_changed();
+    }
 }
 
 fn not_running() -> DomainError {

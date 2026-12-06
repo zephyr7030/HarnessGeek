@@ -12,8 +12,9 @@
 
 use contract::{
     CaptureId, DiagnosticOutcome, DnsEntry, ErrorCode, FileTarget, FileTargetType,
-    InterfaceAddress, InterfaceEntry, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope,
-    PacketInjectResult, RouteEntry, SocketEntry, SocketProtocol,
+    FrameworkDefaultNetwork, InterfaceAddress, InterfaceEntry, NetworkDiagnoseInput,
+    NetworkDiagnoseResult, NetworkScope, PacketInjectResult, RouteEntry, SocketEntry,
+    SocketProtocol,
 };
 use domain::DomainError;
 use runtime::{
@@ -1369,17 +1370,39 @@ pub fn native_default_event_from_lookups(
     Ok(NetworkDefaultChangedEvent::new(None, None))
 }
 
+/// Enriches a kernel-verified default-network observation with framework transport when the
+/// helper names the same interface; helper failures remain non-fatal so kernel route facts stand.
+pub fn enrich_native_default_transport(
+    observed: &mut NetworkDefaultChangedEvent,
+    lookup_framework: impl FnOnce() -> Result<FrameworkDefaultNetwork, DomainError>,
+) -> Option<DomainError> {
+    let interface = observed.network_id.as_ref()?;
+    match lookup_framework() {
+        Ok(framework) => {
+            if framework.interface_name.as_ref() == Some(interface) {
+                observed.transport = framework.transport;
+            }
+            None
+        }
+        Err(error) => Some(error),
+    }
+}
+
 #[cfg(unix)]
-fn observe_native_default() -> Result<NetworkDefaultChangedEvent, DomainError> {
+fn observe_native_default(
+    helper: &crate::android::HelperPort,
+) -> Result<(NetworkDefaultChangedEvent, Option<DomainError>), DomainError> {
     let links = MagiskNetworkSource::dump(RTM_GETLINK)?;
     let addresses = MagiskNetworkSource::dump(RTM_GETADDR)?;
     if links.truncated || addresses.truncated {
         return Err(io_error("native default route observation is incomplete"));
     }
     let links = link_facts(&links.bytes, &addresses.bytes)?;
-    native_default_event_from_lookups(&links, |target| {
+    let mut observed = native_default_event_from_lookups(&links, |target| {
         Ok(MagiskNetworkSource::exchange(&netlink_route_lookup_request(target), true)?.bytes)
-    })
+    })?;
+    let transport_error = enrich_native_default_transport(&mut observed, || helper.default_network());
+    Ok((observed, transport_error))
 }
 
 #[cfg(unix)]
@@ -1412,8 +1435,14 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
 }
 
 #[cfg(unix)]
-fn run_route_observer(socket: OwnedFd, mut stop: UnixStream, ingress: NetworkDefaultEventIngress) {
+fn run_route_observer(
+    socket: OwnedFd,
+    mut stop: UnixStream,
+    ingress: NetworkDefaultEventIngress,
+    helper: crate::android::HelperPort,
+) {
     let mut notification = [0u8; 8192];
+    let mut last_error = None;
     let mut descriptors = [
         libc::pollfd {
             fd: socket.as_raw_fd(),
@@ -1442,22 +1471,68 @@ fn run_route_observer(socket: OwnedFd, mut stop: UnixStream, ingress: NetworkDef
         if descriptors[0].revents == 0 {
             continue;
         }
-        let count = unsafe {
-            libc::recv(
-                socket.as_raw_fd(),
-                notification.as_mut_ptr().cast(),
-                notification.len(),
-                0,
-            )
-        };
-        if count < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+        let mut drained = false;
+        loop {
+            let count = unsafe {
+                libc::recv(
+                    socket.as_raw_fd(),
+                    notification.as_mut_ptr().cast(),
+                    notification.len(),
+                    libc::MSG_DONTWAIT,
+                )
+            };
+            if count > 0 {
+                drained = true;
+                continue;
+            }
+            if count == 0 {
+                eprintln!("harnessgeekd: default network route observer closed");
+                return;
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                break;
+            }
+            match error.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ENOBUFS) => {
+                    drained = true;
+                    if last_error.as_deref() != Some("route notification buffer overflow") {
+                        eprintln!("harnessgeekd: route notification buffer overflow; resyncing");
+                        last_error = Some("route notification buffer overflow");
+                    }
+                    break;
+                }
+                _ => {
+                    eprintln!("harnessgeekd: default network route observer failed: {error}");
+                    return;
+                }
+            }
+        }
+        if !drained {
             continue;
         }
-        if count <= 0 {
-            return;
-        }
-        if let Ok(observed) = observe_native_default() {
-            let _ = ingress.observe(observed);
+        match observe_native_default(&helper).and_then(|(observed, transport_error)| {
+            ingress.observe(observed)?;
+            Ok(transport_error)
+        }) {
+            Ok(Some(error)) if last_error.as_ref() != Some(&error.reason) => {
+                eprintln!(
+                    "harnessgeekd: cannot classify default network transport: {}",
+                    error.reason
+                );
+                last_error = Some(error.reason);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => last_error = None,
+            Err(error) if last_error.as_ref() != Some(&error.reason) => {
+                eprintln!(
+                    "harnessgeekd: cannot observe the default network: {}",
+                    error.reason
+                );
+                last_error = Some(error.reason);
+            }
+            Err(_) => {}
         }
     }
 }
@@ -1468,13 +1543,23 @@ struct NativeRouteObserver {
     thread: JoinHandle<()>,
 }
 
-/// The Magisk Runtime fallback when no authenticated APK companion owns the Android callback.
-/// One netlink subscription watches link and v4/v6 route groups; each notification triggers a
-/// bounded fresh dump, while the shared event plane owns baseline, equality and saturation.
-#[derive(Default)]
+/// Netlink signals when to recheck the default route. The root framework helper classifies the
+/// transport when Android identifies the same interface.
 pub struct NativeNetworkDefaultEventSource {
     #[cfg(unix)]
     observer: Mutex<Option<(NetworkDefaultSourceRegistration, NativeRouteObserver)>>,
+    #[cfg(unix)]
+    helper: crate::android::HelperPort,
+}
+
+#[cfg(unix)]
+impl NativeNetworkDefaultEventSource {
+    pub(crate) fn new(helper: crate::android::HelperPort) -> Self {
+        Self {
+            observer: Mutex::new(None),
+            helper,
+        }
+    }
 }
 
 impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
@@ -1504,12 +1589,20 @@ impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
                 ));
             }
             let socket = open_route_observer()?;
-            ingress.observe(observe_native_default()?)?;
+            let (observed, transport_error) = observe_native_default(&self.helper)?;
+            if let Some(error) = transport_error {
+                eprintln!(
+                    "harnessgeekd: cannot classify default network transport: {}",
+                    error.reason
+                );
+            }
+            ingress.observe(observed)?;
             let (stop_owner, stop_thread) = UnixStream::pair()
                 .map_err(|_| io_error("native route observer stop channel is unavailable"))?;
+            let helper = self.helper.clone();
             let thread = std::thread::Builder::new()
                 .name("harnessgeek-network-default".to_owned())
-                .spawn(move || run_route_observer(socket, stop_thread, ingress))
+                .spawn(move || run_route_observer(socket, stop_thread, ingress, helper))
                 .map_err(|_| io_error("native route observer thread is unavailable"))?;
             *observer = Some((
                 registration.clone(),

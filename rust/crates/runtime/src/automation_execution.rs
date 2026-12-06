@@ -229,13 +229,26 @@ where
     ) -> Result<Vec<AutomationAdmission>, DomainError> {
         let now_ms = crate::core::history_millis(&timestamp)?;
         self.state_transition(now_ms, |state, capability| {
-            if state.last_default_network.as_ref() == Some(&observed) {
+            let previous = state.last_default_network.as_ref();
+            if previous.is_some_and(|previous| {
+                previous == &observed
+                    || (observed.network_id.is_some()
+                        && previous.network_id == observed.network_id
+                        && observed.transport.is_none())
+            }) {
                 return Ok((Vec::new(), false));
             }
-            let previous = state.last_default_network.replace(observed);
+            // An older baseline or a transition between Android and the kernel may only
+            // identify the interface. Learning its transport alone is metadata refinement.
+            let changed = previous.is_some_and(|previous| {
+                observed.network_id.is_none()
+                    || previous.network_id != observed.network_id
+                    || previous.transport.is_some()
+            });
+            state.last_default_network = Some(observed);
             let event = crate::NETWORK_DEFAULT_CHANGED_EVENT;
             let mut admissions = Vec::new();
-            if previous.is_some() {
+            if changed {
                 let candidates = state
                     .automations
                     .iter()

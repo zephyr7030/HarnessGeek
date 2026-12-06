@@ -8,16 +8,16 @@
 
 use contract::{
     Availability, CapabilityState, DiagnosticOutcome, ErrorCode, FileTarget, FileTargetType,
-    GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, RuntimeReadiness,
-    UuidV4,
+    FrameworkDefaultNetwork, GrantFacts, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope,
+    RuntimeReadiness, UuidV4,
 };
 use daemon::network::{
     CaptureActivation, CaptureBackend, CaptureDevice, CaptureLimits, CaptureProgress,
     CaptureRegistry, CaptureStep, DEFAULT_NETWORK_PROBES, LinkFacts, NativeNetworkPort,
     NetworkHostSource, RouteChoice, SOCKET_TABLES, SourceDump, complete_prefix,
-    dns_servers_from_snapshot, interface_entries, link_facts, looked_up_route,
-    native_default_event_from_lookups, parse_sockets, reply_is_complete, route_entries,
-    route_prefix, socket_protocol_for_table,
+    dns_servers_from_snapshot, enrich_native_default_transport, interface_entries, link_facts,
+    looked_up_route, native_default_event_from_lookups, parse_sockets, reply_is_complete,
+    route_entries, route_prefix, socket_protocol_for_table,
 };
 use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -2131,6 +2131,46 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
         .code,
         ErrorCode::IoError,
     );
+
+    // Helper transport failure degrades to transport=None while preserving kernel network_id.
+    let mut with_helper_error = native_default_event_from_lookups(&links, |_| {
+        Ok(route_lookup_reply([1, 1, 1, 1], 2, Some([192, 0, 2, 1])))
+    })
+    .expect("default route");
+    let err = enrich_native_default_transport(&mut with_helper_error, || {
+        Err(DomainError::new(
+            ErrorCode::IoError,
+            "framework helper unavailable",
+        ))
+    });
+    assert!(err.is_some());
+    assert_eq!(with_helper_error.network_id.as_deref(), Some("wlan0"));
+    assert_eq!(with_helper_error.transport, None);
+
+    // Matching interface applies transport; mismatched interface ignores stale helper transport.
+    let mut matching = with_helper_error.clone();
+    assert!(
+        enrich_native_default_transport(&mut matching, || {
+            Ok(FrameworkDefaultNetwork {
+                interface_name: Some("wlan0".into()),
+                transport: Some("wifi".into()),
+            })
+        })
+        .is_none()
+    );
+    assert_eq!(matching.transport.as_deref(), Some("wifi"));
+
+    let mut mismatched = with_helper_error;
+    assert!(
+        enrich_native_default_transport(&mut mismatched, || {
+            Ok(FrameworkDefaultNetwork {
+                interface_name: Some("rmnet0".into()),
+                transport: Some("cellular".into()),
+            })
+        })
+        .is_none()
+    );
+    assert_eq!(mismatched.transport, None);
 }
 
 #[test]

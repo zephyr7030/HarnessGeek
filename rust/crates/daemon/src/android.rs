@@ -224,6 +224,22 @@ impl HelperPort {
             .request(&serde_json::json!({"operation": "network_dns"}))
     }
 
+    pub(crate) fn default_network(&self) -> Result<contract::FrameworkDefaultNetwork, DomainError> {
+        let result = self
+            .0
+            .acquire(None)?
+            .connection
+            .request(&serde_json::json!({
+                "operation": contract::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
+            }))?;
+        serde_json::from_value(result).map_err(|error| DomainError {
+            code: ErrorCode::ProtocolIncompatible,
+            reason: "invalid framework default-network response",
+            os_error: None,
+            peer_reason: Some(error.to_string()),
+        })
+    }
+
     /// Encodes the image at [source] as the bounded JPEG at [output], cropped to [region].
     pub(crate) fn image_transform(
         &self,

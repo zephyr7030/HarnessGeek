@@ -1,5 +1,10 @@
 SKIPUNZIP=0
 
+[ "$ARCH" = "arm64" ] || abort "! HarnessGeek only supports arm64-v8a devices (got: ${ARCH:-unknown})"
+if [ -n "$API" ] && { [ "$API" -lt 33 ] || [ "$API" -gt 37 ]; }; then
+    abort "! HarnessGeek requires Android 13-17 (API 33-37, got: $API)"
+fi
+
 # APatch and KernelSU both report a Magisk version for compatibility, so each is asked for itself
 # first and Magisk answers only for an installer that claims to be neither.
 if [ "${APATCH:-false}" = "true" ]; then

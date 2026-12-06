@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 
 pub(crate) struct AlarmDelivery {
     fired: Notify,
+    pending: AtomicBool,
     processed: AtomicBool,
     recycle: Arc<Recycle>,
 }
@@ -19,17 +20,25 @@ impl AlarmDelivery {
     pub(crate) fn new(recycle: Arc<Recycle>) -> Self {
         Self {
             fired: Notify::new(),
+            pending: AtomicBool::new(false),
             processed: AtomicBool::new(false),
             recycle,
         }
     }
 
     pub(crate) fn wake(&self) {
+        self.pending.store(true, Ordering::Release);
         self.fired.notify_one();
+        self.recycle.changed();
     }
 
     pub(crate) fn take_processed(&self) -> bool {
         self.processed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Releases a supervisor wake that arrived while no scheduler is active to consume it.
+    pub(crate) fn acknowledge_unhandled(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -73,6 +82,7 @@ impl AutomationWakeProjection for SupervisorAlarmWake {
     fn wait(&self) -> PortFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
             self.delivery.fired.notified().await;
+            self.delivery.pending.store(false, Ordering::Release);
             self.acknowledge.store(true, Ordering::Release);
             Ok(())
         })

@@ -38,3 +38,8 @@ yaml_serde = "=0.10.7"
 similar = "=3.2.1"
 htmd = "=0.7.0"
 rcgen = { version = "=0.14.5", default-features = false, features = ["ring"] }
+
+[profile.release]
+strip = "symbols"
+lto = "fat"
+codegen-units = 1

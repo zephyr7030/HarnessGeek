@@ -952,6 +952,13 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
         .to_owned();
     call("chat.send", json!({"id": id, "text": "ask twice"})).unwrap();
     wait_idle(&host);
+    let before_edit = call("session.snapshot", json!({"id": id})).unwrap();
+    let refused = call("chat.edit", json!({"id": id, "seq": 1, "text": "replacement"})).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RevisionConflict);
+    assert_eq!(
+        call("session.snapshot", json!({"id": id})).unwrap(),
+        before_edit
+    );
     let question = SessionNotification {
         session_id: UuidV4::parse(id.clone()).unwrap(),
         kind: SessionNotificationKind::Question,
@@ -1195,6 +1202,15 @@ fn a_refused_regeneration_keeps_the_model() {
         .find(|record| record["body"]["kind"] == "assistant")
         .unwrap()["seq"]
         .clone();
+    let before = call("session.snapshot", json!({"id": id})).unwrap();
+    let refused = call(
+        "chat.regenerate",
+        json!({"id": id, "seq": reply, "model": "ds/deleted"}),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotFound);
+    assert_eq!(call("session.snapshot", json!({"id": id})).unwrap(), before);
+
     call("chat.send", json!({"id": id, "text": "two"})).unwrap();
     let refused = call(
         "chat.regenerate",
