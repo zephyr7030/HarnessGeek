@@ -869,6 +869,11 @@ private fun InWindowModelSheet(
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     BottomSheetDefaults.DragHandle()
                 }
+                val recent = state.recentModels
+                val choose = { reference: String ->
+                    viewModel.chooseModel(reference)
+                    onDismiss()
+                }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
                         item { SheetHeader(stringResource(R.string.chat_agent)) }
@@ -888,26 +893,36 @@ private fun InWindowModelSheet(
                                 }
                             }
                         }
-                        item { SheetHeader(stringResource(R.string.chat_model)) }
+                        if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
+                    }
+                    if (recent.isNotEmpty()) {
+                        item { SheetHeader(stringResource(R.string.chat_model_recent)) }
+                        items(recent, key = { "recent/$it" }) { reference ->
+                            val (provider, name) = reference.split('/', limit = 2)
+                            SheetModelRow(name, provider, reference == state.modelRef) { choose(reference) }
+                        }
+                        item { SheetHeader(stringResource(R.string.chat_model_all)) }
                     }
                     state.providers.forEach { provider ->
                         items(provider.availableModels, key = { "${provider.name}/${it.name}" }) { model ->
                             val reference = "${provider.name}/${model.name}"
-                            ListItem(
-                                headlineContent = { Text(model.name) },
-                                supportingContent = { Text(provider.name) },
-                                trailingContent = { if (reference == state.modelRef) Icon(Icons.Outlined.Check, null) },
-                                modifier = Modifier.clickable {
-                                    viewModel.chooseModel(reference)
-                                    onDismiss()
-                                },
-                            )
+                            SheetModelRow(model.name, provider.name, reference == state.modelRef) { choose(reference) }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SheetModelRow(name: String, provider: String, selected: Boolean, choose: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(name) },
+        supportingContent = { Text(provider) },
+        trailingContent = { if (selected) Icon(Icons.Outlined.Check, null) },
+        modifier = Modifier.clickable(onClick = choose),
+    )
 }
 
 /** The round keys' size, and the gap that keeps them off the capsule's edge. */

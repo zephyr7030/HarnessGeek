@@ -186,8 +186,29 @@ data class ChatState(
 
     val hasModel: Boolean get() = noModelReason == null
 
+    /**
+     * The models the latest conversations used, newest first, for the top of the model sheet
+     * once more than [RECENT_THRESHOLD] models are offered (ui.md §2.2). Read from the
+     * conversations themselves, so no other record of use exists.
+     */
+    val recentModels: List<String>
+        get() {
+            val offered = providers.flatMapTo(LinkedHashSet()) { provider -> provider.availableModels.map { "${provider.name}/${it.name}" } }
+            if (offered.size <= RECENT_THRESHOLD) return emptyList()
+            return sessions.asSequence()
+                .filterNot { it.automated }
+                .sortedByDescending { it.updatedMs }
+                .mapNotNull { session -> session.model ?: agents.firstOrNull { it.name == session.agent }?.model ?: defaultModel }
+                .filter { it in offered }
+                .distinct()
+                .take(RECENT_COUNT)
+                .toList()
+        }
+
     companion object {
         const val DEFAULT_AGENT = "geek"
+        const val RECENT_THRESHOLD = 5
+        const val RECENT_COUNT = 3
     }
 }
 

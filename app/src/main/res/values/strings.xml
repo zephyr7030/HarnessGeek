@@ -37,6 +37,8 @@
     <string name="chat_to_latest">Latest message</string>
     <string name="chat_interrupted">Interrupted</string>
     <string name="chat_model">Model</string>
+    <string name="chat_model_recent">Recent</string>
+    <string name="chat_model_all">All models</string>
     <string name="chat_new">New chat</string>
     <string name="chat_no_model">Add a model provider in Settings first</string>
     <string name="chat_no_models">No models yet: add one to a provider</string>

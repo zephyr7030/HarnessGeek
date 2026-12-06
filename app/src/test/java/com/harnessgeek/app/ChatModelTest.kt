@@ -22,6 +22,31 @@ class ChatModelTest {
     }
 
     @Test
+    fun recent_models_come_from_the_latest_conversations_once_more_than_five_are_offered() {
+        fun spec(name: String) = ModelSpec(name, false, "none", 128_000, 8_192)
+        val five = ProviderInfo("p", "openai", "https://example.com", true, (1..5).map { spec("m$it") })
+        fun session(id: String, model: String?, updated: Long, agent: String = "geek", automated: Boolean = false) =
+            SessionSummary(id, id, agent, model, updated, "idle", automated)
+        val chat = ChatState(
+            providers = listOf(five),
+            agents = listOf(AgentInfo("writer", "", "p/m4", false)),
+            defaultModel = "p/m5",
+            sessions = listOf(
+                session("a", "p/m1", 10),
+                session("b", "p/m2", 40),
+                session("c", "p/m1", 30),
+                session("d", "p/gone", 50),
+                session("e", "p/m3", 60, automated = true),
+                session("f", null, 20, agent = "writer"),
+                session("g", null, 5),
+            ),
+        )
+        assertEquals(emptyList<String>(), chat.recentModels)
+        val six = chat.copy(providers = listOf(five.copy(models = five.models + spec("m6"))))
+        assertEquals(listOf("p/m2", "p/m1", "p/m4"), six.recentModels)
+    }
+
+    @Test
     fun saved_models_without_limits_stay_out_of_conversation_choices() {
         val incomplete = ModelSpec("pending", false, "none", 128_000, 0)
         val ready = ModelSpec("ready", true, "none", 128_000, 8_192)
