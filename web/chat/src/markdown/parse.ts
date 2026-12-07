@@ -45,3 +45,43 @@ export function toMdAst(
   simplify(ast);
   return ast;
 }
+
+/**
+ * Parses text that only grows (a streaming reply) without parsing it all again each time, as
+ * OpenCode and Streamdown do: a top-level block followed by another is closed for good, so it is
+ * kept as parsed, and each update parses only from the line where the last open block starts.
+ * The kept nodes stay the same objects, so their memoized views (math, code, tables) are not
+ * rendered again. A block parses alone as it does in the whole text: link and footnote
+ * definitions, the only syntax that reaches across blocks, are shown as text (toMdAst).
+ */
+export class GrowingMdAst {
+  private closed: RootContent[] = [];
+  private closedText = "";
+  private readonly options: { disableLink?: boolean };
+
+  constructor(options: { disableLink?: boolean } = {}) {
+    this.options = options;
+  }
+
+  parse(input: string): Root {
+    if (!input.startsWith(this.closedText)) {
+      this.closed = [];
+      this.closedText = "";
+    }
+    const tail = input.slice(this.closedText.length);
+    const open = toMdAst(tail, this.options).children;
+    // While the last block's first line is unfinished it may still join the block before
+    // ("2" after a list becomes its next item once "." arrives), so that block stays open too.
+    const lastStart = open[open.length - 1]?.position?.start.offset;
+    const kept = lastStart !== undefined && tail.includes("\n", lastStart) ? 1 : 2;
+    const start = open[open.length - kept]?.position?.start;
+    if (open.length > kept && start?.offset !== undefined) {
+      // From the start of that block's line, so its indentation is parsed with it.
+      const lineStart = start.offset - (start.column - 1);
+      this.closed = [...this.closed, ...open.slice(0, -kept)];
+      this.closedText = input.slice(0, this.closedText.length + lineStart);
+      return { type: "root", children: [...this.closed, ...open.slice(-kept)] };
+    }
+    return { type: "root", children: [...this.closed, ...open] };
+  }
+}

@@ -4,7 +4,7 @@ import type { ChatStrings } from "../strings.ts";
 import "./highlight.css";
 import "./markdown.css";
 import { MarkdownAstRenderer } from "./MarkdownAstRenderer.tsx";
-import { toMdAst } from "./parse.ts";
+import { GrowingMdAst } from "./parse.ts";
 import { useThrottleMarkdownRender } from "./useThrottleMarkdownRender.ts";
 
 export const Markdown = memo(function Markdown({
@@ -25,10 +25,9 @@ export const Markdown = memo(function Markdown({
   onUpdate?: () => void;
 }) {
   const throttled = useThrottleMarkdownRender(content, loading);
-  const ast = useMemo(
-    () => (throttled ? toMdAst(throttled, { disableLink }) : null),
-    [throttled, disableLink],
-  );
+  // One parser per message: a streaming reply parses only its open last block on each update.
+  const parser = useMemo(() => new GrowingMdAst({ disableLink }), [cacheKey, disableLink]);
+  const ast = useMemo(() => (throttled ? parser.parse(throttled) : null), [parser, throttled]);
   if (!ast) return null;
   return (
     <MarkdownAstRenderer
