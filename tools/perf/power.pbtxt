@@ -1,0 +1,45 @@
+# Long, low-overhead capture for sleep and alarm scenarios (BP1, BP4, BP6): battery counters,
+# wakeup sources, suspend, process lifetimes. perf.py fills in DURATION_MS.
+duration_ms: DURATION_MS
+write_into_file: true
+file_write_period_ms: 60000
+flush_period_ms: 60000
+buffers { size_kb: 65536 fill_policy: DISCARD }
+buffers { size_kb: 8192 fill_policy: DISCARD }
+data_sources {
+  config {
+    name: "linux.ftrace"
+    target_buffer: 0
+    ftrace_config {
+      ftrace_events: "power/suspend_resume"
+      ftrace_events: "power/wakeup_source_activate"
+      ftrace_events: "power/wakeup_source_deactivate"
+      ftrace_events: "sched/sched_process_exit"
+      ftrace_events: "sched/sched_process_free"
+      ftrace_events: "task/task_newtask"
+      ftrace_events: "task/task_rename"
+      buffer_size_kb: 4096
+      drain_period_ms: 10000
+    }
+  }
+}
+data_sources {
+  config {
+    name: "android.power"
+    target_buffer: 1
+    android_power_config {
+      battery_poll_ms: 60000
+      battery_counters: BATTERY_COUNTER_CAPACITY_PERCENT
+      battery_counters: BATTERY_COUNTER_CHARGE
+      battery_counters: BATTERY_COUNTER_CURRENT
+      collect_power_rails: true
+    }
+  }
+}
+data_sources {
+  config {
+    name: "linux.process_stats"
+    target_buffer: 1
+    process_stats_config { scan_all_processes_on_start: true }
+  }
+}

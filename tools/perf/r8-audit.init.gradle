@@ -1,0 +1,14 @@
+// Builds the debug App with release's R8 and resource shrinking and without debuggable, so the
+// front end is measured as users run it (AGENTS §3.1.5) under the debug package and signature.
+//   gradlew -I tools/perf/r8-audit.init.gradle :app:assembleDebug
+// Rebuild without this script afterwards to get the ordinary debug APK back.
+allprojects {
+    pluginManager.withPlugin("com.android.application") {
+        android.buildTypes.debug {
+            minifyEnabled true
+            shrinkResources true
+            debuggable false
+            proguardFiles android.getDefaultProguardFile("proguard-android-optimize.txt")
+        }
+    }
+}
