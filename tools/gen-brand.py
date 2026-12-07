@@ -196,7 +196,7 @@ def qr_group(text, x, y, size):
 # Poster text per language; the shots of a language are in design/brand/shots/<language>/.
 POSTER_TEXT = {
     "zh-CN": {
-        "subtitle": "专为 ROOT 打造的系统级智能体",
+        "subtitle": "安卓上的 root AI 智能体，对精简追求近乎到偏执",
         "skills": "开放 Agent 与 Skill",
         "steps": "看屏诊断 · Root 命令",
         "spawn": "多会话后台并发",
@@ -208,7 +208,7 @@ POSTER_TEXT = {
         "bg": "Agent 跑在 root 后台，切走 App、锁屏照常",
     },
     "en": {
-        "subtitle": "A system-level AI agent built for root",
+        "subtitle": "A root AI agent for Android, minimal to the point of obsession",
         "skills": "Open agents & skills",
         "steps": "Screen diagnosis · root commands",
         "spawn": "Parallel background sessions",

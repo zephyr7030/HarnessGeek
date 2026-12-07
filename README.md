@@ -6,8 +6,8 @@
 
 <p align="center">
   <b>A root AI agent for Android, minimal to the point of obsession.</b><br>
-  Idle, it is one process: 3.4 MB of memory, no wake lock. A native Rust backend does the work;<br>
-  the app only shows and sends.
+  Tiny: idle, it is a single process with negligible power draw.<br>
+  Complete: it can always be woken, and runs automations on many kinds of triggers.
 </p>
 
 <p align="center">

@@ -79,7 +79,7 @@
   <rect width="108" height="108" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.6"/>
 </g>
 <text x="900" y="392" text-anchor="middle" class="title">HarnessGeek</text>
-<text x="900" y="458" text-anchor="middle" class="subtitle">A system-level AI agent built for root</text>
+<text x="900" y="458" text-anchor="middle" class="subtitle">A root AI agent for Android, minimal to the point of obsession</text>
 
 <!-- Three curated screens: centered hero + two recessed flanking screens -->
 <!-- Left flanking screen: skills -->
