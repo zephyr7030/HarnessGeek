@@ -14,6 +14,7 @@ use std::{
 
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
+const DERIVED: &str = "summary.json";
 const BLOBS: &str = "blobs";
 const IMAGE_CHUNK_BYTES: u64 = 512 * 1024;
 const SCREENSHOT_FORMATS: [(&str, &str); 3] = [
@@ -75,6 +76,12 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_seq: Option<u64>,
     pub created_ms: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Derived<T> {
+    transcript_len: u64,
+    value: T,
 }
 
 pub struct SessionStore {
@@ -186,9 +193,48 @@ impl SessionStore {
         Transcript::open(&directory.join(TRANSCRIPT))
     }
 
+    /// A value derived from the records of a session that is not open, cached in `summary.json`
+    /// with the transcript length it was read at. The transcript only grows (a rewind is a record
+    /// too), so another length means it changed and the value is derived again (AGENTS §2.2).
+    pub fn derived<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        id: &UuidV4,
+        derive: impl FnOnce(&[TranscriptRecord]) -> T,
+    ) -> Result<T, DomainError> {
+        let directory = self.directory(id);
+        let transcript_len = match fs::metadata(directory.join(TRANSCRIPT)) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == ErrorKind::NotFound => 0,
+            Err(error) => return Err(io_error("cannot read transcript", &error)),
+        };
+        // A cache that does not read is derived again and replaced, like a stale one.
+        if let Ok(Some(cached)) = persistence::read_optional_json::<Derived<T>>(&directory.join(DERIVED))
+            && cached.transcript_len == transcript_len
+        {
+            return Ok(cached.value);
+        }
+        let value = derive(&self.read_records(id)?);
+        // Held so a deletion cannot run between the check and the write and leave a stray file.
+        let _write = self
+            .meta_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if directory.join(META).is_file() {
+            persistence::atomic_replace_json(
+                &directory,
+                DERIVED,
+                &Derived {
+                    transcript_len,
+                    value: &value,
+                },
+            )?;
+        }
+        Ok(value)
+    }
+
     /// The session's records, read without opening it for writing; a torn last line is left
     /// out. For views of sessions that are not open.
-    pub fn read_records(&self, id: &UuidV4) -> Result<Vec<TranscriptRecord>, DomainError> {
+    fn read_records(&self, id: &UuidV4) -> Result<Vec<TranscriptRecord>, DomainError> {
         let file = match File::open(self.directory(id).join(TRANSCRIPT)) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -521,6 +567,37 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(store.meta(&id).unwrap().title, "User title");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_derived_value_is_reused_until_the_transcript_grows() {
+        let base = scratch("derived");
+        let store = SessionStore::new(&base);
+        let meta: SessionMeta = serde_json::from_value(serde_json::json!({
+            "title": "t", "agent": "geek", "created_ms": 1
+        }))
+        .unwrap();
+        let id = store.create(&meta).unwrap();
+        let mut transcript = store.open_transcript(&id).unwrap();
+        transcript.append(10, None, user("one")).unwrap();
+        let derivations = std::cell::Cell::new(0);
+        let count = |records: &[TranscriptRecord]| {
+            derivations.set(derivations.get() + 1);
+            records.len()
+        };
+        assert_eq!(store.derived(&id, count).unwrap(), 1);
+        assert_eq!(store.derived(&id, count).unwrap(), 1);
+        assert_eq!(derivations.get(), 1);
+        transcript.append(20, None, user("two")).unwrap();
+        assert_eq!(store.derived(&id, count).unwrap(), 2);
+        assert_eq!(derivations.get(), 2);
+        // A cache that does not read is derived again.
+        fs::write(store.directory(&id).join(DERIVED), b"not json").unwrap();
+        assert_eq!(store.derived(&id, count).unwrap(), 2);
+        assert_eq!(derivations.get(), 3);
+        drop(transcript);
+        store.delete(&id).unwrap();
         std::fs::remove_dir_all(base).unwrap();
     }
 
