@@ -91,6 +91,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -237,6 +239,9 @@ fun ChatRoute(
         val drawerState = remember(scope) { ChatDrawerState(scope) }
         val drawerWidth = minOf(maxWidth, 320.dp)
         val density = LocalDensity.current
+        // The drawer leaves the composition while closed; what it should keep lives here.
+        val drawerList = rememberLazyListState()
+        var automatedExpanded by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(state.view, modelSheet) { drawerState.cancelPageSwipe() }
         LaunchedEffect(wide) {
             if (wide) drawerState.snapClosed() else drawerState.cancelPageSwipe()
@@ -244,6 +249,9 @@ fun ChatRoute(
         val drawer: @Composable () -> Unit = {
             Drawer(
                 state = state,
+                list = drawerList,
+                automatedExpanded = automatedExpanded,
+                toggleAutomated = { automatedExpanded = !automatedExpanded },
                 open = { id ->
                     viewModel.open(id)
                     drawerState.settle(false)
@@ -1263,6 +1271,9 @@ private fun RoundButton(
 @OptIn(ExperimentalFoundationApi::class)
 private fun Drawer(
     state: ChatState,
+    list: LazyListState,
+    automatedExpanded: Boolean,
+    toggleAutomated: () -> Unit,
     open: (String) -> Unit,
     newChat: () -> Unit,
     rename: (String, String, (Boolean) -> Unit) -> Unit,
@@ -1274,10 +1285,8 @@ private fun Drawer(
     var renaming by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
-    var automatedExpanded by rememberSaveable { mutableStateOf(false) }
     val (automated, manual) = remember(state.sessions) { ChatViewModel.partitionSessions(state.sessions) }
     val groups = remember(manual) { groupByDay(manual) }
-    val list = rememberLazyListState()
     // A list read from its top stays at its top: a conversation that becomes the newest (or a
     // new "today") would otherwise land above the rows the list keeps in place.
     val atTop = remember(automated, groups) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
@@ -1329,7 +1338,7 @@ private fun Drawer(
                             .padding(horizontal = 8.dp)
                             .clip(RoundedCornerShape(24.dp))
                             .clickable(onClickLabel = stringResource(if (automatedExpanded) R.string.a11y_collapse else R.string.a11y_expand)) {
-                                automatedExpanded = !automatedExpanded
+                                toggleAutomated()
                             }
                             .semantics { stateDescription = folderState }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1411,22 +1420,22 @@ private fun SessionStatusLight(state: String) {
         else -> return
     }
     val label = stringResource(meaning)
+    // Read only while drawing, so breathing redraws the light without recomposing it.
     val alpha = if (breathing && !animationsOff()) {
-        val pulse = rememberInfiniteTransition(label = "status-pulse")
-        pulse.animateFloat(
+        rememberInfiniteTransition(label = "status-pulse").animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "status-alpha",
-        ).value
+        )
     } else {
-        1f
+        null
     }
     Spacer(Modifier.width(10.dp))
     Box(
         Modifier
             .size(10.dp)
-            .background(tint.copy(alpha = alpha), CircleShape)
+            .drawBehind { drawCircle(tint, alpha = alpha?.value ?: 1f) }
             .semantics { contentDescription = label },
     )
 }
