@@ -559,6 +559,9 @@ fn cut_json_text(text: &str, limit: usize) -> String {
 /// A record cut to about `room` bytes of JSON: its longest text (a tool output, a message) is
 /// shortened and the record marked `cut`.
 fn shrink_record(mut record: Value, room: usize) -> Value {
+    if record.to_string().len() <= room {
+        return record;
+    }
     for key in ["output", "text", "arguments"] {
         let Some(field) = record["body"].get(key) else {
             continue;
@@ -656,6 +659,9 @@ mod tests {
         assert_eq!(cut["cut"], true);
         assert!(cut["body"]["output"].as_str().unwrap().contains("[cut at"));
         assert_eq!(cut_text("short", 100), "short");
+        // A record that fits is left whole (session.read with seq read one cut by 64 bytes).
+        let small = json!({"seq": 1, "body": {"kind": "user", "text": "hello"}});
+        assert_eq!(shrink_record(small.clone(), 10_000), small);
     }
 
     #[test]
