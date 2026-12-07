@@ -187,7 +187,7 @@ fn folded(tool: &str, arguments: &Value, outcome: ToolOutcome, output: &Value, s
         ToolOutcome::Cancelled => "cancelled",
     };
     format!(
-        "[folded: {call} -> {outcome}; began: {head}; whole output in record #{seq}, session read recovers it]"
+        "[folded: {call} -> {outcome}; began: {head}; whole output: session read with seq {seq}]"
     )
 }
 
@@ -487,7 +487,7 @@ mod compaction_tests {
         assert_eq!(
             results[0].content,
             [Part::Text(
-                "[folded: command run uname -r -> ok; began: 5.15.223; whole output in record #6, session read recovers it]".into()
+                "[folded: command run uname -r -> ok; began: 5.15.223; whole output: session read with seq 6]".into()
             )]
         );
         assert_eq!(

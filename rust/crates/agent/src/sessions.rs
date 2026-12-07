@@ -345,11 +345,13 @@ impl AgentHost {
 
     /// `session.read`: the latest summary and up to the last 50 records before `before_seq`,
     /// the whole answer within 64 KB (architecture.md §4.7). The newest record always comes
-    /// back, cut to fit when it alone is larger, so reading by seq reaches every record.
+    /// back, cut to fit when it alone is larger, so reading by seq reaches every record. With
+    /// `seq`, only that record, within the same bound (a folded output names it).
     pub(crate) fn read_for_model(
         &self,
         id: &UuidV4,
         before_seq: Option<u64>,
+        seq: Option<u64>,
     ) -> Result<Value, DomainError> {
         const RECORDS: usize = 50;
         const LIMIT_BYTES: usize = 65_536;
@@ -358,6 +360,14 @@ impl AgentHost {
         let meta = self.sessions.meta(id)?;
         let live = self.open(id)?;
         let transcript = lock(&live.transcript);
+        if let Some(seq) = seq {
+            let record = transcript
+                .records()
+                .iter()
+                .find(|record| record.seq == seq)
+                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no record has that seq"))?;
+            return Ok(json!({"record": shrink_record(json!(record), LIMIT_BYTES)}));
+        }
         let records = crate::store::effective(transcript.records());
         let summary = records.iter().rev().find_map(|record| match &record.body {
             contract::RecordBody::Summary { text, .. } => Some(cut_json_text(text, SUMMARY_BYTES)),
@@ -423,6 +433,12 @@ impl AgentHost {
     fn active_run(&self, live: &Live) -> Option<bool> {
         let run = lock(&live.run);
         run.as_ref().map(|_| *lock(&live.running))
+    }
+
+    /// Whether the session has a run queued or running; a session that is not open has none.
+    pub(crate) fn is_active(&self, id: &UuidV4) -> bool {
+        let live = lock(&self.live).get(id.as_str()).cloned();
+        live.is_some_and(|live| self.active_run(&live).is_some())
     }
 
     /// Takes the run lock before the transcript's, the order every path that starts or ends a

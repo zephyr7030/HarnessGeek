@@ -118,10 +118,19 @@ pub struct SessionListInput {}
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionReadInput {
-    pub id: UuidV4,
+    /// The conversation; absent: this one.
+    #[serde(default)]
+    pub id: Option<UuidV4>,
+    /// Only the record with this sequence number, such as a folded tool output's.
+    #[serde(default)]
+    pub seq: Option<u64>,
     /// Read records before this sequence number; absent: the latest ones.
     #[serde(default)]
     pub before_seq: Option<u64>,
+    /// First wait up to this long for the conversation's run to end, to read its result.
+    #[serde(default)]
+    #[schemars(range(max = 600000))]
+    pub wait_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

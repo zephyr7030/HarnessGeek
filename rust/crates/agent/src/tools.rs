@@ -117,8 +117,9 @@ const AGENT_TOOLS: [(&str, &[&str], &str); 5] = [
             "list", "read", "create", "rename", "compact", "stop", "delete",
         ],
         "Other conversations on this device. list: all of them. read: a conversation's summary \
-         and latest records (yours too, to recover cleared tool output by seq). create: start a \
-         new conversation that runs on its own; you do not get its result. rename. compact: \
+         and latest records, this one without id; seq gives one record (a folded output's); \
+         wait_ms first waits for its run to end. create: start a new conversation that runs on \
+         its own; for its result, read it with wait_ms instead of sleeping. rename. compact: \
          summarize a conversation (your own one after this turn ends). stop: stop another \
          conversation's run. delete: delete another conversation for good (stop it first if it \
          runs).",
@@ -1654,8 +1655,13 @@ mod tests {
         );
         check::<contract::SessionCall>(
             "session",
-            json!({"action": "read", "input": {"limit": "ten"}}),
+            json!({"action": "rename", "input": {"title": "ten"}}),
             "id",
+        );
+        check::<contract::SessionCall>(
+            "session",
+            json!({"action": "read", "input": {"limit": "ten"}}),
+            "limit",
         );
     }
 

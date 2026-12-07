@@ -1024,8 +1024,27 @@ impl Tools for TurnTools<'_> {
                         Err(error) => Err(error),
                     }
                 }
-                "session" => tools::parse_call::<contract::SessionCall>(call)
-                    .and_then(|parsed| self.session(parsed)),
+                "session" => match tools::parse_call::<contract::SessionCall>(call) {
+                    Ok(parsed) => {
+                        // A read may first wait for another conversation's run to end, so a
+                        // conversation this one created can be read back with its result.
+                        if let contract::SessionCall::Read(input) = &parsed
+                            && let (Some(id), Some(wait_ms)) = (&input.id, input.wait_ms)
+                            && id != self.id
+                        {
+                            let deadline = tokio::time::Instant::now()
+                                + std::time::Duration::from_millis(wait_ms.min(600_000));
+                            while self.host.is_active(id) && tokio::time::Instant::now() < deadline {
+                                tokio::select! {
+                                    () = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                                    () = control.wait_stop() => return runner::cancelled_output(),
+                                }
+                            }
+                        }
+                        self.session(parsed)
+                    }
+                    Err(error) => Err(error),
+                },
                 "visual" => {
                     let mut screen = self.screen.lock().await;
                     if screen.is_none() {
@@ -1077,7 +1096,11 @@ impl TurnTools<'_> {
             contract::SessionCall::List(_) => self.host.list().map_err(text),
             contract::SessionCall::Read(input) => self
                 .host
-                .read_for_model(&input.id, input.before_seq)
+                .read_for_model(
+                    input.id.as_ref().unwrap_or(self.id),
+                    input.before_seq,
+                    input.seq,
+                )
                 .map_err(text),
             contract::SessionCall::Create(input) => {
                 // A conversation that session.create started cannot start another.
