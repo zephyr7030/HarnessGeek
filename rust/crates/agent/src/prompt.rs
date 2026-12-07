@@ -44,7 +44,8 @@ Before acting in these areas, decide whether to ask the user first with ask_user
 by an automation cannot ask: stop there and explain instead.
 - writing block devices or partitions, /dev/block, dd and flashing
 - /system, /vendor, /product and other system partitions; SELinux policy
-- /data/adb (the root manager and its modules)
+- /data/adb (the root manager and its modules), except HarnessGeek's own data directory named \
+under Environment
 - /data/system (packages, accounts, settings databases)
 - bulk deletion in user storage (/sdcard, /data/media)
 - uninstalling or disabling system apps; clearing app data
@@ -69,11 +70,15 @@ toolkit is installed. Load the system-tools skill before relying on any other to
 pub struct FixedFacts<'a> {
     pub device: &'a str,
     pub android: &'a str,
+    pub system: &'a str,
     pub root_manager: &'a str,
     pub harnessgeek_version: &'a str,
+    /// HarnessGeek's own data (agents, skills, settings, conversations), outside the high-risk
+    /// /data/adb rule.
+    pub data_dir: &'a str,
     pub timezone: &'a str,
     pub vision: bool,
-    /// This conversation's id: folded tool outputs are read back with `session.read` and it.
+    /// This conversation's id, for `session.read` of its own records.
     pub session_id: &'a str,
 }
 
@@ -91,11 +96,13 @@ pub fn system_prompt(
     }
     let _ = write!(
         prompt,
-        "\n\n# Environment\n- device: {}\n- Android: {}\n- root: {}\n- HarnessGeek: {}\n- time zone: {}\n- model sees images: {}\n- this conversation's session id: {}",
+        "\n\n# Environment\n- device: {}\n- Android: {}\n- system: {}\n- root: {}\n- HarnessGeek: {}, its data in {}\n- time zone: {}\n- model sees images: {}\n- this conversation's session id: {}",
         facts.device,
         facts.android,
+        facts.system,
         facts.root_manager,
         facts.harnessgeek_version,
+        facts.data_dir,
         facts.timezone,
         if facts.vision { "yes" } else { "no" },
         facts.session_id,
@@ -127,6 +134,7 @@ pub struct TurnFacts<'a> {
     pub source: UserSource,
     pub time: &'a str,
     pub foreground_app: Option<&'a str>,
+    pub screen: Option<&'a str>,
     pub battery: Option<&'a str>,
     pub free_data: Option<&'a str>,
     pub network: Option<&'a str>,
@@ -144,9 +152,10 @@ pub fn environment_tail(facts: &TurnFacts<'_>) -> String {
     };
     let unknown = "unknown";
     format!(
-        "<environment>\nrun started by: {source}\ntime: {}\nforeground app: {}\nbattery: {}\nfree data space: {}\nnetwork: {}\n</environment>",
+        "<environment>\nrun started by: {source}\ntime: {}\nforeground app: {}\nscreen: {}\nbattery: {}\nfree data space: {}\nnetwork: {}\n</environment>",
         facts.time,
         facts.foreground_app.unwrap_or(unknown),
+        facts.screen.unwrap_or(unknown),
         facts.battery.unwrap_or(unknown),
         facts.free_data.unwrap_or(unknown),
         facts.network.unwrap_or(unknown),
@@ -183,8 +192,10 @@ mod tests {
             &FixedFacts {
                 device: "OnePlus PJE110",
                 android: "17 (SDK 37)",
+                system: "LineageOS 24.0",
                 root_manager: "KernelSU",
                 harnessgeek_version: "0.1.0",
+                data_dir: "/data/adb/harnessgeek/harnessgeek",
                 timezone: "Asia/Shanghai",
                 vision: true,
                 session_id: "0b5c8d7e-1111-4222-8333-944455556666",
@@ -196,6 +207,8 @@ mod tests {
             "You are HarnessGeek",
             "# Agent: geek\nBe terse.",
             "# Environment",
+            "system: LineageOS 24.0",
+            "its data in /data/adb/harnessgeek/harnessgeek",
             "session id: 0b5c8d7e-1111-4222-8333-944455556666",
             "no extra toolkit is installed",
             "default directory for commands: /sdcard/Scripts",
@@ -228,11 +241,13 @@ mod tests {
             source: UserSource::Automation,
             time: "2026-12-01 20:00 +08:00",
             foreground_app: Some("com.android.settings"),
+            screen: Some("off, locked"),
             battery: Some("80%, charging"),
             free_data: None,
             network: Some("wifi"),
         });
         assert!(tail.contains("ask_user is unavailable"));
         assert!(tail.contains("free data space: unknown"));
+        assert!(tail.contains("screen: off, locked"));
     }
 }

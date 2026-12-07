@@ -675,13 +675,16 @@ impl AgentHost {
             std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
         });
         let device = self.device.fixed();
+        let data_dir = self.base.display().to_string();
         let system = prompt::system_prompt(
             agent,
             &FixedFacts {
                 device: &device.device,
                 android: &device.android,
+                system: &device.system,
                 root_manager: &device.root_manager,
                 harnessgeek_version: &self.version,
+                data_dir: &data_dir,
                 timezone: &device.timezone,
                 vision: spec.vision,
                 session_id: id.as_str(),
@@ -695,6 +698,7 @@ impl AgentHost {
             source,
             time: &turn.time,
             foreground_app: turn.foreground_app.as_deref(),
+            screen: turn.screen.as_deref(),
             battery: turn.battery.as_deref(),
             free_data: turn.free_data.as_deref(),
             network: turn.network.as_deref(),

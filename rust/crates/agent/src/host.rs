@@ -48,6 +48,8 @@ pub trait DevicePort: Send + Sync {
 pub struct DeviceFacts {
     pub device: String,
     pub android: String,
+    /// The system build the maker's name does not tell (LineageOS on a OnePlus, say).
+    pub system: String,
     pub root_manager: String,
     pub timezone: String,
 }
@@ -56,6 +58,8 @@ pub struct DeviceFacts {
 pub struct TurnDeviceFacts {
     pub time: String,
     pub foreground_app: Option<String>,
+    /// On or off, and whether the lock screen shows.
+    pub screen: Option<String>,
     pub battery: Option<String>,
     pub free_data: Option<String>,
     pub network: Option<String>,

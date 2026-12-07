@@ -75,6 +75,7 @@ impl DevicePort for Device {
         DeviceFacts {
             device: "Test phone".into(),
             android: "17 (SDK 37)".into(),
+            system: "LineageOS 24.0".into(),
             root_manager: "KernelSU".into(),
             timezone: "UTC".into(),
         }
