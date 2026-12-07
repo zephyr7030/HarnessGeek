@@ -26,8 +26,9 @@ use std::{
 };
 
 const MISSING_SESSION_AGENT: &str = "the session's agent does not exist";
-const TITLE_PROMPT: &str = "Return only a short title for the conversation, in its language. \
-    Use up to 12 Chinese characters of width. Omit quotation marks, markdown and final punctuation.";
+const TITLE_PROMPT: &str = "Return only a short title for the conversation, in the language of \
+    first_message: at most 24 Latin letters or 12 CJK characters. Omit quotation marks, markdown \
+    and final punctuation.";
 const TITLE_OUTPUT_TOKENS: u64 = 64;
 
 /// The selected configuration belongs to the admitted turn, including time spent queued.
