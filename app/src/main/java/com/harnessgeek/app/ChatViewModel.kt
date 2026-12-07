@@ -363,7 +363,8 @@ class ChatViewModel internal constructor(
                 "sessions_changed" -> scope.launch { reloadSessions() }
                 "session_blobs_changed" -> refreshImages()
                 "error" -> {
-                    event.payload.text("session_id")?.let(compacting::remove)
+                    // Only a failed compaction ends one; a queued message that failed after it did not.
+                    if (event.payload.text("operation") == "compact") event.payload.text("session_id")?.let(compacting::remove)
                     event.payload.text("reason")?.let { mutableMessages.trySend(it) }
                 }
             }

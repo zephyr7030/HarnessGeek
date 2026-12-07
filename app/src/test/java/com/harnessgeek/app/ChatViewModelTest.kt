@@ -283,10 +283,21 @@ class ChatViewModelTest {
             // A failed compaction is reported by the daemon's error, never as done.
             backend.sessionState = "running"
             vm.compact("s-1", "started", "%1${"$"}s done")
-            backend.events.emit(LinkEvent(null, 0L, "error", buildJsonObject { put("session_id", "s-1"); put("reason", "no model") }))
+            backend.events.emit(
+                LinkEvent(null, 0L, "error", buildJsonObject { put("session_id", "s-1"); put("operation", "compact"); put("reason", "no model") }),
+            )
             backend.sessionState = "idle"
             sessionsChanged()
             assertEquals(listOf("started", "Notes done", "started", "no model"), said)
+
+            // A queued message that could not be sent afterwards does not cancel the done notice.
+            said.clear()
+            backend.sessionState = "running"
+            vm.compact("s-1", "started", "%1${"$"}s done")
+            backend.events.emit(LinkEvent(null, 0L, "error", buildJsonObject { put("session_id", "s-1"); put("reason", "busy") }))
+            backend.sessionState = "idle"
+            sessionsChanged()
+            assertEquals(listOf("started", "busy", "Notes done"), said)
         } finally {
             scope.cancel()
         }

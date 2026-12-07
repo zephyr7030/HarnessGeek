@@ -459,7 +459,10 @@ impl AgentHost {
                     && let Ok(config) = &config
                     && let Err(error) = host.compact_now(&id, &live, &control, config).await
                 {
-                    host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                    host.emit_global(
+                        "error",
+                        json!({"session_id": id, "operation": "compact", "reason": error.reason}),
+                    );
                 }
                 // Messages that arrived after the turn's last look become the next turn,
                 // decided under the run lock so that none is lost or refused.
@@ -921,7 +924,11 @@ impl AgentHost {
             };
             slot_guard.disarm();
             if let Err(error) = done {
-                host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                // Named, so the App can tell a failed compaction from a message it could not send.
+                host.emit_global(
+                    "error",
+                    json!({"session_id": id, "operation": "compact", "reason": error.reason}),
+                );
             }
             host.sessions_changed();
             for item in pending {
