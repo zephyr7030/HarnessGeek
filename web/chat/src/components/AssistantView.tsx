@@ -231,8 +231,17 @@ const ToolView = memo(function ToolView({
           {outcome === null ? (
             <span className="spinner" aria-hidden="true" />
           ) : (
-            <span className={`tool-icon ${statusClass}`}>{statusSymbol}</span>
+            <span className={`tool-icon ${statusClass}`} aria-hidden="true">{statusSymbol}</span>
           )}
+          <span className="sr-only">
+            {outcome === null
+              ? strings.toolRunning
+              : outcome === "ok"
+                ? strings.toolOk
+                : outcome === "cancelled"
+                  ? strings.toolCancelled
+                  : strings.toolFailed}
+          </span>
           <span className="tool-title">
             {summary ? `${item.tool} \u00b7 ${summary}` : item.tool}
           </span>

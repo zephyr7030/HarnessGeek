@@ -121,6 +121,16 @@ export const UserBubble = memo(function UserBubble({
         onPointerCancel={clearPress}
       >
         {item.text}
+        {canEdit ? (
+          // Long press has no screen-reader gesture; this button is the same action, heard but not seen.
+          <button
+            type="button"
+            className="sr-only"
+            onClick={() => postToApp({ type: "edit", generation, seq: item.seq, text: item.text })}
+          >
+            {strings.editAndResend}
+          </button>
+        ) : null}
       </div>
       {item.awaiting ? <div className="user-meta">{strings.awaiting}</div> : null}
     </div>

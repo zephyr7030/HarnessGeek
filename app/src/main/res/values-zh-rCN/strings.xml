@@ -66,6 +66,10 @@
     <string name="diff_not_generated">未生成 diff：%1$s</string>
     <string name="diff_title">文件改动</string>
     <string name="group_automated">自动化 (%1$d)</string>
+    <string name="a11y_expand">展开</string>
+    <string name="a11y_collapse">收起</string>
+    <string name="a11y_expanded">已展开</string>
+    <string name="a11y_collapsed">已收起</string>
     <string name="group_today">今天</string>
     <string name="group_yesterday">昨天</string>
     <string name="group_week">7 天内</string>

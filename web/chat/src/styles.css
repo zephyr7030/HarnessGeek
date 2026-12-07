@@ -189,6 +189,7 @@ body,
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+  position: relative;
 }
 
 .user-bubble.editable {
@@ -724,4 +725,18 @@ body,
   width: max(100%, 48px);
   height: max(100%, 48px);
   transform: translate(-50%, -50%);
+}
+
+/* Heard by screen readers, never seen. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+  user-select: none;
 }

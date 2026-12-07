@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
@@ -353,7 +354,7 @@ private fun ChatPage(
                             enabled = !naming,
                         )
                     } else {
-                        Column(Modifier.clickable(enabled = session != null) { renaming = true }) {
+                        Column(Modifier.clickable(enabled = session != null, onClickLabel = stringResource(R.string.chat_rename), role = Role.Button) { renaming = true }) {
                             Text(
                                 session?.title?.ifEmpty { null } ?: untitled,
                                 maxLines = 1,
@@ -1322,12 +1323,16 @@ private fun Drawer(
             if (automated.isNotEmpty()) {
                 item(key = "g_automated", contentType = "folder") {
                     val folderStatus = ChatViewModel.highestStatusLight(automated).orEmpty()
+                    val folderState = stringResource(if (automatedExpanded) R.string.a11y_expanded else R.string.a11y_collapsed)
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp)
                             .clip(RoundedCornerShape(24.dp))
-                            .clickable { automatedExpanded = !automatedExpanded }
+                            .clickable(onClickLabel = stringResource(if (automatedExpanded) R.string.a11y_collapse else R.string.a11y_expand)) {
+                                automatedExpanded = !automatedExpanded
+                            }
+                            .semantics { stateDescription = folderState }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

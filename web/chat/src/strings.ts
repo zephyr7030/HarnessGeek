@@ -36,6 +36,10 @@ export interface ChatStrings {
   sending: string;
   queued: string;
   runningTool: (tool: string) => string;
+  toolOk: string;
+  toolFailed: string;
+  toolCancelled: string;
+  toolRunning: string;
   waitingModel: string;
   retrying: (cause: string, seconds: number, attempt: number) => string;
   causeText: (cause: string | null | undefined) => string;
@@ -111,6 +115,10 @@ const EN_STRINGS: ChatStrings = {
   sending: "Sending\u2026",
   queued: "Queued",
   runningTool: (tool) => `Running \u00b7 ${tool}`,
+  toolOk: "Done",
+  toolFailed: "Failed",
+  toolCancelled: "Cancelled",
+  toolRunning: "Running",
   waitingModel: "Waiting for the model\u2026",
   retrying: (cause, seconds, attempt) => `${cause}, retrying in ${seconds}s (attempt ${attempt})`,
   causeText: (cause) => (cause && EN_CAUSES[cause]) || "The model request failed",
@@ -154,6 +162,10 @@ const ZH_STRINGS: ChatStrings = {
   sending: "发送中…",
   queued: "排队中",
   runningTool: (tool) => `正在运行 · ${tool}`,
+  toolOk: "已完成",
+  toolFailed: "失败",
+  toolCancelled: "已取消",
+  toolRunning: "运行中",
   waitingModel: "等待模型回复…",
   retrying: (cause, seconds, attempt) => `${cause}，${seconds} 秒后重试（第 ${attempt} 次）`,
   causeText: (cause) => (cause && ZH_CAUSES[cause]) || "模型请求失败",
