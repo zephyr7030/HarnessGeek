@@ -152,4 +152,12 @@ describe("growing markdown", () => {
     const replaced = growing.parse("other\n\ntext");
     assert.deepEqual(shape(replaced), shape(toMdAst("other\n\ntext")));
   });
+
+  it("parses anew a text that keeps the closed blocks but did not grow from the last one", () => {
+    const growing = new GrowingMdAst();
+    growing.parse("para\n# heading\nmore");
+    // "para" was closed by the heading; streamed again, the next line joins it instead.
+    const again = "para\nnext line";
+    assert.deepEqual(shape(growing.parse(again)), shape(toMdAst(again)));
+  });
 });

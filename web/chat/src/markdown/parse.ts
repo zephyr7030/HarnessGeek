@@ -57,6 +57,7 @@ export function toMdAst(
 export class GrowingMdAst {
   private closed: RootContent[] = [];
   private closedText = "";
+  private previous = "";
   private readonly options: { disableLink?: boolean };
 
   constructor(options: { disableLink?: boolean } = {}) {
@@ -64,10 +65,13 @@ export class GrowingMdAst {
   }
 
   parse(input: string): Root {
-    if (!input.startsWith(this.closedText)) {
+    // Closed blocks hold only for text that grew from the last one; any other text (a reply
+    // streamed again) may join differently onto the same opening blocks.
+    if (!input.startsWith(this.previous)) {
       this.closed = [];
       this.closedText = "";
     }
+    this.previous = input;
     const tail = input.slice(this.closedText.length);
     const open = toMdAst(tail, this.options).children;
     // While the last block's first line is unfinished it may still join the block before
