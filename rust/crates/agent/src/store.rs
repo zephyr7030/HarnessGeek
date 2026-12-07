@@ -190,35 +190,50 @@ impl SessionStore {
                 "session does not exist",
             ));
         }
-        Transcript::open(&directory.join(TRANSCRIPT))
+        let transcript = Transcript::open(&directory.join(TRANSCRIPT))?;
+        // Opening may cut a torn last line, the one way a transcript shrinks; it could then grow
+        // back to a cached length with other records, so the cache goes (see `derived`).
+        let _write = self
+            .meta_writes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match fs::remove_file(directory.join(DERIVED)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(io_error("cannot drop the session summary", &error))
+            }
+            _ => Ok(transcript),
+        }
     }
 
     /// A value derived from the records of a session that is not open, cached in `summary.json`
-    /// with the transcript length it was read at. The transcript only grows (a rewind is a record
-    /// too), so another length means it changed and the value is derived again (AGENTS §2.2).
+    /// with the transcript length it was read at. Records are only appended (a rewind is a record
+    /// too) and opening drops the cache, so another length means the value is derived again
+    /// (AGENTS §2.2).
     pub fn derived<T: Serialize + serde::de::DeserializeOwned>(
         &self,
         id: &UuidV4,
         derive: impl FnOnce(&[TranscriptRecord]) -> T,
     ) -> Result<T, DomainError> {
         let directory = self.directory(id);
-        let transcript_len = match fs::metadata(directory.join(TRANSCRIPT)) {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == ErrorKind::NotFound => 0,
-            Err(error) => return Err(io_error("cannot read transcript", &error)),
+        let transcript_len = || match fs::metadata(directory.join(TRANSCRIPT)) {
+            Ok(metadata) => Ok(metadata.len()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(io_error("cannot read transcript", &error)),
         };
         // A cache that does not read is derived again and replaced, like a stale one.
         if let Ok(Some(cached)) = persistence::read_optional_json::<Derived<T>>(&directory.join(DERIVED))
-            && cached.transcript_len == transcript_len
+            && cached.transcript_len == transcript_len()?
         {
             return Ok(cached.value);
         }
-        let value = derive(&self.read_records(id)?);
-        // Held so a deletion cannot run between the check and the write and leave a stray file.
+        // Held from reading to writing, so neither an opening (which drops the cache) nor a
+        // deletion can fall between them and leave a summary of other records or a stray file.
         let _write = self
             .meta_writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let transcript_len = transcript_len()?;
+        let value = derive(&self.read_records(id)?);
         if directory.join(META).is_file() {
             persistence::atomic_replace_json(
                 &directory,
@@ -596,6 +611,10 @@ mod tests {
         fs::write(store.directory(&id).join(DERIVED), b"not json").unwrap();
         assert_eq!(store.derived(&id, count).unwrap(), 2);
         assert_eq!(derivations.get(), 3);
+        // Opening for writing can cut a torn line, so it drops the cache.
+        drop(transcript);
+        let transcript = store.open_transcript(&id).unwrap();
+        assert!(!store.directory(&id).join(DERIVED).exists());
         drop(transcript);
         store.delete(&id).unwrap();
         std::fs::remove_dir_all(base).unwrap();
