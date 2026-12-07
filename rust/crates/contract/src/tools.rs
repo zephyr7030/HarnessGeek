@@ -978,7 +978,7 @@ pub struct VisualLeaseResult {
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualObserveInput {
-    /// Request a screenshot. In MCP, an available screenshot is returned as an image content block.
+    /// Request a screenshot; an available one is returned as an image.
     #[serde(default = "yes")]
     pub include_image: bool,
     /// Request UI hierarchy nodes. Set false for screenshot-only control.
@@ -1087,7 +1087,7 @@ pub enum VisualInteractInput {
     Text {
         /// Text to enter.
         text: String,
-        /// Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.
+        /// Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.
         #[serde(skip_serializing_if = "Option::is_none")]
         observation_id: Option<UuidV4>,
         /// Lease taken with `visual.lease`; required while a lease is held.
@@ -1100,7 +1100,7 @@ pub enum VisualInteractInput {
         key_code: i32,
         #[serde(default)]
         meta_state: i32,
-        /// Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.
+        /// Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.
         #[serde(skip_serializing_if = "Option::is_none")]
         observation_id: Option<UuidV4>,
         /// Lease taken with `visual.lease`; required while a lease is held.

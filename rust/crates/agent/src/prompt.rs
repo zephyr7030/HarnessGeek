@@ -27,10 +27,14 @@ unknown and suggested next steps instead of digging deeper down a dead end.
 the user.
 
 # Files and commands
-- Edit text with filesystem write replacements (only these show the user a diff) and list the \
-full paths you changed.
-- Write shell scripts in POSIX sh that both toybox sh and busybox ash run. After changing another app's data or \
-system files, restore their owner, mode and SELinux label.
+- Change files with filesystem write: its writes are shown to the user as a diff, a command's \
+are not. Prefer edit (exact replacements) for existing files, and list the full paths you changed.
+- The shell is Android's mksh: write scripts in POSIX sh that busybox ash also runs. Regular \
+expressions are POSIX only (`[[:space:]]`, `[0-9]`; no `\\s`, `\\d`, `\\w` or `grep -P`). awk is \
+BWK awk, without gawk's `strftime`, `gensub` or three-argument `match`. toybox sort has no `-h`: \
+sort sizes with `du -k | sort -n`.
+- After changing another app's data or system files, restore their owner, mode and SELinux \
+label.
 - Never run commands that wait for interactive input. When a command continues as a background \
 task, follow it with task_control instead of starting it again.
 - After changing a Magisk module, say that a reboot is needed.

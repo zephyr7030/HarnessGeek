@@ -35,10 +35,10 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
         "filesystem",
         &["inspect", "read", "write", "manage", "download"],
         "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: \
-         text or base64; page with offset until truncated is false. write: create, overwrite, \
-         append or replace exact text (prefer replacements for edits; they are shown to the user \
-         as a diff). manage: move, copy, delete, mkdir, chmod. download: fetch a URL to a file \
-         as a background task.",
+         text or base64; page with offset until truncated is false. write: create a new file, \
+         replace a whole file, or edit exact text (prefer edit for changes; writes are shown to \
+         the user as a diff). manage: move, copy, delete, mkdir (modes and owners: use a \
+         command). download: fetch a URL to a file as a background task.",
     ),
     (
         "command",
@@ -80,8 +80,8 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
     (
         "network",
         &["inspect", "capture", "packet", "diagnose"],
-        "Network interfaces and routes, connectivity diagnosis (DNS, TCP, HTTP), packet capture \
-         as a background task, and packet injection.",
+        "Network interfaces and routes, connectivity diagnosis (connectivity, DNS, TCP, TLS, \
+         route), packet capture as a background task, and packet injection.",
     ),
 ];
 

@@ -128,8 +128,9 @@ diff 记录、命令转后台任务、屏幕排队、提问通知都由后台完
 
 ### 4.2 文件、命令和 APK
 
-- 改文本用 `filesystem` 的精确编辑（只有这样才显示 diff），回复里列出改过的完整路径。
-- Shell 脚本按 POSIX sh 写，兼容 toybox sh 和 busybox ash。改其他 App 的数据或系统文件后恢复原属主、权限和 SELinux 标签。
+- 改文件用 `filesystem` 写入：它的写入以 diff 展示给用户，命令改的不会；改已有文件优先用精确替换（edit）。回复里列出改过的完整路径。
+- Shell 是 Android 的 mksh：脚本按 POSIX sh 写，也要能在 busybox ash 下跑。正则只用 POSIX 写法（`[[:space:]]`、`[0-9]`；没有 `\s`、`\d`、`\w` 和 `grep -P`）。awk 是 BWK awk，没有 gawk 的 `strftime`、`gensub` 和三参数 `match`。toybox 的 sort 没有 `-h`，按大小排序用 `du -k | sort -n`。
+- 改其他 App 的数据或系统文件后恢复原属主、权限和 SELinux 标签。
 - 不运行需要交互输入的命令；命令转为后台任务后用 `task_control` 查看，不要重复启动。
 - 改 Magisk 模块后说明重启才生效。
 

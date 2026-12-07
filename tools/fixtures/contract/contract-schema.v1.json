@@ -1266,7 +1266,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1316,7 +1316,7 @@
                   "default": 0
                 },
                 "observation_id": {
-                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4648,7 +4648,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4698,7 +4698,7 @@
                   "default": 0
                 },
                 "observation_id": {
-                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4768,7 +4768,7 @@
           "type": "object",
           "properties": {
             "include_image": {
-              "description": "Request a screenshot. In MCP, an available screenshot is returned as an image content block.",
+              "description": "Request a screenshot; an available one is returned as an image.",
               "type": "boolean",
               "default": true
             },
@@ -6887,7 +6887,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -6937,7 +6937,7 @@
                   "default": 0
                 },
                 "observation_id": {
-                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8372,7 +8372,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8422,7 +8422,7 @@
                   "default": 0
                 },
                 "observation_id": {
-                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9712,7 +9712,7 @@
                   ]
                 },
                 "observation_id": {
-                  "description": "Observation the focused editor was chosen from. MCP requires it; input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9762,7 +9762,7 @@
                   "default": 0
                 },
                 "observation_id": {
-                  "description": "Observation the key is meant for. MCP requires it except for Wake Up (224); input is refused when the foreground app is no longer the observed one.",
+                  "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
