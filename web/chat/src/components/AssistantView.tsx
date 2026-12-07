@@ -1,5 +1,4 @@
 // Waiting dots keyframes & layout adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
-import { dotOpacity, shimmerPosition, spinnerAngle, usePulse } from "../pulse.ts";
 import clsx from "clsx";
 import { memo, useEffect, useRef, useState } from "react";
 import { postToApp, type JsonValue } from "../bridge.ts";
@@ -105,7 +104,7 @@ const ThinkingView = memo(function ThinkingView({
           setOpen((v) => !v);
         }}
       >
-        <ThinkingTitle label={label} live={item.live} />
+        <span className={clsx("thinking-title", item.live && "thinking-shimmer")}>{label}</span>
         <span className={clsx("chevron", !open && "closed")}>
           <ExpandMoreIcon size={16} />
         </span>
@@ -247,7 +246,7 @@ const ToolView = memo(function ToolView({
       <div className="tool-header-row">
         <button type="button" className="tool-row" onClick={() => setOpen((v) => !v)}>
           {outcome === null ? (
-            <Spinner />
+            <span className="spinner" aria-hidden="true" />
           ) : (
             <span className={`tool-icon ${statusClass}`} aria-hidden="true">{statusIcon}</span>
           )}
@@ -713,44 +712,15 @@ export function ActivityRow({
   return (
     <div className="activity-row" role="status" aria-live="polite">
       {waitingDots ? (
-        <WaitingDots />
+        <span className="waiting-dots" aria-hidden="true">
+          <span className="waiting-dot" />
+          <span className="waiting-dot" />
+          <span className="waiting-dot" />
+        </span>
       ) : (
         <span className="activity-pulse" aria-hidden="true" />
       )}
       <span className="activity-label">{label}</span>
     </div>
-  );
-}
-
-/** The thinking title; while thinking goes on, a highlight sweeps it on the shared pulse. */
-function ThinkingTitle({ label, live }: { label: string; live: boolean }) {
-  const now = usePulse();
-  if (!live || now === null) return <span className="thinking-title">{label}</span>;
-  return (
-    <span className="thinking-title thinking-shimmer" style={{ backgroundPosition: `${shimmerPosition(now)}% 0` }}>
-      {label}
-    </span>
-  );
-}
-
-function Spinner() {
-  const now = usePulse();
-  return (
-    <span
-      className="spinner"
-      aria-hidden="true"
-      style={now === null ? undefined : { transform: `rotate(${spinnerAngle(now)}deg)` }}
-    />
-  );
-}
-
-function WaitingDots() {
-  const now = usePulse();
-  return (
-    <span className="waiting-dots" aria-hidden="true">
-      {[0, 1, 2].map((index) => (
-        <span key={index} className="waiting-dot" style={now === null ? undefined : { opacity: dotOpacity(now, index) }} />
-      ))}
-    </span>
   );
 }
