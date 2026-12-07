@@ -5,9 +5,9 @@
 <h1 align="center">HarnessGeek</h1>
 
 <p align="center">
-  <b>住在你安卓手机里的 root AI 智能体。</b><br>
-  改脚本、操作 App、处理 APK——以 root 身份在后台运行，<br>
-  聊天界面精简到 DeepSeek 官方客户端的程度。
+  <b>安卓上的 root AI 智能体，精简到近乎偏执。</b><br>
+  空闲时只有一个进程：内存 3.4MB，不持唤醒锁。干活的是原生 Rust 后台，<br>
+  App 只负责显示和发送。
 </p>
 
 <p align="center">

@@ -5,9 +5,9 @@
 <h1 align="center">HarnessGeek</h1>
 
 <p align="center">
-  <b>A root AI agent that lives on your Android phone.</b><br>
-  It edits your scripts, drives your apps and works on APKs — as root, in the background,<br>
-  with a chat app as minimal as the DeepSeek app.
+  <b>A root AI agent for Android, minimal to the point of obsession.</b><br>
+  Idle, it is one process: 3.4 MB of memory, no wake lock. A native Rust backend does the work;<br>
+  the app only shows and sends.
 </p>
 
 <p align="center">
