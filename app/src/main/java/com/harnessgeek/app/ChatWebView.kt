@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.core.view.isVisible
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
@@ -384,7 +385,7 @@ internal fun ChatWebView(
                     if (webViewRef.value !== webView) return@AndroidView
                     webView.settings.textZoom = (density.fontScale * 100).roundToInt()
                     webView.setBackgroundColor(scheme.background.toArgb())
-                    if ((webView.visibility == View.VISIBLE) != visible) showPage(webView, visible)
+                    if (webView.isVisible != visible) showPage(webView, visible)
                 },
             )
         }
