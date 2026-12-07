@@ -157,6 +157,7 @@ private fun emptyResponse(code: Int, reason: String): WebResourceResponse =
 internal fun ChatWebView(
     viewModel: ChatViewModel,
     bottomInsetCssPx: () -> Float,
+    topInsetCssPx: () -> Float,
     visible: Boolean,
     onNavigationSwipe: (ChatSwipe) -> Unit,
     modifier: Modifier = Modifier,
@@ -173,6 +174,7 @@ internal fun ChatWebView(
 
     val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx, animationsOff(), strings))
     val readBottomPx by rememberUpdatedState(bottomInsetCssPx)
+    val readTopPx by rememberUpdatedState(topInsetCssPx)
     val dispatchNavigationSwipe by rememberUpdatedState(onNavigationSwipe)
 
     var reloadToken by remember { mutableIntStateOf(0) }
@@ -187,10 +189,10 @@ internal fun ChatWebView(
     }
 
     LaunchedEffect(bridge) {
-        snapshotFlow { readBottomPx() }
+        snapshotFlow { readTopPx() to readBottomPx() }
             .distinctUntilChanged()
-            .collect { bottomPx ->
-                if (bridge.isReady) bridge.send(WebBridgeMessages.insets(bottomPx))
+            .collect { (topPx, bottomPx) ->
+                if (bridge.isReady) bridge.send(WebBridgeMessages.insets(topPx, bottomPx))
             }
     }
 
@@ -347,7 +349,7 @@ internal fun ChatWebView(
                                     viewModel.stopTaskWatches()
                                     val sync = buildList {
                                         add(currentStyle)
-                                        add(WebBridgeMessages.insets(readBottomPx()))
+                                        add(WebBridgeMessages.insets(readTopPx(), readBottomPx()))
                                         addAll(viewModel.buildWebSyncMessages(viewModel.state.value))
                                     }
                                     bridge.attach(replyProxy, sync)

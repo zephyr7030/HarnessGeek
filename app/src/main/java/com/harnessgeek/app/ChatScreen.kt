@@ -118,7 +118,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.offset
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.draw.clipToBounds
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.delay
@@ -343,7 +346,7 @@ private fun ChatPage(
     val untitled = stringResource(R.string.chat_untitled)
     val context = LocalContext.current
     val shareTitle = stringResource(R.string.chat_export)
-    val keyboard = rememberKeyboardInset()
+    val keyboard = rememberKeyboardLift()
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
@@ -415,9 +418,11 @@ private fun ChatPage(
         var inputHeight by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
         val inputSpace = with(density) { inputHeight.toDp() }
-        // The list and the input take the keyboard's room from one source in the same layout
-        // pass, so they move together; the WebView keeps a fixed viewport and receives insets.
-        val readWebBottomInsetCssPx = { (inputHeight + keyboard.bottom(density)) / density.density }
+        // The conversation and the input ride the keyboard as one piece, moved in the same frame
+        // from one source without a new layout; the WebView keeps a fixed viewport. The page
+        // learns the input's height and, once per keyboard motion, the top the lift hides.
+        val readWebBottomInsetCssPx = { inputHeight / density.density }
+        val readWebTopInsetCssPx = { keyboard.hiddenTop / density.density }
         // How far a swipe has pulled the conversation aside; the new one follows it in.
         var offset by remember { mutableFloatStateOf(0f) }
         var pageWidth by remember { mutableIntStateOf(0) }
@@ -464,7 +469,7 @@ private fun ChatPage(
                 }
             }
         })
-        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())) {
+        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).clipToBounds()) {
             val timeline = state.timeline
             val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
             Box(
@@ -494,10 +499,12 @@ private fun ChatPage(
                 ChatWebView(
                     viewModel = viewModel,
                     bottomInsetCssPx = readWebBottomInsetCssPx,
+                    topInsetCssPx = readWebTopInsetCssPx,
                     visible = !showEmpty,
                     onNavigationSwipe = handleSwipe,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         translationX = offset
+                        translationY = -keyboard.px(this).toFloat()
                         alpha = shown.value
                     },
                 )
@@ -525,7 +532,7 @@ private fun ChatPage(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .keyboardPadding(keyboard)
+                    .liftedBy(keyboard)
                     .onSizeChanged { inputHeight = it.height }
                     .background(MaterialTheme.colorScheme.background)
                     .navigationBarsPadding(),
@@ -673,18 +680,18 @@ private fun InputArea(
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let { files += viewModel.describe(it, image = true) }
     }
-    // The keyboard put away by the system (back, a swipe) takes the focus with it once it is
-    // most of the way down, so the input goes back to rest as the keyboard leaves, not after.
+    // The keyboard put away by the system (back, a swipe) takes the focus with it as it starts to
+    // leave, so the input goes back to rest with the keyboard, not after it.
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
-    val ime = WindowInsets.ime
-    LaunchedEffect(ime, density) {
-        var peak = 0
-        snapshotFlow { ime.getBottom(density) }.collect { bottom ->
-            if (bottom > peak) {
-                peak = bottom
-            } else if (peak > 0 && bottom < peak / 2) {
-                peak = 0
+    val keyboardTarget = WindowInsets.imeAnimationTarget
+    LaunchedEffect(keyboardTarget, density) {
+        var shown = false
+        snapshotFlow { keyboardTarget.getBottom(density) > 0 }.collect { up ->
+            if (up) {
+                shown = true
+            } else if (shown) {
+                shown = false
                 if (focusedNow) focusManager.clearFocus()
             }
         }
@@ -859,7 +866,7 @@ private fun InputArea(
 private fun InWindowModelSheet(
     state: ChatState,
     viewModel: ChatViewModel,
-    keyboard: KeyboardInset,
+    keyboard: KeyboardLift,
     onDismiss: () -> Unit,
 ) {
     BackHandler(onBack = onDismiss)
@@ -1129,71 +1136,82 @@ private const val KEYBOARD_JUMP_PX = 160f
 private const val KEYBOARD_EASE_MILLIS = 220
 
 /**
- * The keyboard's room above the navigation bar. While the system animates the keyboard (its
- * target differs from where it is), the layout pass follows it frame by frame, however far a
- * frame moves: a fast keyboard moves 200px and more in one. Only a keyboard that appears at once
- * and reports its height afterwards (some third-party keyboards do) is eased in by [eased].
+ * How far the keyboard lifts the page above the navigation bar: the one source for everything
+ * that moves with the keyboard. While the system animates the keyboard (its target differs from
+ * where it is) this is the keyboard's own frame, read in the draw or layout phase, so the page
+ * moves in that same frame. Only a keyboard that appears at once and reports its height
+ * afterwards (some third-party keyboards do) is eased by [eased].
  */
 @Stable
-private class KeyboardInset(
-    val ime: WindowInsets,
-    val target: WindowInsets,
-    val navigation: WindowInsets,
-    val eased: Animatable<Float, AnimationVector1D>,
+private class KeyboardLift(
+    private val ime: WindowInsets,
+    private val target: WindowInsets,
+    private val navigation: WindowInsets,
+    initial: Float,
 ) {
-    var initialized by mutableStateOf(false)
-    var systemAnimating by mutableStateOf(false)
-    var easingJump by mutableStateOf(false)
+    val eased = Animatable(initial)
 
-    fun bottom(density: Density): Int {
-        val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
-        if (!initialized || target.getBottom(density) != ime.getBottom(density) || systemAnimating) return raw
-        val easing = easingJump || abs(raw - eased.value) > KEYBOARD_JUMP_PX
-        return if (easing) eased.value.roundToInt() else raw
+    /**
+     * The conversation's top that the lift hides, for the page to clear: raised as soon as a
+     * keyboard starts to open and lowered once it has closed, so it never falls short of the
+     * hidden part.
+     */
+    var hiddenTop by mutableIntStateOf(initial.roundToInt())
+
+    fun raw(density: Density): Int = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+
+    fun targetRaw(density: Density): Int = (target.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+
+    fun animating(density: Density): Boolean = target.getBottom(density) != ime.getBottom(density)
+
+    fun px(density: Density): Int {
+        val raw = raw(density)
+        if (animating(density)) return raw
+        return if (eased.isRunning || abs(raw - eased.value) > KEYBOARD_JUMP_PX) eased.value.roundToInt() else raw
     }
 }
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun rememberKeyboardInset(): KeyboardInset {
+private fun rememberKeyboardLift(): KeyboardLift {
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val animationTarget = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
-    val keyboard = remember(ime, animationTarget, navigation) {
-        KeyboardInset(ime, animationTarget, navigation, Animatable(0f))
+    val lift = remember(ime, animationTarget, navigation, density) {
+        val now = Snapshot.withoutReadObservation { (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0) }
+        KeyboardLift(ime, animationTarget, navigation, now.toFloat())
     }
-    LaunchedEffect(keyboard, density) {
-        snapshotFlow {
-            val raw = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0).toFloat()
-            val animating = animationTarget.getBottom(density) != ime.getBottom(density)
-            raw to animating
-        }.collectLatest { (raw, animating) ->
-            if (!keyboard.initialized) {
-                keyboard.eased.snapTo(raw)
-                keyboard.systemAnimating = animating
-                keyboard.easingJump = false
-                keyboard.initialized = true
-            } else if (animating) {
-                keyboard.systemAnimating = true
-                keyboard.easingJump = false
-                keyboard.eased.snapTo(raw)
-            } else if (!keyboard.systemAnimating && (keyboard.easingJump || abs(raw - keyboard.eased.value) > KEYBOARD_JUMP_PX)) {
-                keyboard.easingJump = true
-                keyboard.eased.animateTo(raw, tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
-                keyboard.easingJump = false
-            } else {
-                keyboard.systemAnimating = false
-                keyboard.easingJump = false
-                keyboard.eased.snapTo(raw)
+    val instant = animationsOff()
+    LaunchedEffect(lift, density, instant) {
+        snapshotFlow { Triple(lift.raw(density), lift.targetRaw(density), lift.animating(density)) }
+            .collectLatest { (raw, target, animating) ->
+                when {
+                    animating -> {
+                        lift.hiddenTop = max(lift.hiddenTop, target)
+                        lift.eased.snapTo(raw.toFloat())
+                    }
+                    !instant && abs(raw - lift.eased.value) > KEYBOARD_JUMP_PX -> {
+                        lift.hiddenTop = max(lift.hiddenTop, raw)
+                        lift.eased.animateTo(raw.toFloat(), tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
+                        lift.hiddenTop = raw
+                    }
+                    else -> {
+                        lift.eased.snapTo(raw.toFloat())
+                        lift.hiddenTop = raw
+                    }
+                }
             }
-        }
     }
-    return keyboard
+    return lift
 }
 
-private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { measurable, constraints ->
-    val bottom = inset.bottom(this)
+/** Moves the content up with the keyboard without laying it out again. */
+private fun Modifier.liftedBy(lift: KeyboardLift): Modifier = graphicsLayer { translationY = -lift.px(this).toFloat() }
+
+/** Leaves the keyboard's room below the content, for content laid out within what stays visible. */
+private fun Modifier.keyboardPadding(lift: KeyboardLift): Modifier = layout { measurable, constraints ->
+    val bottom = lift.px(this)
     val placeable = measurable.measure(constraints.offset(vertical = -bottom))
     layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
 }

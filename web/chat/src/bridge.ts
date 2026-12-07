@@ -137,7 +137,7 @@ export type StreamEventPayload =
 
 export type AppMessage =
   | ({ type: "style" } & StylePayload)
-  | { type: "insets"; bottom_px: number }
+  | { type: "insets"; top_px: number; bottom_px: number }
   | {
       type: "session";
       generation: number;
@@ -235,6 +235,7 @@ export interface ChatBridgeState {
   pending: PendingMessage[];
   sending: boolean;
   style: StylePayload | null;
+  topPx: number;
   bottomPx: number;
   toolResults: Record<number, TranscriptRecord>;
   taskOutputs: Record<string, JsonValue>;
@@ -256,6 +257,7 @@ export function createInitialBridgeState(): ChatBridgeState {
     pending: [],
     sending: false,
     style: null,
+    topPx: 0,
     bottomPx: 0,
     toolResults: {},
     taskOutputs: {},
@@ -304,7 +306,7 @@ export function applyAppMessage(
         },
       };
     case "insets":
-      return { ...state, bottomPx: Math.max(0, message.bottom_px) };
+      return { ...state, topPx: Math.max(0, message.top_px), bottomPx: Math.max(0, message.bottom_px) };
     case "session": {
       if (message.generation < state.generation) return state;
       let next: ChatBridgeState = {

@@ -224,13 +224,17 @@ export function App() {
     snapToBottom(true);
   }, [state.generation, state.sessionId, state.scrollToBottomSignal, snapToBottom]);
 
-  // Apply bottom inset synchronously before snapping so keyboard animation frames stay locked.
+  // The insets change the list's padding: the input's band below, and above the top the
+  // App's keyboard lift hides. A list at the bottom stays there; elsewhere scroll anchoring
+  // keeps what is read in place.
   useLayoutEffect(() => {
     if (typeof document !== "undefined") {
-      document.documentElement.style.setProperty("--hg-bottom-inset", `${state.bottomPx}px`);
+      const root = document.documentElement.style;
+      root.setProperty("--hg-top-inset", `${state.topPx}px`);
+      root.setProperty("--hg-bottom-inset", `${state.bottomPx}px`);
     }
     snapToBottom(false);
-  }, [state.bottomPx, snapToBottom]);
+  }, [state.topPx, state.bottomPx, snapToBottom]);
 
   useEffect(() => {
     const el = scrollRef.current;

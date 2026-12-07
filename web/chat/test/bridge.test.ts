@@ -34,7 +34,7 @@ function assistantRecord(seq: number, text: string): TranscriptRecord {
 }
 
 describe("bridge state", () => {
-  it("applies style and bottom insets regardless of generation", () => {
+  it("applies style and insets regardless of generation", () => {
     let state = createInitialBridgeState();
     state = applyAppMessage(state, {
       type: "style",
@@ -44,11 +44,12 @@ describe("bridge state", () => {
       locale: "zh-CN",
       touch_slop_px: 8,
     });
-    state = applyAppMessage(state, { type: "insets", bottom_px: 142.5 });
+    state = applyAppMessage(state, { type: "insets", top_px: 300, bottom_px: 142.5 });
     assert.equal(state.style?.dark, true);
     assert.equal(state.style?.reduced_motion, true);
     assert.equal(state.style?.colors.background, "#111318");
     assert.equal(state.style?.touch_slop_px, 8);
+    assert.equal(state.topPx, 300);
     assert.equal(state.bottomPx, 142.5);
   });
 

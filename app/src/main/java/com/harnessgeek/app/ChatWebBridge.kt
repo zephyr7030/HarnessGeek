@@ -258,8 +258,9 @@ internal object WebBridgeMessages {
         put("strings", strings)
     }
 
-    fun insets(bottomPx: Float): JsonObject = buildJsonObject {
+    fun insets(topPx: Float, bottomPx: Float): JsonObject = buildJsonObject {
         put("type", "insets")
+        put("top_px", topPx)
         put("bottom_px", bottomPx)
     }
 

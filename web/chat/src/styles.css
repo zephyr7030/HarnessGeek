@@ -23,6 +23,7 @@
   --hg-on-error: #ffffff;
   --hg-added: #2e7d32;
   --hg-removed: #c62828;
+  --hg-top-inset: 0px;
   --hg-bottom-inset: 0px;
 }
 
@@ -65,7 +66,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px calc(var(--hg-bottom-inset) + 12px) 16px;
+  padding: calc(var(--hg-top-inset) + 12px) 16px calc(var(--hg-bottom-inset) + 12px) 16px;
 }
 
 .jump-bottom-anchor {

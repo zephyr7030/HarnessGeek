@@ -405,8 +405,11 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 - 页面只渲染，不持有业务状态。App 是页面数据的唯一来源：把 daemon 的会话快照、记录和事件原样转给页面。
   记录到界面元素的推导（轮次分段、折叠、思考区、工具行、提问、待响应插话、运行状态行）只在页面里做，Kotlin 侧不再推导消息列表；
   ViewModel 只从快照取会话状态，供输入区和顶栏使用。
-- 布局：WebView 铺满顶栏以下到屏幕底；输入区带不透明底色叠在上面。App 把输入区顶边到屏幕底的距离逐帧发给页面（`insets`），
-  页面用它作为列表底部留白，并按 ui.md §2 的跟随规则保持位置；WebView 自身不随键盘改变大小。
+- 布局：WebView 铺满顶栏以下到屏幕底；输入区带不透明底色叠在上面。键盘升降时，WebView 和输入区作为一个整体，
+  在绘制阶段按系统键盘动画的同一帧平移（照 Android `WindowInsetsAnimation` 的做法），不重新布局，页面在动画中不收消息；
+  对话区按顶栏下沿裁剪。WebView 自身不随键盘改变大小。App 发给页面（`insets`）两个值：输入区的高度作列表底部留白；
+  键盘把 WebView 顶部推出可见区的高度作顶部留白，键盘开始弹出时按目标高度发一次、收起结束后再发一次，所以留白不会少于被遮住的部分。
+  页面按 ui.md §2 的跟随规则保持位置：在底部的保持在底部，其余靠浏览器的滚动锚定不动。
 - 通道：`WebViewCompat.addWebMessageListener`，只接受上面的源；消息是 JSON 文本，`type` 区分。
   带 `generation` 的消息：App 每次切换会话或重新取快照时加一；页面丢弃代次不等于当前的消息，App 丢弃过期代次的页面请求。
 
@@ -415,7 +418,7 @@ App → 页面
 | `type` | 字段 | 说明 |
 |---|---|---|
 | `style` | `dark`、`reduced_motion`（系统关闭了动画，页面里转圈等无限动画停住）、`colors`（App 主题的颜色表）、`locale`、`touch_slop_px`（Android 系统触摸阈值，换算成 CSS 像素）、`strings`（页面的全部文案，取自 strings.xml：`text` 原文和带 `%1$s` 的模板、`plurals` 按复数类别的各形式、`causes` 失败原因；页面不另存文案） | 页面加载完成和主题、语言变化时发送 |
-| `insets` | `bottom_px` | 见上面的布局 |
+| `insets` | `top_px`、`bottom_px` | 见上面的布局 |
 | `session` | `generation`、`session_id`、`state`、`records`、`has_older` | 整份替换：切换会话、重连后的快照 |
 | `records` | `generation`、`records` | 追加新记录；`rewind` 记录按 §4.2 让之后的记录作废 |
 | `older` | `generation`、`records`、`has_older` | 更早的一页 |
