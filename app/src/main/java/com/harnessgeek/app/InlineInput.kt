@@ -2,6 +2,7 @@ package com.harnessgeek.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +47,18 @@ import androidx.compose.ui.unit.dp
 
 internal val InputShape = RoundedCornerShape(26.dp)
 internal val InputButtonSize = 36.dp
+
+/** The frame every text input shares (ui.md §1): rounded, tinted, with a hairline edge. */
+@Composable
+internal fun Modifier.inputFrame(): Modifier = clip(InputShape)
+    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, InputShape)
+
+/** What an input is changing, worded the same way wherever text is edited in place. */
+@Composable
+internal fun InputCaption(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = modifier)
+}
 
 @Composable
 internal fun InputField(
@@ -110,10 +123,9 @@ internal fun InlineEditor(
         onValueChange?.invoke(value)
     }
     Column(
-        Modifier.fillMaxWidth().clip(InputShape).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(start = 12.dp, top = 6.dp, end = 2.dp),
+        Modifier.fillMaxWidth().inputFrame().padding(start = 12.dp, top = 6.dp, end = 2.dp),
     ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        InputCaption(label)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Box(Modifier.weight(1f)) {
                 InputField(

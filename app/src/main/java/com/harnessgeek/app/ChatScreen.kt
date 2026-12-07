@@ -1026,7 +1026,7 @@ private fun EditBanner(editing: Editing, cancel: () -> Unit) {
         Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.chat_editing), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            InputCaption(stringResource(R.string.chat_editing))
             Text(
                 if (editing.later > 0) {
                     pluralStringResource(R.plurals.chat_edit_removes, editing.later, editing.later)
@@ -1176,12 +1176,9 @@ private fun Modifier.keyboardPadding(inset: KeyboardInset): Modifier = layout { 
 /** The input's frame: a rounded box with a hairline edge, nothing drawn outside its shape. */
 @Composable
 private fun InputBox(modifier: Modifier = Modifier, inset: Boolean = true, content: @Composable () -> Unit) {
-    val shape = InputShape
     Box(
         (if (inset) Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth() else Modifier)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .inputFrame()
             .then(modifier),
     ) { content() }
 }
