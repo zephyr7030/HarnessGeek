@@ -17,7 +17,7 @@ First public release of HarnessGeek: a root AI agent for Android, delivered as a
 **Known gaps**
 - Decompiling, rebuilding and signing APKs need apktool, aapt2, zipalign and apksigner, which phones do not ship; the agent uses them only when you have installed them (for example in Termux).
 - Search from the app's hidden WebView can be blocked by a system network policy on some devices; the agent falls back to `fetch`.
-- Not yet measured: an overnight battery run with the screen off, and frame data on the release build for keyboard animation and scrolling through long history. The performance audit plan is written down but was not carried out.
+- Measured on a test phone with the release build: cold start, backend start and idle exit, memory, streaming and opening the drawer; the problems found there are fixed. Not yet measured: an overnight battery run with the screen off, keyboard animation, and scrolling through long history.
 
 ### 简体中文
 
@@ -34,4 +34,4 @@ HarnessGeek 的首个公开版本：给安卓用的 root AI 智能体，以 Magi
 **已知缺口**
 - 反编译、回编、签名 APK 需要 apktool、aapt2、zipalign、apksigner，手机系统不带；只有你自己装了（例如在 Termux 里）智能体才会用。
 - 部分设备的系统网络策略会拦截 App 隐藏 WebView 的联网，搜索回退时智能体会改用 `fetch`。
-- 尚未实测：熄屏一夜的耗电，以及 R8 包上键盘动画和翻长历史的帧数据。性能审查方案已写好，没有执行。
+- 已在测试机上用发布构建实测：冷启动、后台启动与空闲退出、内存、流式输出、拉出抽屉，测出的问题已修。尚未实测：熄屏一夜的耗电、键盘动画、翻长历史。
