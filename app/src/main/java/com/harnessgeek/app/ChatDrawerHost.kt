@@ -176,9 +176,9 @@ internal fun ChatDrawerHost(
                     .semantics { contentDescription = closeDescription },
             )
         }
-        // Composed only while shown: a closed drawer runs nothing (HANDOFF §3.8 FP3); the
-        // caller keeps its list position.
-        if (state.showing) ModalDrawerSheet(
+        // Composed while closed too, so a swipe shows the list on its first frame; the caller's
+        // drawer stops its motion while hidden.
+        ModalDrawerSheet(
             modifier = Modifier
                 .absoluteOffset { IntOffset(((state.reveal - 1f) * widthPx).roundToInt(), 0) }
                 .width(width)
@@ -186,10 +186,14 @@ internal fun ChatDrawerHost(
                 .imePadding()
                 .then(closeSwipe)
                 .focusRequester(sheetFocus)
-                .focusable()
+                .focusable(enabled = state.showing)
                 .semantics {
-                    paneTitle = paneDescription
-                    dismiss { state.settle(false); true }
+                    if (state.showing) {
+                        paneTitle = paneDescription
+                        dismiss { state.settle(false); true }
+                    } else {
+                        hideFromAccessibility()
+                    }
                 },
         ) { drawer() }
     }

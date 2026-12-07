@@ -35,6 +35,7 @@ import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.animateFloatAsState
@@ -239,7 +240,7 @@ fun ChatRoute(
         val drawerState = remember(scope) { ChatDrawerState(scope) }
         val drawerWidth = minOf(maxWidth, 320.dp)
         val density = LocalDensity.current
-        // The drawer leaves the composition while closed; what it should keep lives here.
+        // Kept here so the list position survives moving between the side panel and the drawer.
         val drawerList = rememberLazyListState()
         var automatedExpanded by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(state.view, modelSheet) { drawerState.cancelPageSwipe() }
@@ -248,7 +249,10 @@ fun ChatRoute(
         }
         val drawer: @Composable () -> Unit = {
             Drawer(
-                state = state,
+                sessions = state.sessions,
+                currentId = state.sessionId,
+                // A closed drawer stays composed so a swipe shows it at once, but runs no motion.
+                visible = wide || drawerState.showing,
                 list = drawerList,
                 automatedExpanded = automatedExpanded,
                 toggleAutomated = { automatedExpanded = !automatedExpanded },
@@ -1270,7 +1274,9 @@ private fun RoundButton(
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun Drawer(
-    state: ChatState,
+    sessions: List<SessionSummary>,
+    currentId: String?,
+    visible: Boolean,
     list: LazyListState,
     automatedExpanded: Boolean,
     toggleAutomated: () -> Unit,
@@ -1285,8 +1291,20 @@ private fun Drawer(
     var renaming by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
-    val (automated, manual) = remember(state.sessions) { ChatViewModel.partitionSessions(state.sessions) }
+    val (automated, manual) = remember(sessions) { ChatViewModel.partitionSessions(sessions) }
     val groups = remember(manual) { groupByDay(manual) }
+    val anyBreathing = remember(sessions) { sessions.any { it.state in BreathingStates } }
+    // One pulse for every breathing light, running only while the drawer can be seen.
+    val pulse = if (visible && anyBreathing && !animationsOff()) {
+        rememberInfiniteTransition(label = "status-pulse").animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "status-alpha",
+        )
+    } else {
+        null
+    }
     // A list read from its top stays at its top: a conversation that becomes the newest (or a
     // new "today") would otherwise land above the rows the list keeps in place.
     val atTop = remember(automated, groups) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
@@ -1309,7 +1327,7 @@ private fun Drawer(
             )
         } else {
             SwipeSessionRow(
-                session, session.id == state.sessionId, revealed == session.id,
+                session, session.id == currentId, revealed == session.id, pulse,
                 reveal = { revealed = session.id },
                 hide = { if (revealed == session.id) revealed = null },
                 open = {
@@ -1359,7 +1377,7 @@ private fun Drawer(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
-                        SessionStatusLight(folderStatus)
+                        SessionStatusLight(folderStatus, pulse)
                     }
                 }
                 if (automatedExpanded) {
@@ -1409,28 +1427,22 @@ private fun Drawer(
     }
 }
 
+private val BreathingStates = setOf("running", "queued", "waiting")
+
+/** [pulse] is the drawer's shared breathing alpha, null while it stands still. */
 @Composable
-private fun SessionStatusLight(state: String) {
-    val (tint, breathing, meaning) = when (state) {
-        "running" -> Triple(RunningColor, true, R.string.session_running)
-        "queued" -> Triple(RunningColor, true, R.string.session_queued)
-        "waiting" -> Triple(WaitingColor, true, R.string.session_waiting)
-        "failed" -> Triple(FailedColor, false, R.string.session_failed)
-        "completed" -> Triple(CompletedColor, false, R.string.session_completed)
+private fun SessionStatusLight(state: String, pulse: State<Float>?) {
+    val (tint, meaning) = when (state) {
+        "running" -> RunningColor to R.string.session_running
+        "queued" -> RunningColor to R.string.session_queued
+        "waiting" -> WaitingColor to R.string.session_waiting
+        "failed" -> FailedColor to R.string.session_failed
+        "completed" -> CompletedColor to R.string.session_completed
         else -> return
     }
     val label = stringResource(meaning)
     // Read only while drawing, so breathing redraws the light without recomposing it.
-    val alpha = if (breathing && !animationsOff()) {
-        rememberInfiniteTransition(label = "status-pulse").animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "status-alpha",
-        )
-    } else {
-        null
-    }
+    val alpha = pulse.takeIf { state in BreathingStates }
     Spacer(Modifier.width(10.dp))
     Box(
         Modifier
@@ -1447,6 +1459,7 @@ private fun SwipeSessionRow(
     session: SessionSummary,
     selected: Boolean,
     revealed: Boolean,
+    pulse: State<Float>?,
     reveal: () -> Unit,
     hide: () -> Unit,
     open: () -> Unit,
@@ -1536,7 +1549,7 @@ private fun SwipeSessionRow(
                 style = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f),
             )
-            SessionStatusLight(session.state)
+            SessionStatusLight(session.state, pulse)
         }
     }
 }
