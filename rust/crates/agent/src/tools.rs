@@ -457,6 +457,7 @@ impl RuntimeTools {
             });
         }
         coerce_input(&call.name, action, &mut input);
+        file_targets(&call.name, &mut input);
         match (call.name.as_str(), action) {
             ("command", "run") => {
                 input["run_as"] = json!("root");
@@ -1069,6 +1070,32 @@ fn coerce_input(tool: &str, action: &str, input: &mut Value) {
     }
 }
 
+/// A path given alone where a file target is wanted (`"target": "/sdcard/a.txt"`) becomes
+/// `{"type": "path", "value": …}` (a `content://` URI its own type). Only the fields that are
+/// file targets in these tools: elsewhere a `target` can be something else (visual.interact).
+fn file_targets(tool: &str, input: &mut Value) {
+    let fields: &[&str] = match tool {
+        "filesystem" => &["target", "source", "destination", "sources"],
+        "network" => &["persist_to", "file"],
+        _ => return,
+    };
+    let target = |text: &str| {
+        let kind = if text.starts_with("content://") { "content_uri" } else { "path" };
+        json!({"type": kind, "value": text})
+    };
+    for field in fields {
+        match input.get_mut(*field) {
+            Some(value @ Value::String(_)) => *value = target(value.as_str().unwrap_or_default()),
+            Some(Value::Array(values)) => {
+                for value in values.iter_mut().filter(|value| value.is_string()) {
+                    *value = target(value.as_str().unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The fields of one action's input as `name: type`, required ones marked, read from the
 /// generated definitions the model was given.
 fn input_shape(tool: &str, action: &str) -> Option<String> {
@@ -1234,7 +1261,7 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String
         .timeout(Duration::from_secs(60))
         .send()
         .await
-        .map_err(|error| format!("fetch failed: {error}"))?;
+        .map_err(|error| format!("fetch failed: {}", crate::provider::error_chain(&error)))?;
     let status = response.status();
     let content_type = response
         .headers()
@@ -1256,7 +1283,7 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| format!("fetch failed: {error}"))?
+        .map_err(|error| format!("fetch failed: {}", crate::provider::error_chain(&error)))?
     {
         body.extend_from_slice(&chunk);
         if body.len() > DOWNLOAD_LIMIT {
@@ -1323,6 +1350,20 @@ fn root_commands(value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_alone_becomes_a_file_target_only_where_one_is_wanted() {
+        let mut write = json!({"mode": "create", "target": "/sdcard/a.txt", "content": "x"});
+        file_targets("filesystem", &mut write);
+        assert_eq!(write["target"], json!({"type": "path", "value": "/sdcard/a.txt"}));
+        let mut copy = json!({"operation": "copy", "source": "content://media/1", "destination": {"type": "path", "value": "/b"}});
+        file_targets("filesystem", &mut copy);
+        assert_eq!(copy["source"]["type"], "content_uri");
+        assert_eq!(copy["destination"]["value"], "/b");
+        let mut tap = json!({"target": "coordinate", "x": 1, "y": 2});
+        file_targets("visual", &mut tap);
+        assert_eq!(tap["target"], "coordinate");
+    }
 
     #[test]
     fn automation_and_network_inputs_come_from_describe() {

@@ -9,6 +9,7 @@ pub mod models;
 mod openai;
 mod sse;
 
+pub(crate) use error::error_chain;
 pub use error::{Failure, ProviderError};
 
 use crate::settings::{Endpoint, Protocol};

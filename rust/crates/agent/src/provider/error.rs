@@ -195,8 +195,9 @@ pub(super) fn classify(status: Option<u16>, code: &str, message: &str) -> Failur
     }
 }
 
-/// A request that failed before any response, or a stream whose connection dropped.
-pub(super) fn transport(error: &reqwest::Error, partial: Completion) -> ProviderError {
+/// An HTTP error with its causes: reqwest's own text ("error sending request") says nothing of
+/// whether DNS, the connection or a timeout failed; its sources do.
+pub(crate) fn error_chain(error: &reqwest::Error) -> String {
     let mut chain = error.to_string();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
@@ -204,6 +205,15 @@ pub(super) fn transport(error: &reqwest::Error, partial: Completion) -> Provider
         chain.push_str(&cause.to_string());
         source = cause.source();
     }
+    if error.is_timeout() && !chain.to_lowercase().contains("timed out") {
+        chain.push_str(" (timed out)");
+    }
+    chain
+}
+
+/// A request that failed before any response, or a stream whose connection dropped.
+pub(super) fn transport(error: &reqwest::Error, partial: Completion) -> ProviderError {
+    let chain = error_chain(error);
     let lower = chain.to_lowercase();
     let unreachable = [
         "dns error",
