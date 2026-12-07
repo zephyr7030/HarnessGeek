@@ -20,7 +20,8 @@ The root manager ships a busybox. Call it by full path; it is not on PATH:
 
     for b in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox; do [ -x "$b" ] && echo "$b"; done
 
-Then run `BUSYBOX APPLET ARGS`; `BUSYBOX --list` names the applets it has.
+Then run `BUSYBOX APPLET ARGS`; `BUSYBOX --list` names the applets it has. It usually brings
+what Android lacks: `xz`/`unxz`, `wget`, `nslookup`, `traceroute`, `hexdump`.
 
 ## Termux, when installed
 
@@ -39,7 +40,7 @@ Termux could no longer change them.
 |---|---|
 | ripgrep (`rg`) | `grep -rn PATTERN DIR`; `find DIR -name '*.ext' -exec grep -n PATTERN {} +` to limit file types; `find DIR -name PATTERN` to find files |
 | `jq` | read the JSON with the filesystem tool and work it out yourself; for a huge file, cut out the part you need with `grep -o` or `sed -n` first |
-| 7-Zip (`7z`) | `unzip -l` / `unzip -o FILE -d DIR`, `tar -xzf`, `gzip -d`; to pack, `tar -czf`. There is no `zip`, `xz`, 7z or rar on stock Android |
+| 7-Zip (`7z`) | `unzip -l` / `unzip -o FILE -d DIR`, `tar -xzf`, `gzip -d`; to pack, `tar -czf`. Android itself has no `zip`, `xz`, 7z or rar; busybox usually has `xz`/`unxz` |
 | `curl`, `wget` | the `fetch` tool for pages, `filesystem.download` for files; some systems (LineageOS) have `/system/bin/curl` |
 | `sqlite3` | some systems (userdebug builds, LineageOS) have `/system/bin/sqlite3`. Otherwise: settings with `settings list/get/put system|secure|global`; contacts, SMS, call log and media through `content query --uri content://...` (for example `content://sms/inbox`, `content://call_log/calls`). An app's private database cannot be read without sqlite3 |
 
@@ -71,10 +72,28 @@ Recently installed apps:
 - Chip: `getprop ro.soc.model; getprop ro.board.platform`
 - Wi-Fi name and signal: `cmd wifi status`
 - Connectivity: `ping -c 3 223.5.5.5; ping -c 3 www.baidu.com`
-- Brightness (0 to 1): `cmd display get-brightness`; set it with `cmd display set-brightness 0.5`
+- Brightness (0 to 1): `cmd display get-brightness`; as the slider shows it: `cmd display get-brightness --unit percentage`; set it with `cmd display set-brightness 0.5`
 - Do not disturb: `cmd notification set_dnd on` (or `off`, `priority`); the state is `settings get global zen_mode` (0 is off)
-- Recent crashes: `logcat -d -b crash -t 50`
 - Recent errors: `logcat -d -t 300 '*:E'`
 - Processes by memory: `dumpsys meminfo | sed -n '/Total PSS by process/,/Total PSS by OOM/p' | head -20`
+- Which package a UID is: `pm list packages --uid 10228`; `u0a228` in system output is UID 10228 (10000 + 228)
+- Largest folders: `du -k -d 1 /sdcard/ | sort -rn | head` (keep the trailing slash: `/sdcard` is a link); large files: `find /sdcard/ -type f -size +100M`
+
+Crashes and freezes. The crash log buffer is emptied by a reboot, so check the drop box first:
+
+    dumpsys dropbox | grep -E 'crash|anr|tombstone' | tail -20
+    dumpsys dropbox --print data_app_crash | tail -60
+
+(Any tag the list shows, such as `system_app_crash` or `data_app_anr`, goes after `--print`.) Native crashes are also in
+`/data/tombstones`, freezes in `/data/anr`; `logcat -d -b crash` holds only those since boot.
+
+Battery use by app since the last full charge (mAh, highest first; map each `UID` as above):
+
+    dumpsys batterystats --charged | sed -n '/Estimated power use/,/^$/p' | grep 'UID' | head -15
+
+## Scratch files
+
+Put temporary files in `/data/local/tmp/harnessgeek-TASK` (one folder per task) and delete it when
+the task is done; other files there belong to the user.
 
 App labels (display names) are not available from shell commands: give package names.
