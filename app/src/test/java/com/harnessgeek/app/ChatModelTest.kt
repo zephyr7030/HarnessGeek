@@ -195,6 +195,10 @@ class ChatModelTest {
         val gemOpenAi = analyzeProviderUrl("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
         assertEquals("https://generativelanguage.googleapis.com/v1beta/openai", gemOpenAi.normalizedUrl)
         assertEquals("openai", gemOpenAi.detectedProtocol)
+        assertEquals("Gemini", gemOpenAi.recognizedVendor)
+        assertEquals("Groq", analyzeProviderUrl("https://api.groq.com/openai/v1").recognizedVendor)
+        assertEquals("Mistral", analyzeProviderUrl("https://api.mistral.ai/v1/chat/completions").recognizedVendor)
+        assertEquals("xAI", analyzeProviderUrl("https://api.x.ai/v1").recognizedVendor)
 
         val custom = analyzeProviderUrl("https://proxy.example.com/custom/chat/completions", "openai")
         assertEquals("https://proxy.example.com/custom", custom.normalizedUrl)

@@ -57,7 +57,7 @@
     <string name="chat_cancel_command">取消命令</string>
     <string name="chat_command_output">命令输出</string>
     <string name="chat_summary">摘要</string>
-    <string name="chat_tap_to_send">点击发送消息</string>
+    <string name="chat_tap_to_send">发消息…</string>
     <string name="chat_thinking">思考中…</string>
     <string name="chat_thinking_switch">深度思考</string>
     <string name="chat_thought">已思考</string>
@@ -112,7 +112,7 @@
     <string name="settings_retry">重试</string>
     <string name="settings_discard_definition">放弃未保存的修改？</string>
     <string name="settings_discard">放弃</string>
-    <string name="settings_skills">Skill</string>
+    <string name="settings_skills">skill</string>
     <string name="settings_skills_count">已启用 %1$d 个</string>
     <string name="settings_skills_empty">没有安装 skill。</string>
     <string name="settings_builtin">内置</string>
@@ -136,6 +136,8 @@
     <string name="thinking_none">不支持</string>
     <string name="thinking_type">DeepSeek 思考开关</string>
     <string name="thinking_adaptive">自适应（Claude 4.7 及以后）</string>
+    <string name="thinking_reasoning_effort">推理强度（OpenAI 式）</string>
+    <string name="thinking_budget_tokens">思考预算（较早的 Claude）</string>
     <string name="chat_attach_image">图片</string>
     <string name="chat_attach_file">文件</string>
     <string name="chat_remove_attachment">移除</string>
@@ -188,8 +190,8 @@
         <item quantity="other">已完成 %d 项</item>
     </plurals>
     <string name="provider_base_url_gemini">包含版本路径，如 https://generativelanguage.googleapis.com/v1beta</string>
-    <string name="thinking_level">thinkingLevel（Gemini 3 及以后）</string>
-    <string name="thinking_budget">thinkingBudget（Gemini 2.5）</string>
+    <string name="thinking_level">思考等级（Gemini 3 及以后）</string>
+    <string name="thinking_budget">思考预算（Gemini 2.5）</string>
     <string name="provider_models_fetch">从服务商获取</string>
     <string name="provider_models_fetching">正在获取…</string>
     <string name="provider_models_found">服务商提供 %1$d 个模型</string>
@@ -258,7 +260,7 @@
     <string name="model_limits_pending">待补上限：填完上下文与输出上限后才能用于对话</string>
     <string name="chat_already_new">已是新对话</string>
     <string name="notice_session_channel">对话通知</string>
-    <string name="notice_service_channel">后台前端服务</string>
+    <string name="notice_service_channel">后台请求</string>
     <string name="notice_service_title">正在处理后台请求</string>
     <string name="notice_question">智能体正在等待你的回答</string>
     <string name="notice_completed">本轮对话已完成</string>

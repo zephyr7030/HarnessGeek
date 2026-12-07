@@ -570,12 +570,12 @@ internal fun analyzeProviderUrl(raw: String, currentProtocol: String = "openai")
             (if (anthropicPath) "anthropic" else "openai") to "DeepSeek"
         host == "api.openai.com" || host.endsWith(".openai.com") -> "openai" to "OpenAI"
         host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "openai" to "OpenRouter"
-        host == "api.groq.com" -> "openai" to "OpenAI"
-        host == "api.mistral.ai" -> "openai" to "OpenAI"
-        host == "api.x.ai" -> "openai" to "OpenAI"
+        host == "api.groq.com" -> "openai" to "Groq"
+        host == "api.mistral.ai" -> "openai" to "Mistral"
+        host == "api.x.ai" -> "openai" to "xAI"
         host == "api.anthropic.com" || host.endsWith(".anthropic.com") -> "anthropic" to "Anthropic"
         host == "generativelanguage.googleapis.com" || host == "aiplatform.googleapis.com" ->
-            if ("/openai" in rawPath) "openai" to "OpenAI" else "gemini" to "Gemini"
+            if ("/openai" in rawPath) "openai" to "Gemini" else "gemini" to "Gemini"
         else -> null to null
     }
 

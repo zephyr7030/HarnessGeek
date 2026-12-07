@@ -59,7 +59,7 @@
     <string name="chat_cancel_command">Cancel command</string>
     <string name="chat_command_output">Command output</string>
     <string name="chat_summary">Summary</string>
-    <string name="chat_tap_to_send">Tap to send a message</string>
+    <string name="chat_tap_to_send">Message…</string>
     <string name="chat_thinking">Thinking…</string>
     <string name="chat_thinking_switch">Deep thinking</string>
     <string name="chat_thought">Thought</string>
@@ -137,9 +137,9 @@
     <string name="settings_support_detail">Buy the developer a coffee on Ko-fi</string>
     <string name="thinking_none">Not supported</string>
     <string name="thinking_type">DeepSeek thinking switch</string>
-    <string name="thinking_reasoning_effort" translatable="false">reasoning_effort</string>
+    <string name="thinking_reasoning_effort">Reasoning effort (OpenAI style)</string>
     <string name="thinking_adaptive">Adaptive (Claude 4.7+)</string>
-    <string name="thinking_budget_tokens" translatable="false">budget_tokens</string>
+    <string name="thinking_budget_tokens">Thinking budget (earlier Claude)</string>
     <string name="chat_attach_image">Image</string>
     <string name="chat_attach_file">File</string>
     <string name="chat_remove_attachment">Remove</string>
@@ -194,8 +194,8 @@
         <item quantity="other">%d steps completed</item>
     </plurals>
     <string name="provider_base_url_gemini">Up to the version path, e.g. https://generativelanguage.googleapis.com/v1beta</string>
-    <string name="thinking_level">thinkingLevel (Gemini 3+)</string>
-    <string name="thinking_budget">thinkingBudget (Gemini 2.5)</string>
+    <string name="thinking_level">Thinking level (Gemini 3+)</string>
+    <string name="thinking_budget">Thinking budget (Gemini 2.5)</string>
     <string name="provider_models_fetch">Fetch from provider</string>
     <string name="provider_models_fetching">Fetching…</string>
     <string name="provider_models_found">%1$d models offered</string>
@@ -267,7 +267,7 @@
     <string name="model_limits_pending">Pending limits: fill in both limits before using this model in chat</string>
     <string name="chat_already_new">Already a new conversation</string>
     <string name="notice_session_channel">Conversation notifications</string>
-    <string name="notice_service_channel">Background frontend service</string>
+    <string name="notice_service_channel">Background requests</string>
     <string name="notice_service_title">Handling a background request</string>
     <string name="notice_question">The agent is waiting for your answer</string>
     <string name="notice_completed">The turn is complete</string>
