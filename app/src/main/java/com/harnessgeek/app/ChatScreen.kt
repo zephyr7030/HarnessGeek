@@ -1,6 +1,9 @@
 package com.harnessgeek.app
 
 import android.provider.Settings
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -192,11 +195,27 @@ private val NEW_CHAT_SWIPE = 120.dp
 @ReadOnlyComposable
 internal fun darkTheme(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-/** True when the user turned animations off ("Remove animations"): endless motion then stands still. */
+/**
+ * True while the user has animations off ("Remove animations"): endless motion then stands still.
+ * Followed as it changes, since turning it on or off does not recreate the activity.
+ */
 @Composable
 internal fun animationsOff(): Boolean {
     val resolver = LocalContext.current.contentResolver
-    return remember(resolver) { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val read = { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    var off by remember(resolver) { mutableStateOf(read()) }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                off = read()
+            }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        // A change while unobserved is read again here.
+        off = read()
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return off
 }
 
 /** Status dot colours against the drawer surface (ui.md §3; >= 3:1 contrast in light & dark). */
