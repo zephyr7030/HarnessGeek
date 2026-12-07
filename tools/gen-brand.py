@@ -4,13 +4,14 @@
 Single source: the pixel grids, palette and wave shapes below. Outputs:
   app/src/main/res/drawable/ic_launcher_{background,foreground,monochrome}.xml
   design/brand/icon.svg          icon preview (rounded square)
-  design/brand/poster.svg        poster, from design/brand/poster.template.svg
+  design/brand/poster.<language>.svg  posters, from design/brand/poster.template.svg
 
 PNG export is a separate, optional step (see design/brand/README.md).
 Standard library plus the optional `qrcode` package (poster QR code only).
 """
 import sys
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parent.parent
 RES = ROOT / "app/src/main/res/drawable"
@@ -192,19 +193,52 @@ def qr_group(text, x, y, size):
     )
 
 
-def write_poster():
+# Poster text per language; the shots of a language are in design/brand/shots/<language>/.
+POSTER_TEXT = {
+    "zh-CN": {
+        "subtitle": "专为 ROOT 打造的系统级智能体",
+        "skills": "开放 Agent 与 Skill",
+        "steps": "看屏诊断 · Root 命令",
+        "spawn": "多会话后台并发",
+        "root": "全系统文件、Shell、模块与自动化，root 直达",
+        "idle_num": "闲时进程",
+        "idle": "内存 3.4MB，14 小时只用 0.4 秒 CPU",
+        "size": "装好的全部：Rust 后端、十二种工具、App",
+        "bg_num": "后台",
+        "bg": "Agent 跑在 root 后台，切走 App、锁屏照常",
+    },
+    "en": {
+        "subtitle": "A system-level AI agent built for root",
+        "skills": "Open agents & skills",
+        "steps": "Screen diagnosis · root commands",
+        "spawn": "Parallel background sessions",
+        "root": "Files, shell, modules and automation, as root",
+        "idle_num": "process",
+        "idle": "Idle: 3.4 MB memory, 0.4 s CPU in 14 hours",
+        "size": "All installed: Rust backend, 12 tools, app",
+        "bg_num": "background",
+        "bg": "Works on after you switch apps or lock",
+    },
+}
+
+
+def write_posters():
     tpl = (BRAND / "poster.template.svg").read_text(encoding="utf-8")
-    out = tpl.replace("{{MARK}}", svg_paths(FOREGROUND)).replace("{{QR}}", qr_group(REPO_URL, 1574, 2182, 130))
+    tpl = tpl.replace("{{MARK}}", svg_paths(FOREGROUND)).replace("{{QR}}", qr_group(REPO_URL, 1574, 2182, 130))
     for k, v in BLUE.items():
-        out = out.replace("{{" + k + "}}", "#" + v)
-    if "{{" in out:
-        sys.exit("poster.template.svg has an unfilled placeholder")
-    (BRAND / "poster.svg").write_text(out, encoding="utf-8")
+        tpl = tpl.replace("{{" + k + "}}", "#" + v)
+    for language, text in POSTER_TEXT.items():
+        out = tpl.replace("{{shots}}", "shots/" + language)
+        for k, v in text.items():
+            out = out.replace("{{t:" + k + "}}", escape(v))
+        if "{{" in out:
+            sys.exit(f"poster.template.svg has an unfilled placeholder for {language}")
+        (BRAND / f"poster.{language}.svg").write_text(out, encoding="utf-8")
 
 
 if __name__ == "__main__":
     BRAND.mkdir(parents=True, exist_ok=True)
     write_android()
     write_icon_svg()
-    write_poster()
+    write_posters()
     print(f"icon grid {W}x{H} cells, content {W * PX:.2f}x{H * PX:.2f} of 108")

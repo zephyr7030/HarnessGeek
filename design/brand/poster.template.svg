@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1800 2400" width="1800" height="2400">
-<!-- Template for tools/gen-brand.py. Double-brace names are palette entries or generated pixels.
+<!-- Template for tools/gen-brand.py. Double-brace names are palette entries, generated pixels,
+     the shot folder of the language, or that language's text (t:NAME, from POSTER_TEXT).
      Upper editorial glacier canvas pairs cleanly with light-mode screenshots; lower midnight band anchors specs & QR. -->
 <defs>
   <linearGradient id="glacierBg" x1="0" y1="0" x2="1800" y2="1650" gradientUnits="userSpaceOnUse">
@@ -74,25 +75,25 @@
   <rect width="108" height="108" rx="26" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="1.6"/>
 </g>
 <text x="900" y="392" text-anchor="middle" class="title">HarnessGeek</text>
-<text x="900" y="458" text-anchor="middle" class="subtitle">专为ROOT打造的系统级智能体</text>
+<text x="900" y="458" text-anchor="middle" class="subtitle">{{t:subtitle}}</text>
 
 <!-- Three curated screens: centered hero + two recessed flanking screens -->
 <!-- Left flanking screen: skills -->
-<text x="355" y="634" text-anchor="middle" class="shot-label">开放 Agent 与 Skill</text>
+<text x="355" y="634" text-anchor="middle" class="shot-label">{{t:skills}}</text>
 <g filter="url(#phoneShadow)" transform="translate(355, 662) scale(0.65)">
-  <use xlink:href="#phone"/><image xlink:href="shots/skills.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+  <use xlink:href="#phone"/><image xlink:href="{{shots}}/skills.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
 </g>
 
 <!-- Right flanking screen: concurrent sessions -->
-<text x="1445" y="634" text-anchor="middle" class="shot-label">多会话后台并发</text>
+<text x="1445" y="634" text-anchor="middle" class="shot-label">{{t:spawn}}</text>
 <g filter="url(#phoneShadow)" transform="translate(1445, 662) scale(0.65)">
-  <use xlink:href="#phone"/><image xlink:href="shots/spawn.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+  <use xlink:href="#phone"/><image xlink:href="{{shots}}/spawn.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
 </g>
 
-<!-- Center hero screen: screen inspection & root tool chain -->
-<text x="900" y="556" text-anchor="middle" class="shot-label">看屏诊断 · Root 工具链</text>
+<!-- Center hero screen: screen inspection & root commands -->
+<text x="900" y="556" text-anchor="middle" class="shot-label">{{t:steps}}</text>
 <g filter="url(#heroShadow)" transform="translate(900, 586) scale(0.72)">
-  <use xlink:href="#phone"/><image xlink:href="shots/steps.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
+  <use xlink:href="#phone"/><image xlink:href="{{shots}}/steps.png" x="-350" y="0" width="700" height="1423" clip-path="url(#scr)"/>
 </g>
 
 <!-- Soft editorial fade + solid dock cap so phone bottoms never peek past the fade -->
@@ -107,16 +108,16 @@
 
 <!-- 2x2 airy editorial metrics -->
 <text class="spec-num" x="140" y="1768">ROOT<tspan class="spec-accent">#</tspan></text>
-<text class="spec-desc" x="140" y="1836">全系统文件、Shell、改 APK 与自动化一步到位</text>
+<text class="spec-desc" x="140" y="1836">{{t:root}}</text>
 
-<text class="spec-num" x="956" y="1768">1<tspan class="spec-accent"> 闲时进程</tspan></text>
-<text class="spec-desc" x="956" y="1836">对极简省电的追求几乎偏执，最小必要性能设计</text>
+<text class="spec-num" x="956" y="1768">1<tspan class="spec-accent"> {{t:idle_num}}</tspan></text>
+<text class="spec-desc" x="956" y="1836">{{t:idle}}</text>
 
 <text class="spec-num" x="140" y="2018">≈20<tspan class="spec-accent">MB</tspan></text>
-<text class="spec-desc" x="140" y="2086">原生rust后端：内置十二种工具及自动化</text>
+<text class="spec-desc" x="140" y="2086">{{t:size}}</text>
 
-<text class="spec-num" x="956" y="2018">∞<tspan class="spec-accent"> 后台</tspan></text>
-<text class="spec-desc" x="956" y="2086">Agent 循环常驻根后台，切走 App 或锁屏不断</text>
+<text class="spec-num" x="956" y="2018">∞<tspan class="spec-accent"> {{t:bg_num}}</tspan></text>
+<text class="spec-desc" x="956" y="2086">{{t:bg}}</text>
 
 <!-- Footer: clean repo link + crisp QR -->
 <text class="mono" x="140" y="2262" font-size="38" font-weight="600" fill="#FFFFFF">github.com/zephyr7030/HarnessGeek</text>
