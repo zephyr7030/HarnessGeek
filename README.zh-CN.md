@@ -5,7 +5,7 @@
 <h1 align="center">HarnessGeek</h1>
 
 <p align="center">
-  <b>安卓上的 root AI 智能体，对精简追求近乎到偏执。</b><br>
+  <b>安卓上的 root AI 智能体，对精简追求近乎偏执。</b><br>
   麻雀虽小：空闲时只有一个可忽略功耗的进程<br>
   五脏俱全：能保证任何时候唤醒以及多种触发的自动化任务
 </p>
