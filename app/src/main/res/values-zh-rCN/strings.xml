@@ -25,9 +25,7 @@
     <string name="chat_history">对话列表</string>
     <string name="chat_close_history">关闭导航菜单</string>
     <string name="chat_screenshot">截图</string>
-    <string name="chat_image_loading">正在加载图片…</string>
     <string name="chat_screenshot_cleared">截图已过期或已清理</string>
-    <string name="chat_attachment_cleared">图片附件已清理</string>
     <string name="chat_image_unavailable">无法加载图片</string>
     <string name="chat_incomplete">回复未完成</string>
     <string name="chat_interject">插话</string>
@@ -211,10 +209,15 @@
     <string name="session_waiting">等待回答</string>
     <string name="session_failed">出错</string>
     <string name="session_completed">已完成</string>
-    <string name="session_automated">自动化发起</string>
     <string name="chat_sending">发送中…</string>
     <string name="chat_waiting_model">等待模型回复…</string>
     <string name="chat_awaiting">待响应</string>
+    <string name="chat_copied">已复制</string>
+    <string name="chat_load_older">加载更早记录</string>
+    <string name="chat_tool_ok">已完成</string>
+    <string name="chat_tool_failed">失败</string>
+    <string name="chat_tool_cancelled">已取消</string>
+    <string name="chat_tool_running">运行中</string>
     <string name="chat_editing">编辑消息</string>
     <string name="chat_edit_cancel">取消编辑</string>
     <string name="files_title">选择文件</string>
@@ -231,7 +234,6 @@
     </plurals>
     <string name="chat_hint_answer">回答上面的问题…</string>
     <string name="chat_hint_running">运行中，发消息会插进这一轮…</string>
-    <string name="provider_custom">手动填写</string>
     <string name="provider_duplicate_name">该服务商名称已被使用。</string>
     <string name="provider_presets">常用预设</string>
     <string name="provider_manual_entry">或者手填</string>

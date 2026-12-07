@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
@@ -97,7 +98,9 @@ internal fun themeStyleMessage(
     localeTag: String,
     touchSlopPx: Float,
     reducedMotion: Boolean,
+    strings: JsonObject,
 ): JsonObject = WebBridgeMessages.style(
+    strings = strings,
     dark = dark,
     reducedMotion = reducedMotion,
     colors = mapOf(
@@ -152,9 +155,12 @@ internal fun ChatWebView(
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
     val density = LocalDensity.current
     val touchSlopPx = LocalViewConfiguration.current.touchSlop / density.density
-    val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "en"
+    val configuration = LocalConfiguration.current
+    val localeTag = configuration.locales[0]?.toLanguageTag() ?: "en"
+    val resources = LocalResources.current
+    val strings = remember(resources, configuration) { pageStrings(resources) }
 
-    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx, animationsOff()))
+    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx, animationsOff(), strings))
     val readBottomPx by rememberUpdatedState(bottomInsetCssPx)
     val dispatchNavigationSwipe by rememberUpdatedState(onNavigationSwipe)
 

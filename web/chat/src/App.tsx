@@ -15,7 +15,7 @@ import {
   isNearTopPrefetch,
   reduceUserScroll,
 } from "./scroll.ts";
-import { getChatStrings } from "./strings.ts";
+import { chatStrings } from "./strings.ts";
 import { listenForChatSwipes } from "./navigation.ts";
 import {
   deriveActiveTool,
@@ -105,7 +105,10 @@ export function App() {
     applyStyleVars(state.style);
   }, [state.style]);
 
-  const strings = useMemo(() => getChatStrings(state.style?.locale), [state.style?.locale]);
+  const strings = useMemo(
+    () => chatStrings(state.style?.strings, state.style?.locale),
+    [state.style?.strings, state.style?.locale],
+  );
   const { generation, sessionId, imageRevision, taskOutputs } = state;
   const touchSlop = state.style?.touch_slop_px;
   useEffect(() => {

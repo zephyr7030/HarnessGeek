@@ -6,7 +6,7 @@ import {
   type ChatBridgeState,
   type TranscriptRecord,
 } from "../src/bridge.ts";
-import { getChatStrings } from "../src/strings.ts";
+import { chatStrings, formatTemplate } from "../src/strings.ts";
 import {
   attachmentLabel,
   deriveActivity,
@@ -434,10 +434,31 @@ describe("chat view derivation", () => {
     assert.equal(attachmentLabel("img-1234abcd-photo.png"), "photo.png");
     assert.equal(attachmentLabel("/sdcard/test.txt"), "/sdcard/test.txt");
 
-    const strings = getChatStrings("zh-CN");
+    const strings = chatStrings({ text: { waitingModel: "等待模型回复…" }, plurals: {}, causes: {} }, "zh-CN");
     const running = buildSessionState([user(1, "hi")], "running");
     const act = deriveActivity(running, null, strings);
     assert.equal(act?.label, "等待模型回复…");
     assert.equal(act?.waitingDots, true);
+  });
+});
+
+describe("page strings from the App", () => {
+  it("fills Android templates and picks plural forms by the language's rules", () => {
+    assert.equal(formatTemplate("%1$s，%2$d 秒后重试（第 %3$d 次）", "限流", 5, 2), "限流，5 秒后重试（第 2 次）");
+    assert.equal(formatTemplate("已完成 %d 项", 3), "已完成 3 项");
+    const en = chatStrings(
+      {
+        text: { failed: "Failed: %1$s" },
+        plurals: { foldedSteps: { one: "%d step done", other: "%d steps done" } },
+        causes: { quota: "Out of quota", unknown: "The model request failed" },
+      },
+      "en-US",
+    );
+    assert.equal(en.failed("boom"), "Failed: boom");
+    assert.equal(en.foldedSteps(1), "1 step done");
+    assert.equal(en.foldedSteps(4), "4 steps done");
+    assert.equal(en.causeText("quota"), "Out of quota");
+    assert.equal(en.causeText("other"), "The model request failed");
+    assert.equal(en.causeText(null), "The model request failed");
   });
 });

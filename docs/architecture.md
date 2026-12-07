@@ -407,7 +407,7 @@ App → 页面
 
 | `type` | 字段 | 说明 |
 |---|---|---|
-| `style` | `dark`、`reduced_motion`（系统关闭了动画，页面里转圈等无限动画停住）、`colors`（App 主题的颜色表）、`locale`、`touch_slop_px`（Android 系统触摸阈值，换算成 CSS 像素） | 页面加载完成和主题、语言变化时发送 |
+| `style` | `dark`、`reduced_motion`（系统关闭了动画，页面里转圈等无限动画停住）、`colors`（App 主题的颜色表）、`locale`、`touch_slop_px`（Android 系统触摸阈值，换算成 CSS 像素）、`strings`（页面的全部文案，取自 strings.xml：`text` 原文和带 `%1$s` 的模板、`plurals` 按复数类别的各形式、`causes` 失败原因；页面不另存文案） | 页面加载完成和主题、语言变化时发送 |
 | `insets` | `bottom_px` | 见上面的布局 |
 | `session` | `generation`、`session_id`、`state`、`records`、`has_older` | 整份替换：切换会话、重连后的快照 |
 | `records` | `generation`、`records` | 追加新记录；`rewind` 记录按 §4.2 让之后的记录作废 |

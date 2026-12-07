@@ -27,9 +27,7 @@
     <string name="chat_history">Conversations</string>
     <string name="chat_close_history">Close navigation menu</string>
     <string name="chat_screenshot">Screenshot</string>
-    <string name="chat_image_loading">Loading image…</string>
     <string name="chat_screenshot_cleared">Screenshot expired or cleared</string>
-    <string name="chat_attachment_cleared">Image attachment cleared</string>
     <string name="chat_image_unavailable">Image unavailable</string>
     <string name="chat_incomplete">Reply cut off</string>
     <string name="chat_interject">Interject</string>
@@ -217,10 +215,15 @@
     <string name="session_waiting">Waiting for your answer</string>
     <string name="session_failed">Failed</string>
     <string name="session_completed">Completed</string>
-    <string name="session_automated">Started by an automation</string>
     <string name="chat_sending">Sending…</string>
     <string name="chat_waiting_model">Waiting for the model…</string>
     <string name="chat_awaiting">Waiting for a reply</string>
+    <string name="chat_copied">Copied</string>
+    <string name="chat_load_older">Load older</string>
+    <string name="chat_tool_ok">Done</string>
+    <string name="chat_tool_failed">Failed</string>
+    <string name="chat_tool_cancelled">Cancelled</string>
+    <string name="chat_tool_running">Running</string>
     <string name="chat_editing">Editing a message</string>
     <string name="chat_edit_cancel">Cancel editing</string>
     <string name="files_title">Choose files</string>
@@ -238,7 +241,6 @@
     </plurals>
     <string name="chat_hint_answer">Answer the question above…</string>
     <string name="chat_hint_running">Running: a message joins this turn…</string>
-    <string name="provider_custom">Custom</string>
     <string name="provider_duplicate_name">This provider name is already in use.</string>
     <string name="provider_presets">Quick presets</string>
     <string name="provider_manual_entry">Or fill in manually</string>

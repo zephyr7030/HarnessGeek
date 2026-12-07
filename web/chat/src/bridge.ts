@@ -1,3 +1,5 @@
+import type { StringsPayload } from "./strings.ts";
+
 export type JsonValue =
   | string
   | number
@@ -88,6 +90,7 @@ export interface StylePayload {
   colors: Record<string, string>;
   locale: string;
   touch_slop_px?: number;
+  strings?: StringsPayload;
 }
 
 export interface PendingMessage {
@@ -297,6 +300,7 @@ export function applyAppMessage(
           colors: message.colors,
           locale: message.locale,
           touch_slop_px: message.touch_slop_px,
+          strings: message.strings,
         },
       };
     case "insets":

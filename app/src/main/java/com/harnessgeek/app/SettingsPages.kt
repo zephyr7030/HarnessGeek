@@ -1329,21 +1329,4 @@ private fun StorageSection(viewModel: SettingsViewModel, usage: JsonObject?) {
 /** A model failure class in the user's words (architecture.md §4.1). */
 @Composable
 @ReadOnlyComposable
-internal fun causeText(cause: String?): String = stringResource(
-    when (cause) {
-        "rate_limit" -> R.string.cause_rate_limit
-        "quota" -> R.string.cause_quota
-        "auth" -> R.string.cause_auth
-        "content_filter" -> R.string.cause_content_filter
-        "model_not_found" -> R.string.cause_model_not_found
-        "context_overflow" -> R.string.cause_context_overflow
-        "invalid_request" -> R.string.cause_invalid_request
-        "overloaded" -> R.string.cause_overloaded
-        "network" -> R.string.cause_network
-        "unreachable" -> R.string.cause_unreachable
-        "timeout" -> R.string.cause_timeout
-        "stream" -> R.string.cause_stream
-        "bad_output" -> R.string.cause_bad_output
-        else -> R.string.cause_unknown
-    },
-)
+internal fun causeText(cause: String?): String = stringResource(CAUSE_TEXTS[cause] ?: CAUSE_UNKNOWN)
