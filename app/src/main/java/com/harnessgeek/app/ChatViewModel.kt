@@ -115,7 +115,7 @@ data class Editing(val seq: Long, val text: String, val later: Int)
 /** One entry of a folder on the phone, as the daemon lists it for the file picker. */
 data class FolderEntry(val name: String, val folder: Boolean, val size: Long?, val modifiedMs: Long?)
 
-data class Folder(val path: String, val parent: String?, val entries: List<FolderEntry>, val next: JsonObject?)
+data class Folder(val path: String, val entries: List<FolderEntry>, val next: JsonObject?)
 
 data class ChatState(
     val sessions: List<SessionSummary> = emptyList(),
@@ -584,7 +584,6 @@ class ChatViewModel internal constructor(
         })
         Folder(
             path = reply.text("path") ?: path,
-            parent = reply.text("parent"),
             entries = (reply["entries"] as? JsonArray).orEmpty().mapNotNull { element ->
                 val value = element as? JsonObject ?: return@mapNotNull null
                 FolderEntry(

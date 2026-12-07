@@ -89,7 +89,7 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
             }
     }
     Dialog(onDismissRequest = {
-        val parent = folder?.parent ?: parentOf(path)
+        val parent = parentOf(path)
         if (parent != null) path = parent else leave()
     }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The picker draws under the status bar, whose icons take the page's contrast.
@@ -177,7 +177,7 @@ fun FilePicker(viewModel: ChatViewModel, close: () -> Unit, pick: (List<String>)
     }
 }
 
-/** The folder above [path], read from the path itself while the daemon has not listed it. */
+/** The folder above [path]. The picker owns the path it shows, so it alone works out the way up. */
 internal fun parentOf(path: String): String? =
     path.trimEnd('/').takeIf { it.isNotEmpty() }?.substringBeforeLast('/', "")?.ifEmpty { "/" }
 
@@ -192,7 +192,7 @@ private fun FolderList(
 ) {
     val context = LocalContext.current
     LazyColumn(Modifier.fillMaxSize()) {
-        folder.parent?.let { parent ->
+        parentOf(folder.path)?.let { parent ->
             item(key = "..") {
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.files_up)) },

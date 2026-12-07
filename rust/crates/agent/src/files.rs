@@ -70,7 +70,6 @@ pub(crate) fn list_directory(
         .collect();
     Ok(json!({
         "path": path.to_string_lossy(),
-        "parent": path.parent().map(|parent| parent.to_string_lossy().into_owned()),
         "entries": entries,
         "next": next,
     }))

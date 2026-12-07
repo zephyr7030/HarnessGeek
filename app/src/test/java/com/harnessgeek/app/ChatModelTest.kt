@@ -47,6 +47,14 @@ class ChatModelTest {
     }
 
     @Test
+    fun the_file_picker_works_out_the_folder_above_from_its_own_path() {
+        assertEquals("/storage/emulated", parentOf("/storage/emulated/0"))
+        assertEquals("/", parentOf("/sdcard"))
+        assertEquals("/storage", parentOf("/storage/emulated/"))
+        assertNull(parentOf("/"))
+    }
+
+    @Test
     fun saved_models_without_limits_stay_out_of_conversation_choices() {
         val incomplete = ModelSpec("pending", false, "none", 128_000, 0)
         val ready = ModelSpec("ready", true, "none", 128_000, 8_192)
