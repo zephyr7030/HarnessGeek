@@ -128,23 +128,82 @@ const AGENT_TOOLS: [(&str, &[&str], &str); 5] = [
 /// Text a skill file or fetched page may contribute.
 pub const TEXT_LIMIT_BYTES: usize = 65_536;
 
-/// Every tool definition the model may receive, Runtime tools first.
-pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
+/// Runtime tools whose inputs are large and seldom needed (automation's step tree, network's
+/// packets): offered with their actions only, the inputs fetched by a `describe` call (owner,
+/// 2026-12-07; about a third of every request's fixed tokens).
+const DESCRIBED_ON_DEMAND: [&str; 2] = ["automation", "network"];
+const DESCRIBE: &str = "describe";
+
+/// A Runtime tool's generated `{oneOf: [{action, input}]}` schema.
+fn runtime_schema(tool: &str) -> Result<Value, DomainError> {
     let generated = runtime::tool_definitions()
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "tool definitions are invalid"))?;
-    let generated = generated.as_array().cloned().unwrap_or_default();
+    generated
+        .as_array()
+        .and_then(|tools| tools.iter().find(|definition| definition["name"] == tool))
+        .map(|definition| definition["inputSchema"].clone())
+        .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "a Runtime tool is missing"))
+}
+
+/// The answer to `describe` on a tool described on demand: each action's input schema as the
+/// tool checks it, or only `only`'s.
+fn describe(tool: &str, actions: &[&str], only: Option<&str>) -> Result<Value, String> {
+    let schema = runtime_schema(tool).map_err(|error| error.reason.to_owned())?;
+    let mut inputs = Map::new();
+    for action in actions.iter().filter(|action| only.is_none_or(|only| only == **action)) {
+        let projected = project(tool, &[action], &schema).map_err(|error| error.reason.to_owned())?;
+        // A plain object input is the projection itself; a union stays under `input`.
+        let input = match projected.pointer("/properties/input") {
+            Some(input) if projected.pointer("/properties/action").is_some() => {
+                let mut input = input.clone();
+                if let Some(definitions) = projected.get("$defs") {
+                    input["$defs"] = definitions.clone();
+                }
+                input
+            }
+            _ => projected,
+        };
+        inputs.insert((*action).to_owned(), input);
+    }
+    if inputs.is_empty() {
+        return Err(format!("{tool} has no action {only:?}; use one of {actions:?}"));
+    }
+    Ok(json!({
+        "call_as": {"action": "ACTION", "input": "an object matching the schema below"},
+        "inputs": inputs,
+    }))
+}
+
+/// Every tool definition the model may receive, Runtime tools first.
+pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
     let mut specs = Vec::new();
     for (name, actions, description) in RUNTIME_TOOLS {
-        let tool = generated
-            .iter()
-            .find(|tool| tool["name"] == name)
-            .ok_or_else(|| {
-                DomainError::new(ErrorCode::InternalError, "a Runtime tool is missing")
-            })?;
+        if DESCRIBED_ON_DEMAND.contains(&name) {
+            let mut offered = actions.to_vec();
+            offered.push(DESCRIBE);
+            specs.push(ToolSpec {
+                name: name.to_owned(),
+                description: format!(
+                    "{description} Inputs are not listed here: before the first other call in a \
+                     conversation, call action describe (input {{\"action\": NAME}} for one \
+                     action) and follow the schema it returns."
+                ),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": offered},
+                        "input": {"type": "object", "description": "As describe returns for the action."},
+                    },
+                    "required": ["action"],
+                    "additionalProperties": false,
+                }),
+            });
+            continue;
+        }
         specs.push(ToolSpec {
             name: name.to_owned(),
             description: description.to_owned(),
-            input_schema: project(name, actions, &tool["inputSchema"])?,
+            input_schema: project(name, actions, &runtime_schema(name)?)?,
         });
     }
     for (name, actions, description) in AGENT_TOOLS {
@@ -355,7 +414,7 @@ impl RuntimeTools {
             return Err(format!("unknown tool {:?}", call.name));
         };
         let Value::Object(arguments) = &call.arguments else {
-            return Err("arguments must be a JSON object {\"action\", \"input\"}".into());
+            return Err("arguments must be a JSON object".into());
         };
         // A tool with one action needs no name for it; models drop the single-value field.
         let action = match arguments.get("action").and_then(Value::as_str) {
@@ -363,6 +422,18 @@ impl RuntimeTools {
             None if actions.len() == 1 => actions[0],
             None => "",
         };
+        if action == DESCRIBE && DESCRIBED_ON_DEMAND.contains(&call.name.as_str()) {
+            let only = call_input(arguments)
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            return Ok(ToolOutput {
+                outcome: ToolOutcome::Ok,
+                output: describe(&call.name, actions, only.as_deref())?,
+                images: Vec::new(),
+                diffs: Vec::new(),
+            });
+        }
         if !actions.contains(&action) {
             return Err(format!(
                 "{} has no action {action:?}; use one of {actions:?}",
@@ -1251,6 +1322,28 @@ fn root_commands(value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automation_and_network_inputs_come_from_describe() {
+        let specs = tool_specs().unwrap();
+        for name in DESCRIBED_ON_DEMAND {
+            let spec = specs.iter().find(|spec| spec.name == name).unwrap();
+            assert!(spec.input_schema.get("$defs").is_none(), "{name}");
+            assert!(spec.input_schema.to_string().len() < 1_000, "{name}");
+            assert!(
+                spec.input_schema["properties"]["action"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(DESCRIBE))
+            );
+        }
+        let all = describe("automation", &["list", "get", "save", "set_enabled", "delete", "run"], None).unwrap();
+        assert_eq!(all["inputs"].as_object().unwrap().len(), 6);
+        let save = describe("automation", &["list", "get", "save", "set_enabled", "delete", "run"], Some("save")).unwrap();
+        let text = save["inputs"]["save"].to_string();
+        assert!(text.contains("trigger") && text.contains("$defs"), "{text}");
+        assert!(describe("network", &["inspect"], Some("nope")).is_err());
+    }
 
     #[test]
     fn an_observation_keeps_what_the_model_can_name_or_act_on() {

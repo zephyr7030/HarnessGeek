@@ -255,6 +255,9 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 - 顶层改为 `{type: object, properties: {action: {enum}, input: {anyOf: [...]}}}`，满足 Anthropic 的限制。
   只有一个动作的工具（`command`、`ask_user`、`skill`、`fetch`、`web_search`）直接以该动作的输入作为参数，不套这一层
   （所有者，2026-12-07：会话里约 15% 的 command 调用把字段放错层）。两种写法都能解析；页面按两种读取摘要。
+- `automation` 和 `network` 的输入很大又少用（自动化的步骤树约 1.9 万字符、网络约 0.8 万），每次请求只给动作名和一个
+  `describe` 动作；模型用 `describe`（可带 `{"action": 名字}`）取回与校验一致的输入 schema 再调用（所有者，2026-12-07）。
+  调错时出错信息照旧附上该动作的输入形状。
 - 去掉模型不该看到的字段：`run_as`（固定为 root）、`lease_id`、`as_task`、`timeout_ms` 的非 root 上限说明。
 - 工具说明（description、examples、出错提示）重写为与投影后的输入一致的英文，`runtime::tool_catalog` 中继承来的说明
   仍写着 archive、`run_as`、`as_task`、lease，随投影一起改。
