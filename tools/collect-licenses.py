@@ -19,7 +19,7 @@ LICENSE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense", "cop
 REPOSITORY_TEXTS = [
     ("libpcap 1.10.6 (BSD-3-Clause), linked into harnessgeekd", ["libpcap-LICENSE.txt"]),
     ("models.dev model catalog (MIT)", ["models.dev-LICENSE.txt"]),
-    ("Apache-2.0: AndroidX, Jetpack Compose, Kotlin and kotlinx libraries in the App", ["Apache-2.0.txt"]),
+    ("Apache-2.0: AndroidX, Jetpack Compose, Kotlin and kotlinx libraries in the App, and the Material Icons paths drawn in its chat page", ["Apache-2.0.txt"]),
 ]
 
 

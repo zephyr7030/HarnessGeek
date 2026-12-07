@@ -212,7 +212,16 @@ body,
 }
 
 .chevron {
-  font-size: 12px;
+  display: inline-flex;
+}
+
+.chevron.closed {
+  transform: rotate(-90deg);
+}
+
+.ask-mark {
+  display: inline-flex;
+  flex-shrink: 0;
 }
 
 .thinking-block {
@@ -371,9 +380,8 @@ body,
 }
 
 .tool-icon {
-  font-weight: 700;
+  display: inline-flex;
   width: 16px;
-  text-align: center;
   flex-shrink: 0;
 }
 

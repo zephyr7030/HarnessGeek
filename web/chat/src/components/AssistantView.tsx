@@ -15,7 +15,16 @@ import {
   type ThinkingItem,
   type ToolItem,
 } from "../view.ts";
-import { CheckIcon, CopyIcon, RefreshIcon, ShareIcon } from "./Icons.tsx";
+import {
+  BlockIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  CopyIcon,
+  ExpandMoreIcon,
+  RefreshIcon,
+  ShareIcon,
+} from "./Icons.tsx";
 import { SessionThumbnail, UserBubble } from "./UserBubble.tsx";
 
 function prettyJson(value: JsonValue): string {
@@ -96,7 +105,9 @@ const ThinkingView = memo(function ThinkingView({
         }}
       >
         <span className={clsx("thinking-title", item.live && "thinking-shimmer")}>{label}</span>
-        <span className="chevron">{open ? "\u25be" : "\u25b8"}</span>
+        <span className={clsx("chevron", !open && "closed")}>
+          <ExpandMoreIcon size={16} />
+        </span>
       </button>
       {open ? (
         <div className="thinking-body-wrap">
@@ -213,8 +224,14 @@ const ToolView = memo(function ToolView({
 }) {
   const [open, setOpen] = useState(false);
   const outcome = item.result?.outcome ?? null;
-  const statusSymbol =
-    outcome === null ? null : outcome === "ok" ? "\u2713" : outcome === "cancelled" ? "\u2298" : "\u2715";
+  const statusIcon =
+    outcome === null ? null : outcome === "ok" ? (
+      <CheckIcon size={16} />
+    ) : outcome === "cancelled" ? (
+      <BlockIcon size={16} />
+    ) : (
+      <CloseIcon size={16} />
+    );
   const statusClass =
     outcome === null ? "pending" : outcome === "ok" ? "ok" : outcome === "cancelled" ? "cancelled" : "error";
   const summary = toolSummary(item.arguments);
@@ -231,7 +248,7 @@ const ToolView = memo(function ToolView({
           {outcome === null ? (
             <span className="spinner" aria-hidden="true" />
           ) : (
-            <span className={`tool-icon ${statusClass}`} aria-hidden="true">{statusSymbol}</span>
+            <span className={`tool-icon ${statusClass}`} aria-hidden="true">{statusIcon}</span>
           )}
           <span className="sr-only">
             {outcome === null
@@ -360,7 +377,15 @@ const AskView = memo(function AskView({
             >
               <span className="ask-num">{index + 1}.</span>
               <span className="ask-opt-text">{option}</span>
-              {chosen ? <span className="added">{"\u2713"}</span> : open ? <span className="muted">{"\u203a"}</span> : null}
+              {chosen ? (
+                <span className="added ask-mark">
+                  <CheckIcon size={18} />
+                </span>
+              ) : open ? (
+                <span className="muted ask-mark">
+                  <ChevronRightIcon size={18} />
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -369,7 +394,9 @@ const AskView = memo(function AskView({
         ) : item.answer !== null && !item.options.includes(item.answer) ? (
           <div className="ask-option chosen">
             <span className="ask-opt-text">{item.answer}</span>
-            <span className="added">{"\u2713"}</span>
+            <span className="added ask-mark">
+              <CheckIcon size={18} />
+            </span>
           </div>
         ) : open ? (
           <button
@@ -384,7 +411,9 @@ const AskView = memo(function AskView({
             }
           >
             <span className="ask-opt-text">{strings.askOther}</span>
-            <span className="muted">{"\u203a"}</span>
+            <span className="muted ask-mark">
+              <ChevronRightIcon size={18} />
+            </span>
           </button>
         ) : null}
       </div>
@@ -553,7 +582,9 @@ const FoldedView = memo(function FoldedView({
     <div className="folded-block">
       <button type="button" className="collapse-header" onClick={() => setOpen((v) => !v)}>
         <span>{strings.foldedSteps(item.items.length)}</span>
-        <span className="chevron">{open ? "\u25be" : "\u25b8"}</span>
+        <span className={clsx("chevron", !open && "closed")}>
+          <ExpandMoreIcon size={16} />
+        </span>
       </button>
       {open ? (
         <div className="folded-children">

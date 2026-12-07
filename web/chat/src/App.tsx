@@ -1,3 +1,4 @@
+import { ArrowDownwardIcon } from "./components/Icons.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   applyAppMessage,
@@ -293,7 +294,7 @@ export function App() {
                 el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
               }}
             >
-              <span aria-hidden="true">{"\u2193"}</span>
+              <ArrowDownwardIcon size={20} />
             </button>
           </div>
         ) : null}

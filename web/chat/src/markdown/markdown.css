@@ -86,7 +86,10 @@
 }
 
 .ds-markdown ul > .ds-markdown-task-list-item > .ds-markdown-task-checkbox {
-  margin-left: -18px;
+  display: inline-flex;
+  vertical-align: -3px;
+  margin-right: 4px;
+  margin-left: -20px;
   color: var(--hg-on-surface-variant);
 }
 

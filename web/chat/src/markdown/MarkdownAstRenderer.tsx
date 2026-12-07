@@ -1,4 +1,5 @@
 // Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
+import { CheckBoxBlankIcon, CheckBoxIcon } from "../components/Icons.tsx";
 import clsx from "clsx";
 import type {
   BlockContent,
@@ -107,7 +108,9 @@ const List = memo(function List({
         return (
           <li key={index} className={isTaskItem ? "ds-markdown-task-list-item" : undefined}>
             {isTaskItem ? (
-              <span className="ds-markdown-task-checkbox">{checked ? "\u2611  " : "\u25a1  "}</span>
+              <span className="ds-markdown-task-checkbox" role="checkbox" aria-checked={checked} aria-readonly="true">
+                {checked ? <CheckBoxIcon size={16} /> : <CheckBoxBlankIcon size={16} />}
+              </span>
             ) : null}
             <MarkdownBlockContentOrDefinitionContent nodes={child.children} strings={strings} />
           </li>
