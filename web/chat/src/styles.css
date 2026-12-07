@@ -139,10 +139,23 @@ body,
   border-radius: 12px;
   background: var(--hg-surface-container-high);
   color: var(--hg-on-surface-variant);
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.att-dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.att-name {
+  flex-shrink: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .thumb-img {

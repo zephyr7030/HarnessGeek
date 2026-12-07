@@ -78,8 +78,10 @@ export const UserBubble = memo(function UserBubble({
               );
             }
             return (
-              <div key={`${item.key}-att-${index}`} className="att-chip">
-                {label}
+              <div key={`${item.key}-att-${index}`} className="att-chip" title={label}>
+                {/* A long path gives up its folders first: the file name always shows whole. */}
+                <span className="att-dir">{label.slice(0, label.lastIndexOf("/") + 1)}</span>
+                <span className="att-name">{label.slice(label.lastIndexOf("/") + 1)}</span>
               </div>
             );
           })}
