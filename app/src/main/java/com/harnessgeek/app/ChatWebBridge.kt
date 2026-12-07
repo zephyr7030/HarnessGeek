@@ -241,9 +241,10 @@ internal fun parseWebPageAction(rawJson: String): WebPageAction? {
 }
 
 internal object WebBridgeMessages {
-    fun style(dark: Boolean, colors: Map<String, String>, locale: String, touchSlopPx: Float): JsonObject = buildJsonObject {
+    fun style(dark: Boolean, reducedMotion: Boolean, colors: Map<String, String>, locale: String, touchSlopPx: Float): JsonObject = buildJsonObject {
         put("type", "style")
         put("dark", dark)
+        put("reduced_motion", reducedMotion)
         put("colors", buildJsonObject { colors.forEach { (key, hex) -> put(key, hex) } })
         put("locale", locale)
         put("touch_slop_px", touchSlopPx)

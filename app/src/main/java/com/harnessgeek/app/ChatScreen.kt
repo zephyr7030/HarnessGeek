@@ -1,5 +1,6 @@
 package com.harnessgeek.app
 
+import android.provider.Settings
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -187,6 +188,13 @@ private val NEW_CHAT_SWIPE = 120.dp
 @Composable
 @ReadOnlyComposable
 internal fun darkTheme(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+/** True when the user turned animations off ("Remove animations"): endless motion then stands still. */
+@Composable
+internal fun animationsOff(): Boolean {
+    val resolver = LocalContext.current.contentResolver
+    return remember(resolver) { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+}
 
 /** Status dot colours against the drawer surface (ui.md §3; >= 3:1 contrast in light & dark). */
 private val RunningColor: Color @Composable @ReadOnlyComposable get() = if (darkTheme()) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
@@ -1412,7 +1420,7 @@ private fun SessionStatusLight(state: String) {
         else -> return
     }
     val label = stringResource(meaning)
-    val alpha = if (breathing) {
+    val alpha = if (breathing && !animationsOff()) {
         val pulse = rememberInfiniteTransition(label = "status-pulse")
         pulse.animateFloat(
             initialValue = 0.35f,

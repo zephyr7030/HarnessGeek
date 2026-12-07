@@ -740,3 +740,15 @@ body,
   border: 0;
   user-select: none;
 }
+
+/* The phone's animations are off (bridge style reduced_motion): endless motion stands still. */
+.reduce-motion .thinking-shimmer,
+.reduce-motion .spinner,
+.reduce-motion .waiting-dot {
+  animation: none;
+}
+
+.reduce-motion .thinking-shimmer {
+  color: var(--hg-on-surface-variant);
+  background: none;
+}

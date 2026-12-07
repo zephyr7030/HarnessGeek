@@ -96,8 +96,10 @@ internal fun themeStyleMessage(
     scheme: ColorScheme,
     localeTag: String,
     touchSlopPx: Float,
+    reducedMotion: Boolean,
 ): JsonObject = WebBridgeMessages.style(
     dark = dark,
+    reducedMotion = reducedMotion,
     colors = mapOf(
         "primary" to scheme.primary.toCssHex(),
         "on_primary" to scheme.onPrimary.toCssHex(),
@@ -152,7 +154,7 @@ internal fun ChatWebView(
     val touchSlopPx = LocalViewConfiguration.current.touchSlop / density.density
     val localeTag = LocalConfiguration.current.locales[0]?.toLanguageTag() ?: "en"
 
-    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx))
+    val currentStyle by rememberUpdatedState(themeStyleMessage(dark, scheme, localeTag, touchSlopPx, animationsOff()))
     val readBottomPx by rememberUpdatedState(bottomInsetCssPx)
     val dispatchNavigationSwipe by rememberUpdatedState(onNavigationSwipe)
 

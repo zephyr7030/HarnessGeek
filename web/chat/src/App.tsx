@@ -32,6 +32,7 @@ function applyStyleVars(style: StylePayload | null): void {
   root.style.colorScheme = style.dark ? "dark" : "light";
   document.body.classList.toggle("dark", style.dark);
   document.body.classList.toggle("light", !style.dark);
+  document.body.classList.toggle("reduce-motion", style.reduced_motion === true);
   root.style.setProperty("--hg-added", style.dark ? "#81c995" : "#2e7d32");
   root.style.setProperty("--hg-removed", style.dark ? "#f28b82" : "#c62828");
   for (const [key, value] of Object.entries(style.colors)) {

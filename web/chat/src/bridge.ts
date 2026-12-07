@@ -83,6 +83,8 @@ export interface TranscriptRecord {
 
 export interface StylePayload {
   dark: boolean;
+  /** The phone's animations are off: endless motion stands still. */
+  reduced_motion?: boolean;
   colors: Record<string, string>;
   locale: string;
   touch_slop_px?: number;
@@ -291,6 +293,7 @@ export function applyAppMessage(
         ...state,
         style: {
           dark: message.dark,
+          reduced_motion: message.reduced_motion,
           colors: message.colors,
           locale: message.locale,
           touch_slop_px: message.touch_slop_px,

@@ -39,12 +39,14 @@ describe("bridge state", () => {
     state = applyAppMessage(state, {
       type: "style",
       dark: true,
+      reduced_motion: true,
       colors: { background: "#111318", primary: "#adc6ff" },
       locale: "zh-CN",
       touch_slop_px: 8,
     });
     state = applyAppMessage(state, { type: "insets", bottom_px: 142.5 });
     assert.equal(state.style?.dark, true);
+    assert.equal(state.style?.reduced_motion, true);
     assert.equal(state.style?.colors.background, "#111318");
     assert.equal(state.style?.touch_slop_px, 8);
     assert.equal(state.bottomPx, 142.5);
