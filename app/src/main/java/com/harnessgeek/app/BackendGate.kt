@@ -17,6 +17,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +49,21 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
         }
     }
     val status = state.backend
+    var confirming by remember { mutableStateOf(false) }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.gate_clear_stranded_title)) },
+            text = { Text(pluralStringResource(R.plurals.gate_clear_stranded_detail, state.stranded, state.stranded)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    clearStranded()
+                }) { Text(stringResource(R.string.gate_clear_stranded)) }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.safeDrawingPadding().padding(32.dp),
@@ -75,11 +97,11 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
                 ).joinToString("\n")
                 else -> null
             }
-            if (detail.isNullOrEmpty()) {
+            if (detail.isNullOrEmpty() && status != BackendStatus.Faulty) {
                 CircularProgressIndicator(Modifier.padding(top = 8.dp))
             } else {
                 Text(
-                    detail,
+                    detail?.ifEmpty { null } ?: stringResource(R.string.gate_no_reason),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -88,7 +110,7 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (status == BackendStatus.Faulty && state.stranded > 0) {
-                    Button(onClick = clearStranded) { Text(stringResource(R.string.gate_clear_stranded)) }
+                    Button(onClick = { confirming = true }) { Text(stringResource(R.string.gate_clear_stranded)) }
                 } else {
                     Button(onClick = recheck) { Text(stringResource(R.string.gate_retry)) }
                 }

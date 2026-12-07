@@ -150,6 +150,12 @@
     <string name="gate_stranded">%1$d execution(s) were cut off by a crash or reboot and cannot be proven finished.</string>
     <string name="gate_clear_stranded">Clear and start</string>
     <string name="gate_retry">Retry</string>
+    <string name="gate_no_reason">The backend gave no reason. Try again; if it keeps failing, restart the phone.</string>
+    <string name="gate_clear_stranded_title">Mark them interrupted and start?</string>
+    <plurals name="gate_clear_stranded_detail">
+        <item quantity="one">The execution will be marked interrupted and not resumed. Whether it already changed something on the phone cannot be confirmed; check before running it again.</item>
+        <item quantity="other">The %d executions will be marked interrupted and not resumed. Whether they already changed something on the phone cannot be confirmed; check before running them again.</item>
+    </plurals>
     <string name="chat_retrying">%1$s, retrying in %2$ds (attempt %3$d)</string>
     <string name="chat_error_details">Details</string>
     <string name="cause_rate_limit">The provider is limiting the request rate</string>
