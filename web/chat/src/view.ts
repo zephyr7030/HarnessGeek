@@ -150,7 +150,8 @@ function asObject(value: JsonValue | undefined): Record<string, JsonValue> | nul
 export function toolSummary(args: JsonValue): string {
   const obj = asObject(args);
   const action = obj && typeof obj.action === "string" ? obj.action : "";
-  const input = obj ? asObject(obj.input) : null;
+  // A tool with one action takes its input as the arguments themselves.
+  const input = obj ? (asObject(obj.input) ?? obj) : null;
   let detail: string | undefined;
   if (input) {
     for (const key of SUMMARY_KEYS) {

@@ -1,8 +1,9 @@
 //! Tool definitions as the model sees them, and their calls (architecture.md §4.4).
 //!
 //! Runtime tools are projected from the contract's generated definitions: the root becomes
-//! `{action, input}` (Anthropic rejects a top-level `oneOf`), the fields the agent fixes are
-//! hidden, and the descriptions are this module's own.
+//! `{action, input}` (Anthropic rejects a top-level `oneOf`), or the input itself for a tool
+//! with one action, the fields the agent fixes are hidden, and the descriptions are this
+//! module's own.
 
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
@@ -199,6 +200,29 @@ fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, Domain
             "Hard deadline in milliseconds, 3600000 (one hour) unless set; at the deadline the command and everything it started are stopped."
         );
         timeout["default"] = json!(COMMAND_TIMEOUT_MS);
+    }
+    // A tool with one action takes that action's input as its arguments: the wrapper only made
+    // models misplace fields (owner, 2026-12-07). Calls are read either way (`call_input`).
+    if let [input] = inputs.as_slice() {
+        let root = match input
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.strip_prefix("#/$defs/"))
+        {
+            Some(name) => definitions.get(name).cloned(),
+            None => Some(input.clone()),
+        };
+        if let Some(mut root) =
+            root.filter(|root| root["type"] == "object" && root["properties"].is_object())
+        {
+            hide_fields(&mut root);
+            let used = referenced_definitions(&root, &definitions);
+            definitions.retain(|name, _| used.contains(name));
+            if !definitions.is_empty() {
+                root["$defs"] = Value::Object(definitions);
+            }
+            return Ok(root);
+        }
     }
     let mut projected = json!({
         "type": "object",
@@ -1215,13 +1239,21 @@ mod tests {
             );
             assert!(!spec.description.is_empty());
         }
+        // One action: the arguments are the input itself.
         let command = &specs[1].input_schema;
-        assert_eq!(command["properties"]["action"]["enum"], json!(["run"]));
+        assert!(command["properties"].get("action").is_none());
+        assert_eq!(command["required"], json!(["command"]));
         assert_eq!(
-            command["$defs"]["CommandRunInput"]["properties"]["timeout_ms"]["default"],
+            command["properties"]["timeout_ms"]["default"],
             COMMAND_TIMEOUT_MS
         );
-        assert!(command["$defs"].get("RunAs").is_none());
+        assert!(!command.to_string().contains("RunAs"));
+        for flat in ["command", "ask_user", "skill", "fetch", "web_search"] {
+            let spec = specs.iter().find(|spec| spec.name == flat).unwrap();
+            assert!(spec.input_schema["properties"].get("input").is_none(), "{flat}");
+        }
+        let session = specs.iter().find(|spec| spec.name == "session").unwrap();
+        assert!(session.input_schema["properties"]["action"]["enum"].is_array());
         let visual = specs.iter().find(|spec| spec.name == "visual").unwrap();
         assert!(
             !visual.description.contains("target=\"coordinate\"")

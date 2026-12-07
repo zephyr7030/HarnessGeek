@@ -149,6 +149,8 @@ describe("chat view derivation", () => {
       toolSummary({ action: "write", input: { content: "#!/bin/sh", mode: "create", target: { type: "path", value: "/b.sh" } } }),
       "write /b.sh",
     );
+    // A one-action tool's arguments are its input.
+    assert.equal(toolSummary({ command: "uptime" }), "uptime");
   });
 
   it("shows output-limit completed turn error without retry", () => {
