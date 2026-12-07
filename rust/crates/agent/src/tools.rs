@@ -52,8 +52,9 @@ const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
     (
         "visual",
         &["observe", "view", "interact"],
-        "The screen. observe: UI nodes (text, description, id, bounds) and a screenshot when the \
-         model can see images. view: look at an image file or a region. interact: tap or \
+        "The screen. observe: UI nodes with text, description, id or an action (layout-only \
+         nodes are left out and counted), bounds as [left, top, right, bottom], flags only when \
+         set; and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or \
          long_press using observation_id, x, y (bounds center from the latest observation), swipe \
          using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; \
          include observation_id), or press keys; observe again afterwards to confirm.",
@@ -456,6 +457,9 @@ impl RuntimeTools {
                 {
                     output.images.push(self.copy_image(image_ref).await?);
                 }
+                if output.outcome == ToolOutcome::Ok {
+                    compact_observation(&mut output.output);
+                }
                 Ok(output)
             }
             _ => self.answer(&call.name, action, input).await,
@@ -813,6 +817,71 @@ fn command_result(task: &Value) -> Value {
         return task.clone();
     }
     Value::Object(out)
+}
+
+/// Node flags that mean the model can act on a node.
+const ACTION_FLAGS: [&str; 5] = ["clickable", "long_clickable", "scrollable", "editable", "checkable"];
+
+/// What the model reads of a screen observation (owner, 2026-12-07): the nodes it can name or
+/// act on, flags only when set (`enabled` only when not), bounds as `[left, top, right,
+/// bottom]` and class names without their package. Layout containers with no text, id or action
+/// are left out and counted; a page of them cost about 10 KB for a few dozen nodes.
+fn compact_observation(result: &mut Value) {
+    let foreground = result
+        .pointer("/foreground/package")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let Some(nodes) = result.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let total = nodes.len();
+    let kept: Vec<Value> = nodes
+        .drain(..)
+        .filter_map(|node| {
+            let Value::Object(node) = node else {
+                return None;
+            };
+            let named = ["text", "content_description", "resource_id"]
+                .iter()
+                .any(|key| node.get(*key).and_then(Value::as_str).is_some_and(|value| !value.is_empty()));
+            let acts = ACTION_FLAGS.iter().any(|flag| node.get(*flag) == Some(&Value::Bool(true)));
+            if !named && !acts {
+                return None;
+            }
+            let mut compact = Map::new();
+            for (key, value) in node {
+                match (key.as_str(), value) {
+                    ("enabled", Value::Bool(true)) => {}
+                    ("enabled", Value::Bool(false)) => {
+                        compact.insert(key, Value::Bool(false));
+                    }
+                    (_, Value::Bool(false)) => {}
+                    ("class_name", Value::String(name)) => {
+                        let short = name.rsplit('.').next().unwrap_or(&name).to_owned();
+                        compact.insert(key, Value::String(short));
+                    }
+                    ("package_name", Value::String(package))
+                        if foreground.as_deref() == Some(package.as_str()) => {}
+                    ("bounds", bounds) => {
+                        let edge = |side: &str| bounds.get(side).cloned().unwrap_or(Value::Null);
+                        compact.insert(
+                            key,
+                            json!([edge("left"), edge("top"), edge("right"), edge("bottom")]),
+                        );
+                    }
+                    (_, value) => {
+                        compact.insert(key, value);
+                    }
+                }
+            }
+            Some(Value::Object(compact))
+        })
+        .collect();
+    let omitted = total - kept.len();
+    *nodes = kept;
+    if omitted > 0 {
+        result["nodes_omitted"] = json!(omitted);
+    }
 }
 
 /// A call's input: its `input` object, or, when the model put the fields at the top level
@@ -1182,6 +1251,33 @@ fn root_commands(value: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_observation_keeps_what_the_model_can_name_or_act_on() {
+        let bounds = json!({"left": 0, "top": 10, "right": 100, "bottom": 60});
+        let mut result = json!({
+            "observation_id": "o",
+            "foreground": {"package": "com.example"},
+            "nodes": [
+                {"class_name": "android.widget.FrameLayout", "package_name": "com.example",
+                 "bounds": bounds, "clickable": false, "enabled": true, "focused": false},
+                {"text": "OK", "class_name": "android.widget.Button", "package_name": "com.example",
+                 "bounds": bounds, "clickable": true, "enabled": true, "checked": false},
+                {"class_name": "android.view.View", "package_name": "com.android.systemui",
+                 "bounds": bounds, "scrollable": true, "enabled": false},
+            ],
+        });
+        compact_observation(&mut result);
+        assert_eq!(
+            result["nodes"],
+            json!([
+                {"text": "OK", "class_name": "Button", "bounds": [0, 10, 100, 60], "clickable": true},
+                {"class_name": "View", "package_name": "com.android.systemui",
+                 "bounds": [0, 10, 100, 60], "scrollable": true, "enabled": false},
+            ])
+        );
+        assert_eq!(result["nodes_omitted"], 1);
+    }
 
     #[test]
     fn projected_schemas_have_no_top_level_union_hidden_fields_or_dropped_actions() {
