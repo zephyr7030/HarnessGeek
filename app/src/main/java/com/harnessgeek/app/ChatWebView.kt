@@ -138,6 +138,16 @@ internal fun themeStyleMessage(
     touchSlopPx = touchSlopPx,
 )
 
+/**
+ * Shows or hides the page. A hidden WebView is also paused: otherwise a frame it never gets to
+ * draw keeps it asking for every vsync, about 5% of a core on the empty conversation (HANDOFF
+ * §3.8). Pausing leaves JavaScript running, so the page still takes the App's messages.
+ */
+private fun showPage(webView: WebView, visible: Boolean) {
+    webView.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    if (visible) webView.onResume() else webView.onPause()
+}
+
 private fun emptyResponse(code: Int, reason: String): WebResourceResponse =
     WebResourceResponse("text/plain", "utf-8", code, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
@@ -365,7 +375,7 @@ internal fun ChatWebView(
                             }
                         }
                     }
-                    webView.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+                    showPage(webView, visible)
                     webView.loadUrl(CHAT_WEB_ENTRY_URL)
                     webViewRef.value = webView
                     webView
@@ -374,10 +384,7 @@ internal fun ChatWebView(
                     if (webViewRef.value !== webView) return@AndroidView
                     webView.settings.textZoom = (density.fontScale * 100).roundToInt()
                     webView.setBackgroundColor(scheme.background.toArgb())
-                    val targetVis = if (visible) View.VISIBLE else View.INVISIBLE
-                    if (webView.visibility != targetVis) {
-                        webView.visibility = targetVis
-                    }
+                    if ((webView.visibility == View.VISIBLE) != visible) showPage(webView, visible)
                 },
             )
         }
