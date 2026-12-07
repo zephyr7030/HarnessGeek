@@ -835,8 +835,12 @@ fn action_input_schema(tool: &str, action: &str) -> Option<Value> {
 }
 
 /// An input given as a bare string (`{"input": "ls -l"}`) is the value of the action's only
-/// required field when that field is a string.
+/// required field when that field is a string. A string holding a JSON object is that object,
+/// written as text by the model: as a command it would run `{"command": …}` as root.
 fn string_input(tool: &str, action: &str, text: &str) -> Option<Value> {
+    if let Ok(object @ Value::Object(_)) = serde_json::from_str::<Value>(text) {
+        return Some(object);
+    }
     let schema = action_input_schema(tool, action)?;
     // Fields the agent fills itself (run_as) are not the model's to give.
     let required: Vec<&str> = schema["required"]
@@ -1286,6 +1290,17 @@ mod tests {
             string_input("command", "run", "ls -l"),
             Some(json!({"command": "ls -l"}))
         );
+        // An input written as JSON text is its object, never a command line.
+        assert_eq!(
+            string_input("command", "run", r#"{"command": "id", "timeout_ms": 30000}"#),
+            Some(json!({"command": "id", "timeout_ms": 30000}))
+        );
+        let encoded = ToolCall {
+            id: "g".into(),
+            name: "fetch".into(),
+            arguments: json!({"input": r#"{"url": "https://example.com"}"#}),
+        };
+        assert!(parse_call::<contract::FetchCall>(&encoded).is_ok());
         let bare = ToolCall {
             id: "f".into(),
             name: "fetch".into(),
