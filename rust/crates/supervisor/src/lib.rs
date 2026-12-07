@@ -597,8 +597,7 @@ pub mod process {
                 ..Handoff::default()
             };
             handoff
-                .push(format!("{DAEMON_READY_LINE}
-").as_bytes())
+                .push(format!("{DAEMON_READY_LINE}\n").as_bytes())
                 .unwrap();
             assert!(handoff.ready);
             assert!(!handoff.app_wake_pending);

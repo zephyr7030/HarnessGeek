@@ -1064,8 +1064,10 @@ class ChatViewModel internal constructor(
         call("sessions.configure", buildJsonObject { put("id", id); fields() })
     }
 
-    /** The full record behind a preview: a whole tool output or a diff's text. */
-    /** One record of the open conversation; the page that asked shows a failure itself. */
+    /**
+     * One record of the open conversation, such as the full output or diff behind a preview;
+     * the page that asked shows a failure itself.
+     */
     suspend fun record(seq: Long): Result<Record?> {
         val id = state.value.sessionId ?: return Result.success(null)
         return runCatching {
