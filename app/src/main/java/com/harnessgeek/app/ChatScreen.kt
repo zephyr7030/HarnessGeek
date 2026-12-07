@@ -47,6 +47,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -767,7 +768,16 @@ private fun InputArea(
     }
     val open = focused || refocus || editing != null || files.isNotEmpty() || !fitsOneRow
     val progress = animateFloatAsState(if (open) 1f else 0f, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "open")
-    Column(Modifier.fillMaxWidth()) {
+    // A tap anywhere on the input's band that no key takes opens the input, not only one on
+    // the line of text.
+    Column(
+        Modifier.fillMaxWidth().pointerInput(Unit) {
+            detectTapGestures {
+                focus.requestFocus()
+                keyboard?.show()
+            }
+        },
+    ) {
         if (editing != null) {
             // Back ends the edit instead of leaving the App.
             BackHandler(onBack = endEdit)
@@ -984,7 +994,7 @@ private fun SnapshotProgress(modifier: Modifier) {
 private const val SNAPSHOT_PROGRESS_DELAY_MILLIS = 300L
 
 /** The round keys' size, and the gap that keeps them off the capsule's edge. */
-private val KEY_GAP = 6.dp
+private val KEY_GAP = 8.dp
 /** Where the text sits once it has a row of its own. */
 private val OPEN_TEXT_INSET = 14.dp
 
