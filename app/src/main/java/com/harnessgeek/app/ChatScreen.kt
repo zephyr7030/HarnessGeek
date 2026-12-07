@@ -660,17 +660,6 @@ private fun InputArea(
     }
     val noModelTexts = noModelTexts()
     val noModelReason = state.noModelReason
-    // A running turn keeps the input, so its stop key stays reachable.
-    if (noModelReason != null && state.loaded && !state.waiting && !state.running) {
-        InputBox(Modifier.clickable(onClick = openProviders)) {
-            Text(
-                noModelTexts(noModelReason),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            )
-        }
-        return
-    }
     val waiting = state.waiting
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(answerFocus) {
@@ -686,10 +675,13 @@ private fun InputArea(
             keyboard?.show()
         }
     }
-    // The hint says what a message does now: answer the question, join the running turn, or start one.
+    // The hint says what a message does now: answer the question, join the running turn, start
+    // one, or, with no model to start it, why not (ui.md §2.2).
+    val noModel = noModelReason.takeIf { state.loaded }
     val placeholder = when {
         waiting -> stringResource(R.string.chat_hint_answer)
         state.running && editing == null -> stringResource(R.string.chat_hint_running)
+        noModel != null -> noModelTexts(noModel)
         else -> state.modelRef?.substringAfter('/')?.let { stringResource(R.string.chat_placeholder, it) }
             ?: stringResource(R.string.chat_tap_to_send)
     }
@@ -713,6 +705,8 @@ private fun InputArea(
             waiting -> viewModel.answer(message, state.timeline.openQuestion()) { taken ->
                 if (taken && input.text.toString().trim() == message) input.clearText()
             }
+            // With no model a new message cannot start; send leads to where one is added, and the draft stays.
+            noModel != null && !state.running -> openProviders()
             else -> {
                 val sent = files.toList()
                 // Only what was sent is cleared: text typed or files added meanwhile stay.
