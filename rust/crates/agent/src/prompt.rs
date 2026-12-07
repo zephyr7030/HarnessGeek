@@ -73,6 +73,8 @@ pub struct FixedFacts<'a> {
     pub harnessgeek_version: &'a str,
     pub timezone: &'a str,
     pub vision: bool,
+    /// This conversation's id: folded tool outputs are read back with `session.read` and it.
+    pub session_id: &'a str,
 }
 
 /// The system prompt: base rules, the agent's prompt, fixed facts, the skill list and the
@@ -89,13 +91,14 @@ pub fn system_prompt(
     }
     let _ = write!(
         prompt,
-        "\n\n# Environment\n- device: {}\n- Android: {}\n- root: {}\n- HarnessGeek: {}\n- time zone: {}\n- model sees images: {}",
+        "\n\n# Environment\n- device: {}\n- Android: {}\n- root: {}\n- HarnessGeek: {}\n- time zone: {}\n- model sees images: {}\n- this conversation's session id: {}",
         facts.device,
         facts.android,
         facts.root_manager,
         facts.harnessgeek_version,
         facts.timezone,
         if facts.vision { "yes" } else { "no" },
+        facts.session_id,
     );
     prompt.push_str(COMMANDS);
     if let Some(workspace) = &agent.workspace {
@@ -184,6 +187,7 @@ mod tests {
                 harnessgeek_version: "0.1.0",
                 timezone: "Asia/Shanghai",
                 vision: true,
+                session_id: "0b5c8d7e-1111-4222-8333-944455556666",
             },
             &[&skill],
             Some("Use tabs."),
@@ -192,6 +196,7 @@ mod tests {
             "You are HarnessGeek",
             "# Agent: geek\nBe terse.",
             "# Environment",
+            "session id: 0b5c8d7e-1111-4222-8333-944455556666",
             "no extra toolkit is installed",
             "default directory for commands: /sdcard/Scripts",
             "- system-tools: Phone commands",

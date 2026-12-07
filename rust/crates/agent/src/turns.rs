@@ -684,6 +684,7 @@ impl AgentHost {
                 harnessgeek_version: &self.version,
                 timezone: &device.timezone,
                 vision: spec.vision,
+                session_id: id.as_str(),
             },
             &skills.iter().collect::<Vec<_>>(),
             workspace_rules.as_deref(),
