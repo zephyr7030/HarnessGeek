@@ -1,5 +1,37 @@
 # Changelog / 更新日志
 
+## 0.1.1 — in-app updates / 应用内更新
+
+### English
+
+**New**
+- Updates from inside the app, with no phone reboot. When a new version is out, a dot appears on Settings in the drawer, and Settings → About offers the update with its changelog. Nothing downloads until you tap it. Before anything is installed, the download is checked against the release's SHA-256, its version and the app's signing certificate. If a conversation, task or automation is running, the update waits for it to finish; "Update now" skips the wait after a confirmation. Your root manager installs the module as usual, then the running module, the app and the backend switch to the new version on the spot and the app opens again. On the test phone this took about 9 seconds.
+- Your root manager still offers updates from the module's update link.
+
+**Fixed**
+- The conversation and the input move with the keyboard as one piece, without jumps.
+- A short conversation sits right above the input instead of at the top of the page, and moves up with the input as the input grows.
+- A tap anywhere on the input's band opens the keyboard, and the input capsule is taller.
+
+**Notes**
+- Coming from 0.1.0, update through your root manager and reboot once. In-app updates work from 0.1.1 on.
+- In-app updates were verified on KernelSU. Magisk and APatch use their own install commands, which have not been run on a device yet.
+
+### 简体中文
+
+**新增**
+- 在 App 里更新，不用重启手机。有新版本时，抽屉里「设置」旁会出现小红点，在「设置 → 关于」里可以查看更新内容并更新。点了才开始下载；安装前核对发布包的 SHA-256、版本号和 App 签名证书。有对话、任务或自动化在运行时，会等它们结束再装；「立即更新」确认后可以不等。root 管理器照常安装模块，随后正在运行的模块、App 和后台当场换成新版本，并重新打开 App。在测试机上约 9 秒。
+- root 管理器仍会按模块里的更新地址提示新版本。
+
+**修复**
+- 对话和输入框随键盘一起移动，不再跳动。
+- 较短的对话贴在输入框上方，而不是停在页面顶部；输入框变高时，对话跟着一起上移。
+- 点输入框所在横条的任何位置都能弹出键盘，输入框也更高了。
+
+**说明**
+- 从 0.1.0 升级，需要在 root 管理器里更新并重启一次；从 0.1.1 起可以在 App 里更新。
+- 应用内更新在 KernelSU 上验证过；Magisk 和 APatch 各用自己的安装命令，尚未在真机上跑过。
+
 ## 0.1.0 — first release / 首个版本
 
 ### English

@@ -92,8 +92,8 @@
 2. 在 Magisk、KernelSU 或 APatch 里作为模块安装，重启。模块会自己装好 App（桌面名 **HG**）。
 3. 打开 App，在设置里添加模型服务商，开始对话。
 
-root 管理器会按模块里的更新地址提示新版本。移除模块会同时卸载 App，并删除 `/data/adb/harnessgeek/`
-下的全部 HarnessGeek 数据。
+从 0.1.1 起，设置里会提示新版本，更新不用重启手机；root 管理器也会按模块里的更新地址提示新版本。
+移除模块会同时卸载 App，并删除 `/data/adb/harnessgeek/` 下的全部 HarnessGeek 数据。
 
 ## 截图
 

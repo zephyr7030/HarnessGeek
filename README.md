@@ -99,8 +99,9 @@ conversation.
    (**HG** on the home screen) itself.
 3. Open the app, add a model provider in Settings, and start a conversation.
 
-Your root manager offers updates from the module's update link. Removing the module removes the
-app and all HarnessGeek data under `/data/adb/harnessgeek/`.
+From 0.1.1 on, Settings offers new versions and installs them without a reboot; your root manager
+also offers them from the module's update link. Removing the module removes the app and all
+HarnessGeek data under `/data/adb/harnessgeek/`.
 
 ## Screenshots
 
