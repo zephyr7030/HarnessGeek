@@ -33,6 +33,7 @@ const CHILD_TASK_POLL: Duration = Duration::from_millis(100);
 const ELEMENT_POLL: Duration = Duration::from_secs(1);
 const ELEMENT_MAX_NODES: u32 = 5_000;
 const FOCUS_SETTLE: Duration = Duration::from_millis(300);
+const SCREEN_POLL: Duration = Duration::from_millis(100);
 pub(crate) const NETWORK_EVENT: &str = "network.default_changed";
 const READY_EVENT: &str = "runtime.ready";
 
@@ -754,7 +755,7 @@ impl Run<'_> {
                 }
             }
             AutomationAction::Agent { agent, prompt } => {
-                (self.tools.hooks.start_agent)(agent, prompt)?;
+                (self.tools.start_agent)(agent, prompt)?;
                 *result = facts(None, None);
                 self.checkpoint()
             }
@@ -825,19 +826,19 @@ impl Run<'_> {
         &mut self,
         call: &AutomationCompatibleCall,
     ) -> Result<(Option<ErrorCode>, Option<i32>), DomainError> {
-        let _screen = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
-            Some((self.tools.hooks.acquire_screen)(
-                self.remaining(),
-                &|| self.control.cancelled(),
-            )?)
+        let screen = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
+            Some(self.hold_screen()?)
         } else {
             None
         };
+        let lease_id = screen.as_ref().map(|screen| json!(screen.id()));
         if let AutomationCompatibleCall::Visual {
             call: AutomationVisualCall::Element(input),
         } = call
         {
-            return self.element(input).map(|()| (None, None));
+            return self
+                .element(input, lease_id.unwrap_or_default())
+                .map(|()| (None, None));
         }
         let mut payload = serde_json::to_value(call).map_err(|_| {
             DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed")
@@ -847,6 +848,11 @@ impl Run<'_> {
             .and_then(|object| object.remove("args"))
         {
             payload["input"] = args;
+        }
+        if let Some(lease_id) = lease_id
+            && payload["action"] == "interact"
+        {
+            payload["input"]["lease_id"] = lease_id;
         }
         let mut result = self.submit(payload)?;
         if let Some(task_id) = result["task_id"].as_str().map(str::to_owned) {
@@ -930,8 +936,24 @@ impl Run<'_> {
         }
     }
 
+    /// Waits for the screen until the run is cancelled or out of budget.
+    fn hold_screen(&self) -> Result<super::visual::ScreenPermit, DomainError> {
+        loop {
+            if let Some(permit) = super::visual::try_hold(self.tools)? {
+                return Ok(permit);
+            }
+            self.sleep(SCREEN_POLL).map_err(|error| match error.code {
+                ErrorCode::Timeout => DomainError::new(
+                    ErrorCode::Timeout,
+                    "automation timed out waiting for the screen",
+                ),
+                _ => error,
+            })?;
+        }
+    }
+
     /// Observes until a node matches, then acts on it through that same observation.
-    fn element(&mut self, input: &AutomationElementInput) -> Result<(), DomainError> {
+    fn element(&mut self, input: &AutomationElementInput, lease_id: Value) -> Result<(), DomainError> {
         let deadline = Instant::now() + Duration::from_millis(input.wait_ms);
         // A screen that cannot be read yet is waited out like an element that is not there yet.
         let mut absent = DomainError::new(ErrorCode::NotFound, "no element matches");
@@ -961,6 +983,8 @@ impl Run<'_> {
                                     "element interaction exceeded wait_ms",
                                 ));
                             }
+                            let mut interaction = interaction;
+                            interaction["lease_id"] = lease_id.clone();
                             self.submit(json!({"tool": "visual", "action": "interact", "input": interaction}))?;
                         }
                         return Ok(());

@@ -4,8 +4,8 @@
 
 use super::{Tools, artifacts, run, spawn};
 use contract::{
-    DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualNode, VisualObserveInput,
-    VisualSource, VisualViewInput,
+    DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualLeaseInput, VisualNode,
+    VisualObserveInput, VisualSource, VisualViewInput,
 };
 use domain::DomainError;
 use serde_json::{Value, json};
@@ -49,6 +49,129 @@ pub(super) struct Screen {
     last_input: Mutex<Option<Instant>>,
     /// One paste at a time: two pastes sharing the clipboard would paste each other's text.
     paste: Mutex<()>,
+    /// Who holds screen input, if anyone.
+    lease: Mutex<Option<Lease>>,
+}
+
+/// Exclusive screen input: while it lives only interactions that carry its id are admitted.
+struct Lease {
+    id: String,
+    ttl: Duration,
+    /// When it lapses unless an interaction renews it; none while a permit holds it.
+    expires: Option<Instant>,
+}
+
+/// The screen held by an agent turn or an automation run until this is dropped.
+pub(crate) struct ScreenPermit {
+    tools: std::sync::Arc<Tools>,
+    id: contract::UuidV4,
+}
+
+impl ScreenPermit {
+    pub(crate) fn id(&self) -> &contract::UuidV4 {
+        &self.id
+    }
+}
+
+impl Drop for ScreenPermit {
+    fn drop(&mut self) {
+        let mut lease = lock(&self.tools.screen.lease);
+        if lease.as_ref().is_some_and(|lease| lease.id == self.id.as_str()) {
+            *lease = None;
+        }
+    }
+}
+
+/// The live lease, with one that lapsed removed.
+fn live(lease: &mut Option<Lease>) -> Option<&mut Lease> {
+    if lease
+        .as_ref()
+        .is_some_and(|held| held.expires.is_some_and(|at| at <= Instant::now()))
+    {
+        *lease = None;
+    }
+    lease.as_mut()
+}
+
+fn new_lease_id() -> Result<contract::UuidV4, DomainError> {
+    contract::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
+}
+
+/// The screen for whoever asked, if no one holds it now.
+pub(crate) fn try_hold(tools: &std::sync::Arc<Tools>) -> Result<Option<ScreenPermit>, DomainError> {
+    let mut lease = lock(&tools.screen.lease);
+    if live(&mut lease).is_some() {
+        return Ok(None);
+    }
+    let id = new_lease_id()?;
+    *lease = Some(Lease {
+        id: id.as_str().to_owned(),
+        ttl: Duration::ZERO,
+        expires: None,
+    });
+    Ok(Some(ScreenPermit {
+        tools: std::sync::Arc::clone(tools),
+        id,
+    }))
+}
+
+pub(super) fn lease(tools: &Tools, input: &VisualLeaseInput) -> Result<Value, DomainError> {
+    let mut lease = lock(&tools.screen.lease);
+    match input {
+        VisualLeaseInput::Acquire { ttl_ms } => {
+            if !(1_000..=600_000).contains(ttl_ms) {
+                return Err(DomainError::invalid("visual lease ttl_ms is out of bounds"));
+            }
+            if live(&mut lease).is_some() {
+                return Err(DomainError::new(
+                    ErrorCode::AlreadyExists,
+                    "screen input is already leased",
+                ));
+            }
+            let id = new_lease_id()?;
+            let ttl = Duration::from_millis(*ttl_ms);
+            *lease = Some(Lease {
+                id: id.as_str().to_owned(),
+                ttl,
+                expires: Some(Instant::now() + ttl),
+            });
+            Ok(json!({"lease_id": id, "expires_in_ms": ttl_ms}))
+        }
+        VisualLeaseInput::Release { lease_id } => match live(&mut lease) {
+            None => Err(stale(STALE_LEASE)),
+            Some(held) if held.id != lease_id.as_str() => Err(leased_elsewhere()),
+            Some(_) => {
+                *lease = None;
+                Ok(json!({"lease_id": lease_id, "expires_in_ms": 0}))
+            }
+        },
+    }
+}
+
+/// Admits an interaction: while a lease lives only its holder may interact, which renews it.
+fn admit(tools: &Tools, presented: Option<&contract::UuidV4>) -> Result<(), DomainError> {
+    let mut lease = lock(&tools.screen.lease);
+    match (live(&mut lease), presented) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => Err(stale(STALE_LEASE)),
+        (Some(held), Some(presented)) if held.id == presented.as_str() => {
+            if held.expires.is_some() {
+                held.expires = Some(Instant::now() + held.ttl);
+            }
+            Ok(())
+        }
+        (Some(_), _) => Err(leased_elsewhere()),
+    }
+}
+
+const STALE_LEASE: &str = "visual lease expired or was not issued";
+
+fn leased_elsewhere() -> DomainError {
+    DomainError::new(
+        ErrorCode::PermissionDenied,
+        "screen input is leased to another caller",
+    )
 }
 
 /// The UI tree as `uiautomator dump` writes it.
@@ -182,6 +305,7 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Doma
 }
 
 pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Value, DomainError> {
+    admit(tools, input.lease_id())?;
     let focused = |operation: &str| json!({"delivered": true, "operation": operation, "target": "focused", "execution_class": "magisk"});
     let result = match input {
         VisualInteractInput::Tap {

@@ -1098,7 +1098,7 @@ impl DaemonRuntime {
     }
 }
 
-struct AgentScreenLease(runtime::ScreenPermit);
+struct AgentScreenLease(crate::tools::visual::ScreenPermit);
 
 impl agent::tools::ScreenLease for AgentScreenLease {
     fn id(&self) -> &UuidV4 {
@@ -1113,9 +1113,9 @@ impl RuntimePort for DaemonRuntime {
     {
         Box::pin(async move {
             let submitter = self.daemon()?.submitter()?;
-            Ok(submitter.acquire_screen().await?.map(|lease| {
-                Box::new(AgentScreenLease(lease)) as Box<dyn agent::tools::ScreenLease>
-            }))
+            Ok(Some(Box::new(AgentScreenLease(
+                submitter.acquire_screen().await?,
+            )) as Box<dyn agent::tools::ScreenLease>))
         })
     }
 

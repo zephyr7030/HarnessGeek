@@ -9,7 +9,7 @@ mod command;
 mod filesystem;
 mod network;
 pub(crate) mod tasks;
-mod visual;
+pub(crate) mod visual;
 
 use crate::android::HelperPort;
 use contract::{
@@ -42,22 +42,11 @@ pub(crate) struct Tools {
     /// Set once a command's cleanup could not be verified: no further command starts.
     unclean: std::sync::atomic::AtomicBool,
     pub(crate) automations: automation::Automations,
-    hooks: Hooks,
+    start_agent: Box<StartAgent>,
 }
 
-/// Starts an agent run with a prompt.
-type StartAgent = dyn Fn(&str, &str) -> Result<(), DomainError> + Send + Sync;
-/// Takes the screen from the agent for at most the given time unless the check says the run was
-/// cancelled; the screen is the caller's while the returned value lives.
-type AcquireScreen = dyn Fn(Duration, &(dyn Fn() -> bool + Sync)) -> Result<Box<dyn Send>, DomainError>
-    + Send
-    + Sync;
-
-/// What automation runs reach outside the tools.
-pub(crate) struct Hooks {
-    pub start_agent: Box<StartAgent>,
-    pub acquire_screen: Box<AcquireScreen>,
-}
+/// Starts an agent run with a prompt, for an automation's agent step.
+pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<(), DomainError> + Send + Sync;
 
 impl Tools {
     pub(crate) fn new(
@@ -66,13 +55,13 @@ impl Tools {
         framework_jar: std::path::PathBuf,
         own_package: &'static str,
         changed: Box<dyn Fn() + Send + Sync>,
-        hooks: Hooks,
+        start_agent: Box<StartAgent>,
     ) -> Self {
         Self {
             tasks: std::sync::Arc::new(tasks::Tasks::open(&base, changed)),
             unclean: std::sync::atomic::AtomicBool::new(false),
             automations: automation::Automations::open(&base),
-            hooks,
+            start_agent,
             base,
             framework_jar,
             screen: visual::Screen::default(),
@@ -185,7 +174,7 @@ impl Tools {
                 VisualCall::Observe(input) => visual::observe(self, input),
                 VisualCall::View(input) => visual::view(self, input),
                 VisualCall::Interact(input) => visual::interact(self, input),
-                VisualCall::Lease(_) => return None,
+                VisualCall::Lease(input) => visual::lease(self, input),
             },
             _ => return None,
         };

@@ -136,10 +136,16 @@ impl HostSubmitter {
         .await)
     }
 
+    /// Waits until the screen is free and holds it for an agent turn.
     pub(crate) async fn acquire_screen(
         &self,
-    ) -> Result<Option<runtime::ScreenPermit>, DomainError> {
-        self.core.acquire_screen().await
+    ) -> Result<crate::tools::visual::ScreenPermit, DomainError> {
+        loop {
+            if let Some(permit) = crate::tools::visual::try_hold(&self.tools)? {
+                return Ok(permit);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
@@ -395,7 +401,6 @@ impl MagiskHost {
                 helper_port.clone(),
                 crate::framework_jar(module_root, sdk_int),
             ));
-        let screen_queue = visual.screen_queue();
         let executions = CompositeExecutionSurface::new(
             NativeFilesystemExecutionSurface::new(
                 canonical_base.to_path_buf(),
@@ -434,7 +439,6 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
-        .with_screen_queue(screen_queue.clone())
         .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::new(
             helper_port,
         )));
@@ -491,7 +495,7 @@ impl MagiskHost {
                 let recycle = Arc::clone(&services.recycle);
                 Box::new(move || recycle.changed())
             },
-            automation_hooks(agent, screen_queue, async_runtime.handle().clone()),
+            start_agent(agent),
         ));
         // Startup work is admitted before the daemon releases the supervisor's wake source.
         let mut scheduler = crate::tools::automation::Scheduler::new(
@@ -789,55 +793,20 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
     })
 }
 
-/// What automation runs reach outside the tools: the agent host, and the screen queue the agent
-/// shares with them.
-fn automation_hooks(
-    agent: std::sync::Weak<agent::host::AgentHost>,
-    screen: runtime::ScreenQueue,
-    handle: tokio::runtime::Handle,
-) -> crate::tools::Hooks {
-    crate::tools::Hooks {
-        start_agent: Box::new(move |name, prompt| {
-            agent
-                .upgrade()
-                .ok_or_else(|| {
-                    DomainError::new(
-                        ErrorCode::CapabilityUnavailable,
-                        "the agent host is unavailable",
-                    )
-                })?
-                .start_automation(name, prompt)
-                .map(|_| ())
-        }),
-        acquire_screen: Box::new(move |limit, cancelled| {
-            handle.block_on(async {
-                let deadline = tokio::time::Instant::now() + limit;
-                let acquire = screen.acquire();
-                tokio::pin!(acquire);
-                loop {
-                    tokio::select! {
-                        permit = &mut acquire => {
-                            return permit.map(|permit| Box::new(permit) as Box<dyn Send>);
-                        }
-                        () = tokio::time::sleep(Duration::from_millis(100)) => {
-                            if cancelled() {
-                                return Err(DomainError::new(
-                                    ErrorCode::Cancelled,
-                                    "AutomationExecution was cancelled",
-                                ));
-                            }
-                            if tokio::time::Instant::now() >= deadline {
-                                return Err(DomainError::new(
-                                    ErrorCode::Timeout,
-                                    "automation timed out waiting for the screen",
-                                ));
-                            }
-                        }
-                    }
-                }
-            })
-        }),
-    }
+/// Starts an automation's agent step on the agent host.
+fn start_agent(agent: std::sync::Weak<agent::host::AgentHost>) -> Box<crate::tools::StartAgent> {
+    Box::new(move |name, prompt| {
+        agent
+            .upgrade()
+            .ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::CapabilityUnavailable,
+                    "the agent host is unavailable",
+                )
+            })?
+            .start_automation(name, prompt)
+            .map(|_| ())
+    })
 }
 
 struct FrameworkHelper {

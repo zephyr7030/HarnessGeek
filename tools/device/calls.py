@@ -182,6 +182,16 @@ CALLS = {
         ("command.run", {"command": "sleep 2; ls /data/local/tmp/hg-test/leak 2>&1", "run_as": "root"}),
     ],
     "automation": AUTOMATION,
+    "lease": [
+        ("visual.lease", {"operation": "acquire", "ttl_ms": 60000}),
+        ("visual.interact", {"operation": "key", "key_code": 3}),
+        ("visual.lease", {"operation": "acquire"}),
+        ("visual.interact", {"operation": "key", "key_code": 3, "lease_id": "$step1:/result/lease_id"}),
+        ("visual.lease", {"operation": "release", "lease_id": "$step1:/result/lease_id"}),
+        ("visual.lease", {"operation": "release", "lease_id": "$step1:/result/lease_id"}),
+        ("visual.interact", {"operation": "key", "key_code": 3, "lease_id": "$step1:/result/lease_id"}),
+        ("visual.interact", {"operation": "key", "key_code": 3}),
+    ],
     "notify": [
         ("notification", {"operation": "list", "limit": 1}),
         ("notification", {"operation": "get", "notification_ref": "$last:/result/notifications/0/notification_ref"}),
