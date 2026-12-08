@@ -1,21 +1,26 @@
 //! `content://` targets on the root host. The daemon reaches content providers through the
-//! platform `content` command run as root under its own guard; no App process takes part.
+//! platform `content` command run as root; no App process takes part.
 //!
 //! The command prints each row as `Row: <n> <column>=<value>, <column>=<value>` with `NULL` for a
 //! null value, writes provider failures to standard error and always exits 0. Values are free
 //! text, so a row is split only at the exact `, <next column>=` boundary of the requested
 //! projection, and a row in which that boundary is ambiguous is refused instead of guessed.
 
-use crate::{command::RootCommandGuard, visual::ExecutionTempFile};
+use crate::tools::spawn;
 use contract::{ErrorCode, FileEntry, FileTarget, FileTargetType, FileType};
 use contract::{FilesystemInspectInput, FilesystemInspectResult};
 use domain::DomainError;
 use runtime::{
-    AdmittedExecution, CommandProcessOutcome, ExecutionFailure, FilesystemFrameworkPort,
-    FilesystemFrameworkSource, LocalExecutionClaim, ProviderToken,
+    AdmittedExecution, FilesystemFrameworkPort, FilesystemFrameworkSource, LocalExecutionClaim,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    fs::{File, OpenOptions},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
+const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_URI_BYTES: usize = 4_096;
 const MAX_DOCUMENT_NAME_BYTES: usize = 4_096;
 const QUERY_OUTPUT_BYTES: u64 = 8 * 1_024 * 1_024;
@@ -34,213 +39,180 @@ const DOCUMENT_COLUMNS: [&str; 5] = [
 ];
 const OPENABLE_COLUMNS: [&str; 2] = ["_size", "_display_name"];
 
+fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, DomainError> {
+    let projection = columns.join(":");
+    let ran = spawn(
+        "/system/bin/content",
+        &["query", "--uri", uri, "--projection", &projection],
+        TIMEOUT,
+        QUERY_OUTPUT_BYTES,
+        None,
+    )?;
+    provider_verdict(&ran.stderr)?;
+    parse_rows(&ran.stdout, columns)
+}
+
+fn metadata(uri: &ContentUri) -> Result<ContentMetadata, DomainError> {
+    if uri.is_tree() || uri.is_document() {
+        let target = if uri.is_tree() {
+            uri.tree_document_uri()?
+        } else {
+            uri.value.clone()
+        };
+        let row = query(&target, &DOCUMENT_COLUMNS)?
+            .into_iter()
+            .next()
+            .ok_or_else(not_found)?;
+        return document_metadata(row);
+    }
+    let mut row = query(&uri.value, &OPENABLE_COLUMNS)?
+        .into_iter()
+        .next()
+        .ok_or_else(not_found)?;
+    Ok(ContentMetadata {
+        document_id: None,
+        name: row.pop().flatten().unwrap_or_default(),
+        directory: false,
+        size: row.pop().flatten().and_then(|value| size(&value)),
+        modified_at: None,
+    })
+}
+
+/// `filesystem.inspect` of a content URI; only a document tree has entries.
+pub(crate) fn inspect(
+    input: FilesystemInspectInput,
+) -> Result<FilesystemInspectResult, DomainError> {
+    let uri = ContentUri::parse(&input.target)?;
+    let metadata = metadata(&uri)?;
+    if !metadata.directory {
+        return Ok(FilesystemInspectResult {
+            target: input.target,
+            target_type: FileType::File,
+            size: metadata.size,
+            modified_at: metadata.modified_at,
+            entries: None,
+            truncated: None,
+        });
+    }
+    if !uri.is_tree() {
+        return Err(DomainError::new(
+            ErrorCode::Unsupported,
+            "only a document tree URI can be listed",
+        ));
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut pending = vec![(uri.tree_document_id()?, String::new(), 1_u32)];
+    while let Some((document_id, prefix, depth)) = pending.pop() {
+        let mut nested = Vec::new();
+        for row in query(&uri.children_uri(&document_id)?, &DOCUMENT_COLUMNS)? {
+            if entries.len() == input.max_entries as usize {
+                truncated = true;
+                break;
+            }
+            let child = document_metadata(row)?;
+            let name = safe_document_name(&child.name)?;
+            let name = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if input.recursive && child.directory && depth < input.max_depth {
+                nested.push((
+                    child
+                        .document_id
+                        .clone()
+                        .ok_or_else(|| io_error("content child has no document id"))?,
+                    name.clone(),
+                    depth + 1,
+                ));
+            }
+            entries.push(FileEntry {
+                name,
+                entry_type: if child.directory {
+                    FileType::Directory
+                } else {
+                    FileType::File
+                },
+                size: child.size,
+                modified_at: child.modified_at,
+            });
+        }
+        if truncated {
+            break;
+        }
+        // Children are listed before the next sibling's subtree, in provider order.
+        pending.extend(nested.into_iter().rev());
+    }
+    Ok(FilesystemInspectResult {
+        target: input.target,
+        target_type: FileType::Directory,
+        size: metadata.size,
+        modified_at: metadata.modified_at,
+        entries: Some(entries),
+        truncated: Some(truncated),
+    })
+}
+
+/// The whole content stream of `target`, in an unlinked file under the data root's `tmp/`.
+pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, DomainError> {
+    let uri = ContentUri::parse(target)?;
+    let directory = base.join("tmp");
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot create tmp", &error))?;
+    let path = directory.join(format!("content-{}", uuid::Uuid::new_v4().simple()));
+    let created = |error: std::io::Error| {
+        DomainError::os(ErrorCode::IoError, "cannot create a content file", &error)
+    };
+    let writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(created)?;
+    let reader = File::open(&path).map_err(created);
+    let _ = std::fs::remove_file(&path);
+    let reader = reader?;
+    let ran = spawn(
+        "/system/bin/content",
+        &["read", "--uri", &uri.value],
+        TIMEOUT,
+        READ_LIMIT_BYTES,
+        Some(&writer),
+    )?;
+    provider_verdict(&ran.stderr)?;
+    Ok(reader)
+}
+
+/// The Runtime's filesystem and visual surfaces reach content URIs through this until they go.
 #[derive(Clone)]
 pub(crate) struct RootContentPort {
     canonical_base: PathBuf,
-    root: Arc<RootCommandGuard>,
 }
 
 impl RootContentPort {
-    pub(crate) fn new(canonical_base: PathBuf, root: Arc<RootCommandGuard>) -> Self {
-        Self {
-            canonical_base,
-            root,
-        }
-    }
-
-    fn query(
-        &self,
-        execution: &AdmittedExecution,
-        uri: &str,
-        columns: &[&str],
-        claim: &LocalExecutionClaim,
-    ) -> Result<Vec<Vec<Option<String>>>, DomainError> {
-        let outcome = self.run(
-            execution,
-            vec![
-                "query".to_owned(),
-                "--uri".to_owned(),
-                uri.to_owned(),
-                "--projection".to_owned(),
-                columns.join(":"),
-            ],
-            None,
-            QUERY_OUTPUT_BYTES,
-            claim,
-        )?;
-        if outcome.stdout_truncated {
-            return Err(DomainError::new(
-                ErrorCode::ResourceLimit,
-                "content query output exceeds its bound",
-            ));
-        }
-        provider_verdict(&outcome.stderr)?;
-        parse_rows(&outcome.stdout, columns)
-    }
-
-    fn run(
-        &self,
-        execution: &AdmittedExecution,
-        arguments: Vec<String>,
-        output: Option<&std::fs::File>,
-        max_output_bytes: u64,
-        claim: &LocalExecutionClaim,
-    ) -> Result<CommandProcessOutcome, DomainError> {
-        self.root
-            .run_content(
-                &execution.execution_id,
-                arguments,
-                output,
-                max_output_bytes,
-                claim,
-            )
-            .map_err(|failure| unverified(failure, claim))
-    }
-
-    fn metadata(
-        &self,
-        execution: &AdmittedExecution,
-        uri: &ContentUri,
-        claim: &LocalExecutionClaim,
-    ) -> Result<ContentMetadata, DomainError> {
-        if uri.is_tree() || uri.is_document() {
-            let target = if uri.is_tree() {
-                uri.tree_document_uri()?
-            } else {
-                uri.value.clone()
-            };
-            let rows = self.query(execution, &target, &DOCUMENT_COLUMNS, claim)?;
-            let row = rows.into_iter().next().ok_or_else(not_found)?;
-            return document_metadata(row);
-        }
-        let rows = self.query(execution, &uri.value, &OPENABLE_COLUMNS, claim)?;
-        let mut row = rows.into_iter().next().ok_or_else(not_found)?;
-        Ok(ContentMetadata {
-            document_id: None,
-            name: row.pop().flatten().unwrap_or_default(),
-            directory: false,
-            size: row.pop().flatten().and_then(|value| size(&value)),
-            modified_at: None,
-        })
+    pub(crate) fn new(canonical_base: PathBuf) -> Self {
+        Self { canonical_base }
     }
 }
 
 impl FilesystemFrameworkPort for RootContentPort {
     fn inspect(
         &self,
-        execution: &AdmittedExecution,
+        _: &AdmittedExecution,
         input: FilesystemInspectInput,
-        claim: &LocalExecutionClaim,
+        _: &LocalExecutionClaim,
     ) -> Result<FilesystemInspectResult, DomainError> {
-        require_root_provider(execution)?;
-        if !(1..=16).contains(&input.max_depth)
-            || !(1..=5_000).contains(&input.max_entries)
-            || (!input.recursive && input.max_depth != 1)
-        {
-            return Err(DomainError::invalid("invalid content inspect bounds"));
-        }
-        let uri = ContentUri::parse(&input.target)?;
-        let metadata = self.metadata(execution, &uri, claim)?;
-        if !metadata.directory {
-            return Ok(FilesystemInspectResult {
-                target: input.target,
-                target_type: FileType::File,
-                size: metadata.size,
-                modified_at: metadata.modified_at,
-                entries: None,
-                truncated: None,
-            });
-        }
-        if !uri.is_tree() {
-            return Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "only a document tree URI can be listed",
-            ));
-        }
-        let mut entries = Vec::new();
-        let mut truncated = false;
-        let mut pending = vec![(uri.tree_document_id()?, String::new(), 1_u32)];
-        while let Some((document_id, prefix, depth)) = pending.pop() {
-            claim.checkpoint()?;
-            let children = uri.children_uri(&document_id)?;
-            let mut nested = Vec::new();
-            for row in self.query(execution, &children, &DOCUMENT_COLUMNS, claim)? {
-                if entries.len() == input.max_entries as usize {
-                    truncated = true;
-                    break;
-                }
-                let child = document_metadata(row)?;
-                let name = safe_document_name(&child.name)?;
-                let name = if prefix.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                if input.recursive && child.directory && depth < input.max_depth {
-                    nested.push((
-                        child
-                            .document_id
-                            .clone()
-                            .ok_or_else(|| io_error("content child has no document id"))?,
-                        name.clone(),
-                        depth + 1,
-                    ));
-                }
-                entries.push(FileEntry {
-                    name,
-                    entry_type: if child.directory {
-                        FileType::Directory
-                    } else {
-                        FileType::File
-                    },
-                    size: child.size,
-                    modified_at: child.modified_at,
-                });
-            }
-            if truncated {
-                break;
-            }
-            // Children are listed before the next sibling's subtree, in provider order.
-            pending.extend(nested.into_iter().rev());
-        }
-        Ok(FilesystemInspectResult {
-            target: input.target,
-            target_type: FileType::Directory,
-            size: metadata.size,
-            modified_at: metadata.modified_at,
-            entries: Some(entries),
-            truncated: Some(truncated),
-        })
+        inspect(input)
     }
 
     fn open_read(
         &self,
-        execution: &AdmittedExecution,
+        _: &AdmittedExecution,
         target: &FileTarget,
-        claim: &LocalExecutionClaim,
+        _: &LocalExecutionClaim,
     ) -> Result<FilesystemFrameworkSource, DomainError> {
-        require_root_provider(execution)?;
-        let uri = ContentUri::parse(target)?;
-        let output = ExecutionTempFile::create(
-            &self.canonical_base,
-            &execution.execution_id,
-            "content-read",
-        )?;
-        let outcome = self.run(
-            execution,
-            vec!["read".to_owned(), "--uri".to_owned(), uri.value.clone()],
-            Some(output.writer()),
-            READ_LIMIT_BYTES,
-            claim,
-        )?;
-        provider_verdict(&outcome.stderr)?;
-        if outcome.stdout_truncated {
-            return Err(DomainError::new(
-                ErrorCode::ResourceLimit,
-                "content stream exceeds the root read bound",
-            ));
-        }
-        let file = output.persist_for_read()?;
+        let file = open(target, &self.canonical_base)?;
         let total_size = file
             .metadata()
             .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot stat content", &error))?
@@ -255,37 +227,15 @@ impl FilesystemFrameworkPort for RootContentPort {
 /// Opens [source] for the visual transform, which reads it through its own path.
 pub(crate) fn open_content_image(
     port: &RootContentPort,
-    execution: &AdmittedExecution,
     value: String,
-    claim: &LocalExecutionClaim,
-) -> Result<std::fs::File, DomainError> {
-    port.open_read(
-        execution,
+) -> Result<File, DomainError> {
+    open(
         &FileTarget {
             target_type: FileTargetType::ContentUri,
             value,
         },
-        claim,
+        &port.canonical_base,
     )
-    .map(|source| source.file)
-}
-
-fn require_root_provider(execution: &AdmittedExecution) -> Result<(), DomainError> {
-    if execution.executor.provider != ProviderToken::MagiskNative {
-        return Err(DomainError::new(
-            ErrorCode::StaleAuthority,
-            "content execution provider is not the root host",
-        ));
-    }
-    Ok(())
-}
-
-/// Records a process whose cleanup the guard could not verify on the execution itself.
-fn unverified(failure: ExecutionFailure, claim: &LocalExecutionClaim) -> DomainError {
-    if !failure.cleanup_verified {
-        claim.mark_cleanup_unverified();
-    }
-    failure.error
 }
 
 /// The provider's verdict from the command's standard error, which is empty on success.

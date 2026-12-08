@@ -41,7 +41,6 @@ use std::{
 const GUARD_SETTLE_MS: u64 = 6_000;
 /// The bound on one `content` command, which starts its own runtime before it reaches the
 /// provider.
-const CONTENT_TIMEOUT_MS: u64 = 30_000;
 const CANCEL_SIGNAL: i32 = 15;
 const TIMEOUT_SIGNAL: i32 = 14;
 const KILL_SIGNAL: i32 = 9;
@@ -431,62 +430,6 @@ impl RootCommandGuard {
             }
             CommandProcessCause::Exited => Err(ExecutionFailure {
                 error: DomainError::new(ErrorCode::IoError, "package root primitive failed"),
-                cleanup_verified: settlement.cleanup_verified,
-            }),
-        }
-    }
-
-    /// Runs the platform `content` command with one fixed argument array and returns its bounded
-    /// streams. The command exits 0 even when the provider refuses, so the verdict is read from
-    /// its standard error by the caller.
-    pub(crate) fn run_content(
-        &self,
-        execution_id: &UuidV4,
-        arguments: Vec<String>,
-        output: Option<&fs::File>,
-        max_output_bytes: u64,
-        claim: &LocalExecutionClaim,
-    ) -> Result<CommandProcessOutcome, ExecutionFailure> {
-        let output = output
-            .map(fs::File::try_clone)
-            .transpose()
-            .map_err(|error| {
-                setup(DomainError::os(
-                    ErrorCode::IoError,
-                    "cannot duplicate content output file",
-                    &error,
-                ))
-            })?;
-        let settlement = self.run_with_stdout(
-            execution_id,
-            CommandProcessRequest {
-                run_as: RunAs::Root,
-                program: "/system/bin/content".to_owned(),
-                arguments,
-                cwd: Some("/".to_owned()),
-                stdin: None,
-                timeout_ms: CONTENT_TIMEOUT_MS,
-                max_output_bytes,
-            },
-            claim,
-            output,
-        )?;
-        match settlement.outcome.cause {
-            CommandProcessCause::Timeout => Err(ExecutionFailure {
-                error: DomainError::new(ErrorCode::Timeout, "content command timed out"),
-                cleanup_verified: settlement.cleanup_verified,
-            }),
-            CommandProcessCause::Cancelled | CommandProcessCause::OwnerLost => {
-                Err(ExecutionFailure {
-                    error: DomainError::new(ErrorCode::Cancelled, "content command stopped"),
-                    cleanup_verified: settlement.cleanup_verified,
-                })
-            }
-            CommandProcessCause::Exited if settlement.outcome.exit_code == Some(0) => {
-                Ok(settlement.outcome)
-            }
-            CommandProcessCause::Exited => Err(ExecutionFailure {
-                error: DomainError::new(ErrorCode::IoError, "content command failed"),
                 cleanup_verified: settlement.cleanup_verified,
             }),
         }

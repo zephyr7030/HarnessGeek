@@ -241,6 +241,7 @@ name = "daemon"
 version = "0.1.1"
 dependencies = [
  "agent",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "common",
@@ -250,6 +251,7 @@ dependencies = [
  "persistence",
  "reqwest",
  "runtime",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -505,7 +505,7 @@ where
                 temporary.persist_for_read().map_err(clean_failure)?
             }
             VisualTransformSource::ContentUri(value) => {
-                crate::content::open_content_image(&self.content, execution, value, claim)
+                crate::content::open_content_image(&self.content, value)
                     .map_err(clean_failure)?
             }
             VisualTransformSource::Path {

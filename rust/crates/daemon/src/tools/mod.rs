@@ -2,10 +2,12 @@
 //! still goes through the Runtime.
 
 mod android;
+mod filesystem;
 
 use crate::android::HelperPort;
 use contract::{
-    ErrorCode, ErrorDetailValue, PublicError, PublicPayload, PublicResponse, RequestId,
+    ErrorCode, ErrorDetailValue, FilesystemCall, PublicError, PublicPayload, PublicResponse,
+    RequestId,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -17,15 +19,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The largest frame on the link to the App.
+pub(crate) const FRAME_LIMIT: usize = 262_144;
+
 pub(crate) struct Tools {
+    base: std::path::PathBuf,
     helper: HelperPort,
     own_package: &'static str,
     notifications: android::Notifications,
 }
 
 impl Tools {
-    pub(crate) fn new(helper: HelperPort, own_package: &'static str) -> Self {
+    pub(crate) fn new(
+        base: std::path::PathBuf,
+        helper: HelperPort,
+        own_package: &'static str,
+    ) -> Self {
         Self {
+            base,
             helper,
             own_package,
             notifications: android::Notifications::default(),
@@ -41,6 +52,13 @@ impl Tools {
     ) -> Option<PublicResponse<Value>> {
         let result = match payload {
             PublicPayload::Android { call } => android::call(self, call),
+            PublicPayload::Filesystem { call } => match call.clone() {
+                FilesystemCall::Inspect(input) => filesystem::inspect(input),
+                FilesystemCall::Read(input) => filesystem::read(self, input),
+                FilesystemCall::Write(input) => filesystem::write(input),
+                FilesystemCall::Manage(input) => filesystem::manage(input),
+                _ => return None,
+            },
             _ => return None,
         };
         Some(match result {
@@ -77,38 +95,61 @@ fn public_error(error: &DomainError, operation: &str) -> PublicError {
     }
 }
 
-/// Runs one fixed system program as root and returns its standard output. A program that runs past
-/// `timeout` is killed; output past `limit` bytes is a failure rather than a cut.
-fn run(
+/// What a system program left: its exit status, standard error and, unless it went to a file,
+/// standard output.
+pub(crate) struct Ran {
+    pub status: std::process::ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs one fixed system program as root. A program that runs past `timeout` is killed; output
+/// past `limit` bytes is a failure rather than a cut. Standard output goes to `into` when given.
+pub(crate) fn spawn(
     program: &str,
     arguments: &[&str],
     timeout: Duration,
     limit: u64,
-) -> Result<Vec<u8>, DomainError> {
+    into: Option<&std::fs::File>,
+) -> Result<Ran, DomainError> {
     let failed = |reason| DomainError::new(ErrorCode::IoError, reason);
+    let stdout = match into {
+        Some(file) => Stdio::from(
+            file.try_clone()
+                .map_err(|_| failed("cannot share an output file"))?,
+        ),
+        None => Stdio::piped(),
+    };
     let mut child = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout)
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| {
             DomainError::os(ErrorCode::IoError, "cannot start a system program", &error)
         })?;
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return Err(failed("a system program has no output pipe"));
-    };
-    let capture = |mut pipe: Box<dyn Read + Send>| {
+    let capture = |pipe: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
-            (&mut pipe)
-                .take(limit + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
+            if let Some(mut pipe) = pipe {
+                (&mut pipe).take(limit + 1).read_to_end(&mut bytes)?;
+            }
+            Ok::<_, std::io::Error>(bytes)
         })
     };
-    let stdout = capture(Box::new(stdout));
-    let stderr = capture(Box::new(stderr));
+    let stdout = capture(
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+    let stderr = capture(
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child
@@ -127,31 +168,55 @@ fn run(
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let stdout = stdout
-        .join()
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| failed("cannot read a system program's output"))?;
-    let stderr = stderr.join().ok().and_then(Result::ok).unwrap_or_default();
-    if stdout.len() as u64 > limit {
+    let joined = |handle: thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        handle
+            .join()
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| failed("cannot read a system program's output"))
+    };
+    let (stdout, stderr) = (joined(stdout)?, joined(stderr)?);
+    let written = match into {
+        Some(file) => file
+            .metadata()
+            .map_err(|_| failed("cannot read an output file"))?
+            .len(),
+        None => stdout.len() as u64,
+    };
+    if written > limit {
         return Err(DomainError::new(
             ErrorCode::ResourceLimit,
             "a system program's output exceeds its bound",
         ));
     }
-    if !status.success() {
-        let mut error = failed("a system program failed");
-        let said = String::from_utf8_lossy(&stderr)
+    Ok(Ran {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// [spawn] for a program that must succeed; its standard output.
+fn run(
+    program: &str,
+    arguments: &[&str],
+    timeout: Duration,
+    limit: u64,
+) -> Result<Vec<u8>, DomainError> {
+    let ran = spawn(program, arguments, timeout, limit, None)?;
+    if !ran.status.success() {
+        let mut error = DomainError::new(ErrorCode::IoError, "a system program failed");
+        let said = String::from_utf8_lossy(&ran.stderr)
             .trim()
             .chars()
             .take(512)
             .collect::<String>();
         error.peer_reason = Some(if said.is_empty() {
-            format!("{program}: {status}")
+            format!("{program}: {}", ran.status)
         } else {
             said
         });
         return Err(error);
     }
-    Ok(stdout)
+    Ok(ran.stdout)
 }

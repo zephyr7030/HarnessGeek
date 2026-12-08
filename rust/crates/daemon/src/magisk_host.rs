@@ -376,7 +376,7 @@ impl MagiskHost {
             Arc::clone(&command_quarantine),
             command_output,
         ));
-        let content = RootContentPort::new(canonical_base.to_path_buf(), command_root.clone());
+        let content = RootContentPort::new(canonical_base.to_path_buf());
         let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
             .with_primitives(MagiskVisualPort::new(
                 canonical_base.to_path_buf(),
@@ -492,6 +492,7 @@ impl MagiskHost {
             lease: Arc::clone(&lease),
             handle: async_runtime.handle().clone(),
             tools: Arc::new(crate::tools::Tools::new(
+                canonical_base.to_path_buf(),
                 HelperPort::new(Arc::clone(&helper)),
                 identity.frontend_package,
             )),
