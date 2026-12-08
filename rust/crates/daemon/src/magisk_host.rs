@@ -92,14 +92,20 @@ impl HostSubmitter {
         let now_ms = u64::try_from(now.timestamp_millis())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
         let admission_open = self.admission_open.load(Ordering::SeqCst);
-        if let Ok((request, operation)) = runtime::decode_public(&encoded)
-            && let Some(response) =
-                self.tools
-                    .call(request.request_id.clone(), &operation, &request.payload)
-        {
-            return serde_json::to_vec(&response).map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
-            });
+        if let Ok((request, operation)) = runtime::decode_public(&encoded) {
+            let tools = Arc::clone(&self.tools);
+            let response = tokio::task::spawn_blocking(move || {
+                tools.call(request.request_id.clone(), &operation, &request.payload)
+            })
+            .await
+            .map_err(|_| {
+                DomainError::new(ErrorCode::InternalError, "a tool call ended unexpectedly")
+            })?;
+            if let Some(response) = response {
+                return serde_json::to_vec(&response).map_err(|_| {
+                    DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
+                });
+            }
         }
         let vertical = &self.vertical;
         Ok(runtime::submit_public(
@@ -499,6 +505,10 @@ impl MagiskHost {
                 HelperPort::new(Arc::clone(&helper)),
                 crate::framework_jar(module_root, sdk_int),
                 identity.frontend_package,
+                {
+                    let recycle = Arc::clone(&services.recycle);
+                    Box::new(move || recycle.changed())
+                },
             )),
         };
         Ok(Self {
@@ -530,9 +540,16 @@ impl MagiskHost {
     }
 
     pub(crate) fn idle_activity(&self) -> Result<(Option<u64>, Vec<&'static str>), DomainError> {
-        self.submitter
+        let (revision, mut reasons) = self
+            .submitter
             .handle
-            .block_on(self.submitter.core.idle_activity())
+            .block_on(self.submitter.core.idle_activity())?;
+        if let Some(reason) = self.submitter.tools.activity()
+            && !reasons.contains(&reason)
+        {
+            reasons.push(reason);
+        }
+        Ok((revision, reasons))
     }
 
     pub(crate) fn lock_idle(

@@ -2,7 +2,7 @@
 import json
 import sys
 
-VOLATILE = {"request_id", "notification_ref", "expires_at", "id", "modified_at", "task_id", "image_ref", "observation_id", "observed_at", "duration_ms", "packet_file"}
+VOLATILE = {"request_id", "notification_ref", "expires_at", "id", "modified_at", "task_id", "image_ref", "observation_id", "observed_at", "duration_ms", "packet_file", "created_at", "started_at", "ended_at", "capture_id", "destination", "timestamp"}
 
 
 def responses(path):

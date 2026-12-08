@@ -20,14 +20,14 @@ use agent::{
     tools::RuntimePort,
 };
 use chrono::{SecondsFormat, Utc};
-use contract::{
-    ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
-    WebSearchResult,
-};
 use common::{
     ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE, DAEMON_IDLE_EXIT,
     DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
     DAEMON_WATCH_NETWORK_LINE, DaemonStart,
+};
+use contract::{
+    ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
+    WebSearchResult,
 };
 use domain::DomainError;
 use persistence::{
@@ -75,6 +75,10 @@ const FAULT_FILE_LIMIT_BYTES: u64 = 65_536;
 pub fn main() -> ExitCode {
     // Magisk starts services with umask 0; everything this daemon creates is its own alone.
     unsafe { libc::umask(0o077) };
+    let arguments = std::env::args().collect::<Vec<_>>();
+    if arguments.get(1).map(String::as_str) == Some("guard") {
+        return crate::guard::main(&arguments[2..]);
+    }
     if std::env::args().nth(1).as_deref() == Some("--grant-frontend-notifications") {
         return match grant_frontend_permission(build_identity()) {
             Ok(()) => ExitCode::SUCCESS,

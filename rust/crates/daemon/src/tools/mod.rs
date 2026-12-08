@@ -3,14 +3,18 @@
 
 mod android;
 pub(crate) mod artifacts;
+mod capture;
+mod command;
 mod filesystem;
 mod network;
+pub(crate) mod tasks;
 mod visual;
 
 use crate::android::HelperPort;
 use contract::{
-    ErrorCode, ErrorDetailValue, FilesystemCall, NetworkCall, NetworkPacketInput,
-    PacketDecodeSource, PublicError, PublicPayload, PublicResponse, RequestId, VisualCall,
+    CommandCall, ErrorCode, ErrorDetailValue, FilesystemCall, NetworkCall, NetworkCaptureInput,
+    NetworkPacketInput, PublicError, PublicPayload, PublicResponse, RequestId, TaskControlCall,
+    VisualCall,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -33,6 +37,9 @@ pub(crate) struct Tools {
     screen: visual::Screen,
     own_package: &'static str,
     notifications: android::Notifications,
+    tasks: std::sync::Arc<tasks::Tasks>,
+    /// Set once a command's cleanup could not be verified: no further command starts.
+    unclean: std::sync::atomic::AtomicBool,
 }
 
 impl Tools {
@@ -41,8 +48,11 @@ impl Tools {
         helper: HelperPort,
         framework_jar: std::path::PathBuf,
         own_package: &'static str,
+        changed: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
+            tasks: std::sync::Arc::new(tasks::Tasks::open(&base, changed)),
+            unclean: std::sync::atomic::AtomicBool::new(false),
             base,
             framework_jar,
             screen: visual::Screen::default(),
@@ -56,32 +66,73 @@ impl Tools {
         &self.base
     }
 
+    /// Why this keeps the daemon awake: a task is running.
+    pub(crate) fn activity(&self) -> Option<&'static str> {
+        self.tasks.running().then_some("runtime_tasks")
+    }
+
     /// The response to one decoded request, or `None` for a tool the Runtime still serves.
     pub(crate) fn call(
-        &self,
+        self: &std::sync::Arc<Self>,
         request_id: RequestId,
         operation: &str,
         payload: &PublicPayload,
     ) -> Option<PublicResponse<Value>> {
         let result = match payload {
             PublicPayload::Android { call } => android::call(self, call),
+            PublicPayload::Command {
+                call: CommandCall::Run(input),
+            } => command::run(self, input.clone()),
+            PublicPayload::TaskControl { call } => match call {
+                TaskControlCall::List(input) => {
+                    self.tasks.list(input.states.as_deref(), input.limit)
+                }
+                TaskControlCall::Get(input) => Ok(self.tasks.get(input.task_id.as_str())?),
+                TaskControlCall::Cancel(input) => Ok(self.tasks.cancel(input.task_id.as_str())?),
+            },
             PublicPayload::Filesystem { call } => match call.clone() {
                 FilesystemCall::Inspect(input) => filesystem::inspect(input),
                 FilesystemCall::Read(input) => filesystem::read(self, input),
                 FilesystemCall::Write(input) => filesystem::write(input),
                 FilesystemCall::Manage(input) => filesystem::manage(input),
-                _ => return None,
+                FilesystemCall::Download(input) => Ok(filesystem::download(self, input)),
+                FilesystemCall::Archive(_) => return None,
             },
             PublicPayload::Network { call } => match call {
                 NetworkCall::Inspect(input) => {
                     network::inspect(self, input.scope, input.max_entries)
                 }
                 NetworkCall::Diagnose(input) => network::diagnose(self, input),
-                NetworkCall::Packet(NetworkPacketInput::Decode { source })
-                    if !matches!(source, PacketDecodeSource::Capture { .. }) =>
-                {
+                NetworkCall::Packet(NetworkPacketInput::Decode { source }) => {
                     network::decode(self, source)
                 }
+                NetworkCall::Capture(NetworkCaptureInput::Start {
+                    interface,
+                    filter,
+                    max_packets,
+                    max_bytes,
+                    max_duration_ms,
+                    persist_to,
+                }) => capture::start(
+                    self,
+                    interface.clone(),
+                    filter.clone(),
+                    capture::Limits {
+                        max_packets: *max_packets,
+                        max_bytes: *max_bytes,
+                        max_duration_ms: *max_duration_ms,
+                    },
+                    persist_to.clone(),
+                ),
+                NetworkCall::Capture(NetworkCaptureInput::Stop { capture_id }) => {
+                    capture::stop(self, capture_id.as_str())
+                }
+                NetworkCall::Capture(NetworkCaptureInput::Read {
+                    file,
+                    offset_packet,
+                    max_packets,
+                    include_payload,
+                }) => capture::read(file, *offset_packet, *max_packets, *include_payload),
                 NetworkCall::Packet(NetworkPacketInput::Build {
                     ethernet,
                     network,
@@ -100,7 +151,6 @@ impl Tools {
                     count,
                     interval_ms,
                 }) => network::inject(self, interface, packet, *count, *interval_ms),
-                _ => return None,
             },
             PublicPayload::Visual { call } => match call {
                 VisualCall::Observe(input) => visual::observe(self, input),
@@ -117,7 +167,7 @@ impl Tools {
     }
 }
 
-fn public_error(error: &DomainError, operation: &str) -> PublicError {
+pub(crate) fn public_error(error: &DomainError, operation: &str) -> PublicError {
     let mut details = BTreeMap::from([(
         "reason".to_owned(),
         ErrorDetailValue::String(error.reason.to_owned()),
@@ -269,4 +319,59 @@ fn run(
         return Err(error);
     }
     Ok(ran.stdout)
+}
+
+/// The longest prefix of `text` within `byte_limit` bytes whose JSON string form fits `budget`.
+pub(crate) fn json_prefix(text: &str, byte_limit: usize, budget: usize) -> &str {
+    let mut used = 0;
+    let mut end = 0;
+    for ch in text.chars() {
+        used += match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if used > budget || end + ch.len_utf8() > byte_limit {
+            break;
+        }
+        end += ch.len_utf8();
+    }
+    &text[..end]
+}
+
+/// `value` without its null fields.
+fn without_nulls(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|_, field| !field.is_null());
+    }
+    value
+}
+
+/// Writes `bytes` to `path` through a synced sibling renamed over it, creating its directory.
+pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), DomainError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let failed = |error| DomainError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
+    let directory = path.parent().ok_or_else(|| {
+        DomainError::new(ErrorCode::InternalError, "a daemon file has no directory")
+    })?;
+    std::fs::create_dir_all(directory).map_err(failed)?;
+    let temporary = directory.join(format!(
+        ".{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .and_then(|()| std::fs::File::open(directory)?.sync_all());
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(failed(error));
+    }
+    Ok(())
 }

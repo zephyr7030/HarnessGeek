@@ -355,7 +355,7 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
 /// The one TLS policy: the pinned `ring` provider and the static Mozilla roots, no client
 /// authentication and no bypass. The device's own and user CAs do not apply, and revocation is
 /// not checked.
-fn tls_config() -> Arc<rustls::ClientConfig> {
+pub(super) fn tls_config() -> Arc<rustls::ClientConfig> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -541,12 +541,16 @@ pub(super) fn decode(tools: &Tools, source: &PacketDecodeSource) -> Result<Value
             base64(raw_base64, "network.packet decode raw_base64 is invalid")?
         }
         PacketDecodeSource::File { packet_file } => read_packet_file(tools, packet_file)?,
-        PacketDecodeSource::Capture { .. } => {
-            return Err(DomainError::new(
-                ErrorCode::InternalError,
-                "a capture is decoded by the Runtime",
-            ));
-        }
+        PacketDecodeSource::Capture {
+            capture_file,
+            index,
+        } => super::capture::records(capture_file)?
+            .into_iter()
+            .find(|record| record.index == *index)
+            .map(|record| record.bytes)
+            .ok_or_else(|| {
+                DomainError::new(ErrorCode::NotFound, "capture packet index is not present")
+            })?,
     };
     if !(1..=MAX_PACKET_BYTES).contains(&bytes.len()) {
         return Err(DomainError::invalid(
@@ -627,7 +631,7 @@ pub(super) fn inject(
 
 /// Decodes only the layers the bytes establish, by one link-layer rule, with a bounded payload
 /// preview.
-fn decode_packet(bytes: &[u8]) -> PacketDecodeResult {
+pub(super) fn decode_packet(bytes: &[u8]) -> PacketDecodeResult {
     let mut result = PacketDecodeResult {
         length: bytes.len() as u64,
         ethernet: None,

@@ -160,7 +160,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
                     ));
                 }
             };
-            let page = json_string_prefix(text, capacity, READ_BUDGET);
+            let page = super::json_prefix(text, capacity, READ_BUDGET);
             (page.to_owned(), page.len())
         }
     };
@@ -180,24 +180,6 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
         next_offset,
         sha256: (input.offset == 0 && !truncated).then(|| sha256(&selected[..size])),
     })
-}
-
-/// The longest prefix of `text` within `byte_limit` bytes whose JSON string form fits `budget`.
-fn json_string_prefix(text: &str, byte_limit: usize, budget: usize) -> &str {
-    let mut used = 0;
-    let mut end = 0;
-    for ch in text.chars() {
-        used += match ch {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => ch.len_utf8(),
-        };
-        if used > budget || end + ch.len_utf8() > byte_limit {
-            break;
-        }
-        end += ch.len_utf8();
-    }
-    &text[..end]
 }
 
 pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, DomainError> {
@@ -311,7 +293,7 @@ fn write_atomically(path: &Path, bytes: &[u8], create: bool) -> Result<(), Domai
 
 /// Copies `input` into a new sibling of `destination` and publishes it there: exclusively when
 /// nothing is there, over `existing` otherwise, which lends it its owner, mode and label.
-fn publish(
+pub(super) fn publish(
     input: &mut impl Read,
     destination: &Path,
     existing: Option<&fs::Metadata>,
@@ -627,7 +609,7 @@ fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), Doma
     sync_parent(source).and_then(|()| sync_parent(destination))
 }
 
-fn absolute(target: &FileTarget) -> Result<PathBuf, DomainError> {
+pub(super) fn absolute(target: &FileTarget) -> Result<PathBuf, DomainError> {
     if target.target_type != FileTargetType::Path {
         return Err(DomainError::new(
             ErrorCode::Unsupported,
@@ -664,7 +646,7 @@ fn mutable(target: &FileTarget) -> Result<PathBuf, DomainError> {
     Ok(path)
 }
 
-fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, DomainError> {
+pub(super) fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, DomainError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -672,7 +654,7 @@ fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, DomainError> 
     }
 }
 
-fn existing_parent(path: &Path) -> Result<PathBuf, DomainError> {
+pub(super) fn existing_parent(path: &Path) -> Result<PathBuf, DomainError> {
     let parent = path
         .parent()
         .ok_or_else(|| DomainError::invalid("filesystem target has no parent"))?;
@@ -756,7 +738,7 @@ fn errno(error: Errno) -> DomainError {
     fs_error(error.into())
 }
 
-fn fs_error(error: std::io::Error) -> DomainError {
+pub(super) fn fs_error(error: std::io::Error) -> DomainError {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorCode::NotFound,
         std::io::ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
@@ -765,4 +747,146 @@ fn fs_error(error: std::io::Error) -> DomainError {
         _ => ErrorCode::IoError,
     };
     DomainError::new(code, "filesystem operation failed")
+}
+
+/// `filesystem.download` as a task: the body goes to a file under `tmp/` while it is hashed, and
+/// is published at the destination once whole. Redirects are followed by hand, at most ten.
+pub(super) fn download(
+    tools: &std::sync::Arc<Tools>,
+    input: contract::FilesystemDownloadInput,
+) -> Value {
+    let base = tools.base.clone();
+    let task_id = tools.tasks.start(contract::MotherTool::Filesystem, "download", move |task_id, control, _| {
+        let destination = absolute(&input.destination)?;
+        existing_parent(&destination)?;
+        if destination.exists() && !input.overwrite {
+            return Err(DomainError::new(ErrorCode::AlreadyExists, "download destination already exists"));
+        }
+        if !(1_000..=3_600_000).contains(&input.timeout_ms) {
+            return Err(DomainError::invalid("download timeout is out of bounds"));
+        }
+        let temporary = base.join("tmp/tasks").join(format!("{task_id}.download.part"));
+        fs::create_dir_all(temporary.parent().unwrap_or(&base)).map_err(fs_error)?;
+        let fetched = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "cannot start the download"))?
+            .block_on(fetch(&input.url, input.timeout_ms, &temporary, control));
+        let published = fetched.and_then(|(size, sha256)| {
+            let existing = metadata_no_follow(&destination)?;
+            if existing.as_ref().is_some_and(|existing| !existing.is_file()) {
+                return Err(DomainError::new(ErrorCode::Unsupported, "filesystem file publication cannot replace a non-file"));
+            }
+            publish(&mut File::open(&temporary).map_err(fs_error)?, &destination, existing.as_ref())?;
+            if fs::metadata(&destination).map_err(fs_error)?.len() != size {
+                return Err(postcondition());
+            }
+            Ok(serde_json::json!({"destination": input.destination, "size": size, "sha256": sha256}))
+        });
+        let _ = fs::remove_file(&temporary);
+        published
+    });
+    serde_json::json!({"task_id": task_id})
+}
+
+async fn fetch(
+    url: &str,
+    timeout_ms: u64,
+    temporary: &Path,
+    control: &super::tasks::Control,
+) -> Result<(u64, String), DomainError> {
+    use std::io::Write;
+    let transport = |error: reqwest::Error| {
+        if error.is_timeout() {
+            DomainError::new(ErrorCode::Timeout, "download timed out")
+        } else {
+            DomainError::new(ErrorCode::IoError, "download transport failed")
+        }
+    };
+    let cancelled = || DomainError::new(ErrorCode::Cancelled, "the download was cancelled");
+    let mut current =
+        reqwest::Url::parse(url).map_err(|_| DomainError::invalid("download URL is invalid"))?;
+    if !matches!(current.scheme(), "http" | "https") {
+        return Err(DomainError::new(
+            ErrorCode::Unsupported,
+            "download URL scheme is unsupported",
+        ));
+    }
+    // The one TLS policy of `network`, never the platform verifier.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_millis(timeout_ms))
+        .tls_backend_preconfigured(super::network::tls_config().as_ref().clone())
+        .build()
+        .map_err(transport)?;
+    let mut redirects = 0;
+    let mut response = loop {
+        if control.cancelled() {
+            return Err(cancelled());
+        }
+        let response = client
+            .get(current.clone())
+            .send()
+            .await
+            .map_err(transport)?;
+        if !response.status().is_redirection() {
+            break response;
+        }
+        let invalid = || DomainError::new(ErrorCode::IoError, "download redirect is invalid");
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(invalid)?;
+        let next = current.join(location).map_err(|_| invalid())?;
+        if !matches!(next.scheme(), "http" | "https") {
+            return Err(DomainError::new(
+                ErrorCode::Unsupported,
+                "download redirect URL scheme is unsupported",
+            ));
+        }
+        if next == current {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "download redirect loop detected",
+            ));
+        }
+        if redirects == 10 {
+            return Err(DomainError::new(
+                ErrorCode::IoError,
+                "download redirect limit exceeded",
+            ));
+        }
+        redirects += 1;
+        current = next;
+    };
+    if !response.status().is_success() {
+        return Err(DomainError::new(
+            ErrorCode::IoError,
+            "download HTTP status is not successful",
+        ));
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temporary)
+        .map_err(fs_error)?;
+    let (mut digest, mut size) = (Sha256::new(), 0_u64);
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if control.cancelled() {
+            return Err(cancelled());
+        }
+        size += chunk.len() as u64;
+        output.write_all(&chunk).map_err(fs_error)?;
+        digest.update(&chunk);
+    }
+    output.sync_all().map_err(fs_error)?;
+    Ok((
+        size,
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    ))
 }

@@ -108,6 +108,40 @@ CALLS = {
         ("packet", {"operation": "inject", "interface": "lo", "packet": {"raw_base64": "RQAAHAAAQABAAQAACgAAAQoAAAIIAPf/AAAAAA=="}}),
         ("packet", {"operation": "inject", "interface": "nope0", "packet": {"raw_base64": "RQAAHAAAQABAAQAACgAAAQoAAAIIAPf/AAAAAA=="}}),
     ],
+    "tasks": [
+        ("command.run", {"command": "echo hi; echo err >&2", "run_as": "root"}),
+        ("command.run", {"command": "exit 3", "run_as": "root"}),
+        ("command.run", {"command": "cat; pwd", "run_as": "root", "stdin": "from stdin\n", "cwd": "/data/local/tmp"}),
+        ("command.run", {"command": "sleep 5", "run_as": "root", "timeout_ms": 1000}),
+        ("command.run", {"command": "seq 1 2000", "run_as": "root", "max_output_bytes": 1024}),
+        ("command.run", {"command": "(sleep 30; echo leaked > /data/local/tmp/hg-test/leak) & echo started", "run_as": "root"}),
+        ("command.run", {"command": "id -u", "run_as": "shell"}),
+        ("command.run", {"command": "", "run_as": "root"}),
+        ("command.run", {"command": "sleep 2; echo done", "run_as": "root", "as_task": True}),
+        ("task_control.get", {"task_id": "$last:/envelope_result/task_id"}),
+        ("command.run", {"command": "sleep 3", "run_as": "root"}),
+        ("task_control.list", {"limit": 2}),
+        ("command.run", {"command": "for i in 1 2 3; do echo tick $i; sleep 1; done; sleep 60", "run_as": "root", "as_task": True}),
+        ("command.run", {"command": "sleep 4", "run_as": "root"}),
+        ("task_control.list", {"states": ["running"], "limit": 5}),
+        ("task_control.get", {"task_id": "$last:/envelope_result/tasks/0/task_id"}),
+        ("task_control.cancel", {"task_id": "$last:/envelope_result/task_id"}),
+        ("task_control.get", {"task_id": "$last:/envelope_result/task_id"}),
+        ("task_control.get", {"task_id": "00000000-0000-4000-8000-000000000000"}),
+        ("filesystem.download", {"url": "https://raw.githubusercontent.com/zephyr7030/HarnessGeek/main/magisk/update.json", "destination": {"type": "path", "value": "/data/local/tmp/hg-test/u.json"}, "overwrite": True}),
+        ("command.run", {"command": "sleep 4", "run_as": "root"}),
+        ("task_control.list", {"limit": 1}),
+        ("task_control.get", {"task_id": "$last:/envelope_result/tasks/0/task_id"}),
+        ("network.capture", {"operation": "start", "interface": "wlan0", "max_packets": 3, "max_duration_ms": 3000}),
+        ("command.run", {"command": "sleep 4", "run_as": "root"}),
+        ("task_control.list", {"limit": 1}),
+        ("task_control.get", {"task_id": "$last:/envelope_result/tasks/0/task_id"}),
+        ("network.capture", {"operation": "read", "file": "$last:/envelope_result/result/destination", "max_packets": 2}),
+        ("network.packet", {"operation": "decode", "capture_file": {"type": "path", "value": "/data/local/tmp/hg-test/missing.pcap"}, "index": 0}),
+        ("network.capture", {"operation": "start", "interface": "lo", "max_duration_ms": 60000}),
+        ("network.capture", {"operation": "stop", "capture_id": "$last:/envelope_result/task_id"}),
+        ("command.run", {"command": "sleep 2; ls /data/local/tmp/hg-test/leak 2>&1", "run_as": "root"}),
+    ],
     "notify": [
         ("notification", {"operation": "list", "limit": 1}),
         ("notification", {"operation": "get", "notification_ref": "$last:/envelope_result/notifications/0/notification_ref"}),
@@ -119,8 +153,10 @@ CALLS = {
 }
 
 tool = sys.argv[1]
-tool_name = {"notify": "android"}.get(tool, tool)
 for action, value in CALLS[tool]:
+    tool_name = {"notify": "android"}.get(tool, tool)
+    if "." in action:
+        tool_name, action = action.split(".")
     envelope = {
         "protocol_version": 1,
         "request_id": str(uuid.uuid4()),
