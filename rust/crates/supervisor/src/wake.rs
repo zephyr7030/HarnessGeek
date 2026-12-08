@@ -1,4 +1,4 @@
-use domain::{ModuleIdentity, ROUTE_NOTIFICATION_GROUPS, route_notification_mask};
+use common::{ModuleIdentity, ROUTE_NOTIFICATION_GROUPS, route_notification_mask};
 use std::{
     fs, io,
     mem::size_of,

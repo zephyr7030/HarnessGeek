@@ -21,7 +21,8 @@ use chrono::{SecondsFormat, Utc};
 use contract::{
     Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, UuidV4,
 };
-use domain::{DomainError, SUPERVISOR_ALARM_ENV};
+use common::SUPERVISOR_ALARM_ENV;
+use domain::DomainError;
 use persistence::{
     JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
     await_guard_recovery_plan,

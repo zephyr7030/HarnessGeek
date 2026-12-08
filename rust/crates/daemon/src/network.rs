@@ -1420,7 +1420,7 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
     let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
     let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     address.nl_family = libc::AF_NETLINK as u16;
-    address.nl_groups = domain::route_notification_mask();
+    address.nl_groups = common::route_notification_mask();
     if unsafe {
         libc::bind(
             socket.as_raw_fd(),

@@ -351,7 +351,7 @@ fn valid_package_name(value: &str) -> bool {
     })
 }
 
-pub use domain::ModuleIdentity;
+pub use common::ModuleIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModuleObservation {

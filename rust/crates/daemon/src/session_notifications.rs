@@ -3,7 +3,8 @@ use crate::{
     reverse_frontend::{ReverseFrontend, run_frontend_command},
 };
 use contract::{SESSION_NOTIFICATION, SessionNotification, SessionNotificationResult};
-use domain::{DomainError, ModuleIdentity};
+use common::ModuleIdentity;
+use domain::DomainError;
 use std::{
     sync::{Arc, mpsc},
     thread,

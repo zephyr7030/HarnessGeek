@@ -173,6 +173,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "common"
+version = "0.1.1"
+
+[[package]]
 name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -239,6 +243,7 @@ dependencies = [
  "agent",
  "chrono",
  "chrono-tz",
+ "common",
  "contract",
  "domain",
  "libc",
@@ -1553,11 +1558,8 @@ name = "supervisor"
 version = "0.1.1"
 dependencies = [
  "chrono",
- "contract",
- "domain",
+ "common",
  "libc",
- "persistence",
- "uuid",
 ]
 
 [[package]]

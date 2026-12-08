@@ -24,11 +24,12 @@ use contract::{
     ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
     WebSearchResult,
 };
-use domain::{
+use common::{
     ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE, DAEMON_IDLE_EXIT,
     DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
-    DAEMON_WATCH_NETWORK_LINE, DaemonStart, DomainError,
+    DAEMON_WATCH_NETWORK_LINE, DaemonStart,
 };
+use domain::DomainError;
 use persistence::{
     CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
     StateStore,

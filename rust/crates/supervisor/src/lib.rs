@@ -31,20 +31,17 @@ pub mod process {
         RestartBackoff, stderr_log,
         wake::{Signal, WakeSources, unblock_child_signal},
     };
-    use chrono::{SecondsFormat, Utc};
-    use contract::{ErrorCode, UuidV4};
-    use domain::{
+    use common::{
         ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ACTIVE_DUE_PREFIX, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE,
         DAEMON_IDLE_EXIT, DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
-        DAEMON_WATCH_NETWORK_LINE, DaemonStart, DomainError, ModuleIdentity, SUPERVISOR_ALARM_ENV,
+        DAEMON_WATCH_NETWORK_LINE, DaemonStart, ModuleIdentity, SUPERVISOR_ALARM_ENV,
     };
-    use persistence::{FaultFileStore, FaultRecord, FaultRole};
     use std::{
         fs,
         io::{self, Read, Write},
         os::{
             fd::AsRawFd,
-            unix::process::{CommandExt, ExitStatusExt},
+            unix::process::CommandExt,
         },
         path::Path,
         process::{Child, Command, ExitCode, ExitStatus, Stdio},
@@ -56,7 +53,7 @@ pub mod process {
     const SOURCE_RETRY_MILLIS: i32 = SOURCE_RETRY.as_millis() as i32;
 
     pub fn main() -> ExitCode {
-        // Magisk starts services with umask 0; the log and fault files are root's alone.
+        // Magisk starts services with umask 0; the log files are root's alone.
         unsafe { libc::umask(0o077) };
         match run() {
             Ok(()) => ExitCode::SUCCESS,
@@ -64,46 +61,35 @@ pub mod process {
                 eprintln!(
                     "{} harnessgeek-supervisor: {}",
                     stderr_log::utc_timestamp(),
-                    error.reason
+                    error
                 );
                 ExitCode::from(1)
             }
         }
     }
 
-    fn run() -> Result<(), DomainError> {
+    fn run() -> Result<(), &'static str> {
         let executable = fs::canonicalize(
-            std::env::current_exe().map_err(|_| error("cannot resolve supervisor executable"))?,
+            std::env::current_exe().map_err(|_| "cannot resolve supervisor executable")?,
         )
-        .map_err(|_| error("cannot canonicalize supervisor executable"))?;
+        .map_err(|_| "cannot canonicalize supervisor executable")?;
         let module_root = executable
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(|| error("supervisor is outside a module root"))?
+            .ok_or("supervisor is outside a module root")?
             .to_path_buf();
         if executable != module_root.join("bin/harnessgeek-supervisor") {
-            return Err(DomainError::new(
-                ErrorCode::PermissionDenied,
-                "supervisor executable is outside its module root",
-            ));
+            return Err("supervisor executable is outside its module root");
         }
         let identity = module_root
             .file_name()
             .and_then(|value| value.to_str())
             .and_then(ModuleIdentity::for_module_id)
-            .ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::PermissionDenied,
-                    "supervisor module identity is invalid",
-                )
-            })?;
+            .ok_or("supervisor module identity is invalid")?;
         let daemon = fs::canonicalize(module_root.join("bin/harnessgeekd"))
-            .map_err(|_| error("cannot resolve daemon executable"))?;
+            .map_err(|_| "cannot resolve daemon executable")?;
         if daemon != module_root.join("bin/harnessgeekd") {
-            return Err(DomainError::new(
-                ErrorCode::PermissionDenied,
-                "daemon executable escapes its module root",
-            ));
+            return Err("daemon executable escapes its module root");
         }
         let canonical_base = identity.state_base();
         let mut backoff = RestartBackoff::default();
@@ -119,7 +105,7 @@ pub mod process {
         loop {
             let started = Instant::now();
             if matches!(reason, DaemonStart::Boot | DaemonStart::Restart) {
-                let probe_due = Utc::now().timestamp_millis().saturating_add(60_000);
+                let probe_due = now_ms().saturating_add(60_000);
                 alarm_available = match sources
                     .arm(Some(probe_due))
                     .and_then(|()| sources.arm(None))
@@ -189,12 +175,8 @@ pub mod process {
                     continue;
                 }
                 Ok((status, _)) => {
+                    log_error(&canonical_base, "daemon exited", &status);
                     release_after_crash(identity, &canonical_base);
-                    if canonical_base.is_dir()
-                        && let Err(error) = record_exit(&canonical_base, status)
-                    {
-                        log_error(&canonical_base, "cannot record daemon exit", &error.reason);
-                    }
                 }
                 Err(error) => {
                     log_error(&canonical_base, "cannot supervise daemon", &error);
@@ -489,25 +471,10 @@ pub mod process {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid next due timestamp"))
     }
 
-    fn record_exit(base: &Path, status: ExitStatus) -> Result<(), DomainError> {
-        let now = Utc::now();
-        let record = FaultRecord {
-            record_id: new_uuid()?,
-            at: now.to_rfc3339_opts(SecondsFormat::Millis, true),
-            component: "harnessgeek-supervisor".to_owned(),
-            code: "DAEMON_EXIT".to_owned(),
-            phase: "supervise".to_owned(),
-            product_version: env!("CARGO_PKG_VERSION").to_owned(),
-            boot_id: read_boot_id()?,
-            runtime_instance_id: None,
-            execution_id: None,
-            exit_code: status.code(),
-            signal: status.signal(),
-            repeat_count: 1,
-        };
-        let now_ms = u64::try_from(now.timestamp_millis())
-            .map_err(|_| error("supervisor clock is invalid"))?;
-        FaultFileStore::new(base, FaultRole::Supervisor).append(record, now_ms)
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
     }
 
     fn release_after_crash(identity: ModuleIdentity, base: &Path) {
@@ -534,21 +501,6 @@ pub mod process {
         if base.is_dir() {
             let _ = stderr_log::append(&base.join("logs"), line.as_bytes());
         }
-    }
-
-    fn read_boot_id() -> Result<UuidV4, DomainError> {
-        let value = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .map_err(|_| error("cannot read boot id"))?;
-        UuidV4::parse(value.trim().to_owned()).map_err(|_| error("boot id is invalid"))
-    }
-
-    fn new_uuid() -> Result<UuidV4, DomainError> {
-        UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-            .map_err(|_| error("UUID generation failed"))
-    }
-
-    const fn error(reason: &'static str) -> DomainError {
-        DomainError::new(ErrorCode::IoError, reason)
     }
 
     #[cfg(test)]

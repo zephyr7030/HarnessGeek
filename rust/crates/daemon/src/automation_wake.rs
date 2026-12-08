@@ -1,7 +1,8 @@
 //! The daemon projects automation deadlines onto the supervisor's one wake alarm.
 
 use crate::{process::write_startup_line, recycle::Recycle};
-use domain::{DAEMON_ACTIVE_DUE_PREFIX, DomainError};
+use common::DAEMON_ACTIVE_DUE_PREFIX;
+use domain::DomainError;
 use runtime::{AutomationWakeDue, AutomationWakeProjection, PortFuture};
 use std::sync::{
     Arc,

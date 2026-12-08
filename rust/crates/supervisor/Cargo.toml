@@ -10,9 +10,6 @@ name = "harnessgeek-supervisor"
 path = "src/main.rs"
 
 [dependencies]
-persistence = { path = "../persistence" }
-contract = { path = "../contract" }
-domain = { path = "../domain" }
+common = { path = "../common" }
 chrono.workspace = true
-uuid.workspace = true
 libc.workspace = true

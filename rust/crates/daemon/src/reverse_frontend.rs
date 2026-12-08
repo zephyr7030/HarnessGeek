@@ -1,6 +1,7 @@
 use crate::frontend::{FrontendRequest, Pusher};
 use contract::ErrorCode;
-use domain::{DomainError, ModuleIdentity};
+use common::ModuleIdentity;
+use domain::DomainError;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{

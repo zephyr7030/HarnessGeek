@@ -1,4 +1,4 @@
-use domain::ModuleIdentity;
+use common::ModuleIdentity;
 use std::{
     fs::OpenOptions,
     io::{self, Write},
@@ -74,7 +74,7 @@ impl Drop for WakeLock {
 #[cfg(test)]
 mod tests {
     use super::WakeLock;
-    use domain::ModuleIdentity;
+    use common::ModuleIdentity;
     use std::io;
 
     #[test]

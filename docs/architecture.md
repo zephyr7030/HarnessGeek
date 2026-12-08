@@ -628,7 +628,7 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 
 | crate | 内容 |
 |---|---|
-| `core`（库） | 数据根和模块身份、空闲退出码、唤醒协议、原子写文件、App 链路帧；daemon 与 supervisor 共用 |
+| `common`（库） | 数据根和模块身份、空闲退出码、唤醒协议、原子写文件、App 链路帧；daemon 与 supervisor 共用 |
 | `daemon` | `harnessgeekd`：智能体、工具、自动化、任务、状态存储、App 链路、应用内更新；命令看护是它的 `guard` 子命令 |
 | `supervisor` | 不变 |
 
@@ -637,6 +637,7 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 **删掉的继承层**（只服务一个 root 宿主或已删的 MCP 端口）
 - 公开请求信封、请求去重、准入栅栏、执行者选路和能力推导、端口与适配器及其假实现：智能体直接调用工具函数，
   输入按 schema 校验后由 serde 解析。
+- 故障文件（`diagnostics/`）：没有读者；daemon 非空闲退出由 supervisor 在自己的日志里记一行（退出码或信号）。
 - 持久化的 owner / live / writer fence / reset intent、预留与恢复证明、故障注入：状态只有一份 `state.json`
   （自动化、任务、执行记录），内存为准、写临时文件 fsync 后改名（§5.3 的保留期不变）。首次启动从 0.1.x 的
   `runtime-state.json` 迁入自动化定义后删除旧文件。
