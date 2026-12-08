@@ -416,14 +416,17 @@ private fun ChatPage(
             )
         },
     ) { padding ->
-        var inputHeight by remember { mutableIntStateOf(0) }
+        // The conversation sits on the input and moves as one piece with it: up with the keyboard,
+        // and up as the input opens past its rest height. Both move it in the same frame as the
+        // input, without a new layout; the WebView keeps a fixed viewport. The page keeps the
+        // input's rest height as its bottom and learns the top these moves hide.
+        val growth = remember { InputGrowth() }
+        var inputRest by remember { mutableIntStateOf(0) }
+        var inputGrown by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
-        val inputSpace = with(density) { inputHeight.toDp() }
-        // The conversation and the input ride the keyboard as one piece, moved in the same frame
-        // from one source without a new layout; the WebView keeps a fixed viewport. The page
-        // learns the input's height and, once per keyboard motion, the top the lift hides.
-        val readWebBottomInsetCssPx = { inputHeight / density.density }
-        val readWebTopInsetCssPx = { keyboard.hiddenTop / density.density }
+        val inputSpace = with(density) { inputRest.toDp() }
+        val readWebBottomInsetCssPx = { inputRest / density.density }
+        val readWebTopInsetCssPx = { (keyboard.hiddenTop + inputGrown) / density.density }
         // How far a swipe has pulled the conversation aside; the new one follows it in.
         var offset by remember { mutableFloatStateOf(0f) }
         var pageWidth by remember { mutableIntStateOf(0) }
@@ -470,85 +473,98 @@ private fun ChatPage(
                 }
             }
         })
-        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).clipToBounds()) {
-            val timeline = state.timeline
-            val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { pageWidth = it.width }
-                    .pointerInput(showEmpty, modelSheet, state.view) {
-                        if (!showEmpty || modelSheet) return@pointerInput
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
-                            var total = drag.horizontalOverSlop ?: return@awaitEachGesture
-                            val direction = if (total > 0f) ChatSwipeDirection.Right else ChatSwipeDirection.Left
-                            val sign = if (direction == ChatSwipeDirection.Right) 1f else -1f
-                            drag.change.consume()
-                            handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, total * sign))
-                            val finished = horizontalDrag(drag.change.id) { change ->
-                                total += change.positionChange().x
-                                change.consume()
-                                handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, (total * sign).coerceAtLeast(0f)))
+        val timeline = state.timeline
+        val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
+        Layout(
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).clipToBounds(),
+            content = {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { pageWidth = it.width }
+                        .pointerInput(showEmpty, modelSheet, state.view) {
+                            if (!showEmpty || modelSheet) return@pointerInput
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
+                                var total = drag.horizontalOverSlop ?: return@awaitEachGesture
+                                val direction = if (total > 0f) ChatSwipeDirection.Right else ChatSwipeDirection.Left
+                                val sign = if (direction == ChatSwipeDirection.Right) 1f else -1f
+                                drag.change.consume()
+                                handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, total * sign))
+                                val finished = horizontalDrag(drag.change.id) { change ->
+                                    total += change.positionChange().x
+                                    change.consume()
+                                    handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, (total * sign).coerceAtLeast(0f)))
+                                }
+                                val phase = if (finished) ChatSwipePhase.Release else ChatSwipePhase.Cancel
+                                handleSwipe(ChatSwipe(direction, phase, (total * sign).coerceAtLeast(0f)))
                             }
-                            val phase = if (finished) ChatSwipePhase.Release else ChatSwipePhase.Cancel
-                            handleSwipe(ChatSwipe(direction, phase, (total * sign).coerceAtLeast(0f)))
-                        }
-                    },
-            ) {
-                ChatWebView(
-                    viewModel = viewModel,
-                    bottomInsetCssPx = readWebBottomInsetCssPx,
-                    topInsetCssPx = readWebTopInsetCssPx,
-                    visible = !showEmpty,
-                    onNavigationSwipe = handleSwipe,
-                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                        translationX = offset
-                        translationY = -keyboard.px(this).toFloat()
-                        alpha = shown.value
-                    },
-                )
-                if (state.loading && timeline.records.isEmpty() && timeline.pending.isEmpty()) {
-                    SnapshotProgress(Modifier.align(Alignment.Center))
-                }
-                if (showEmpty) {
-                    Box(
-                        Modifier.fillMaxSize().keyboardPadding(keyboard).graphicsLayer {
+                        },
+                ) {
+                    ChatWebView(
+                        viewModel = viewModel,
+                        bottomInsetCssPx = readWebBottomInsetCssPx,
+                        topInsetCssPx = readWebTopInsetCssPx,
+                        visible = !showEmpty,
+                        onNavigationSwipe = handleSwipe,
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
                             translationX = offset
+                            translationY = -keyboard.px(this).toFloat()
                             alpha = shown.value
                         },
-                    ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
-                }
-                if (pulling && !state.emptyNewChat) {
-                    Box(
-                        Modifier.fillMaxSize().keyboardPadding(keyboard)
-                            .graphicsLayer { translationX = size.width + offset },
-                    ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
-                }
-            }
-            // The conversation stops at the input's band: nothing shows beside or below the input
-            // (the owner chose a plain cut over a blur, 2026-12-03).
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .liftedBy(keyboard)
-                    .onSizeChanged { inputHeight = it.height }
-                    .background(MaterialTheme.colorScheme.background)
-                    .navigationBarsPadding(),
-            ) {
-                key(state.conversationKey) {
-                    InputArea(
-                        state = state,
-                        viewModel = viewModel,
-                        openProviders = openProviders,
-                        answerFocus = answerFocus,
-                        consumedFocusTick = consumedFocusTick,
-                        onFocusConsumed = { consumedFocusTick = it },
-                        openModelSheet = { setModelSheet(true) },
                     )
+                    if (state.loading && timeline.records.isEmpty() && timeline.pending.isEmpty()) {
+                        SnapshotProgress(Modifier.align(Alignment.Center))
+                    }
+                    if (showEmpty) {
+                        Box(
+                            Modifier.fillMaxSize().keyboardPadding(keyboard).graphicsLayer {
+                                translationX = offset
+                                alpha = shown.value
+                            },
+                        ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
+                    }
+                    if (pulling && !state.emptyNewChat) {
+                        Box(
+                            Modifier.fillMaxSize().keyboardPadding(keyboard)
+                                .graphicsLayer { translationX = size.width + offset },
+                        ) { EmptyChat(Modifier.padding(bottom = inputSpace)) }
+                    }
                 }
+                // The conversation stops at the input's band: nothing shows beside or below the input
+                // (the owner chose a plain cut over a blur, 2026-12-03).
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .liftedBy(keyboard)
+                        .background(MaterialTheme.colorScheme.background)
+                        .navigationBarsPadding(),
+                ) {
+                    key(state.conversationKey) {
+                        InputArea(
+                            state = state,
+                            viewModel = viewModel,
+                            growth = growth,
+                            openProviders = openProviders,
+                            answerFocus = answerFocus,
+                            consumedFocusTick = consumedFocusTick,
+                            onFocusConsumed = { consumedFocusTick = it },
+                            openModelSheet = { setModelSheet(true) },
+                        )
+                    }
+                }
+            },
+        ) { (page, input), constraints ->
+            // The input is measured first: its opening, known in this same pass, places the page.
+            val band = input.measure(constraints.copy(minHeight = 0))
+            val grown = growth.px.coerceIn(0, band.height)
+            inputRest = band.height - grown
+            inputGrown = grown
+            val content = page.measure(constraints)
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                content.placeWithLayer(0, 0) { translationY = -grown.toFloat() }
+                band.place(0, constraints.maxHeight - band.height)
             }
         }
     }
@@ -632,6 +648,7 @@ private fun EmptyChat(modifier: Modifier) {
 private fun InputArea(
     state: ChatState,
     viewModel: ChatViewModel,
+    growth: InputGrowth,
     openProviders: () -> Unit,
     answerFocus: Int,
     consumedFocusTick: Int,
@@ -786,6 +803,7 @@ private fun InputArea(
         InputBox {
             ComposerLayout(
                 progress = { progress.value },
+                growth = growth,
                 onRestWidth = { restWidth = it },
                 tray = if (files.isEmpty()) null else ({
                     // Many attachments scroll in a short strip: the text and the keys keep their room.
@@ -1004,11 +1022,12 @@ private val OPEN_TEXT_INSET = 14.dp
  * corners, and the switches fade in between them. One value, [progress] from 0 (rest) to 1
  * (open), moves the height, the text's place and width, and the switches together, so opening
  * is one motion. [onRestWidth] reports how wide the text is at rest, for the caller to tell
- * whether a draft still fits that row.
+ * whether a draft still fits that row; [growth] gets how far it stands above its rest height.
  */
 @Composable
 private fun ComposerLayout(
     progress: () -> Float,
+    growth: InputGrowth,
     onRestWidth: (Int) -> Unit,
     tray: (@Composable () -> Unit)?,
     leading: @Composable () -> Unit,
@@ -1038,6 +1057,7 @@ private fun ComposerLayout(
         val restHeight = maxOf(key, text.height) + 2 * pad
         val openHeight = inset + trayHeight + text.height + pad + key + pad
         val height = lerp(restHeight, openHeight, t)
+        growth.px = height - restHeight
         layout(width, height) {
             val keysY = height - pad - key
             trayPlaceable?.placeRelativeWithLayer(inset, inset) { alpha = t }
@@ -1058,6 +1078,14 @@ private fun ComposerLayout(
 }
 
 private const val FOOTER_FADE_START = 0.35f
+
+/**
+ * How far the input's capsule stands above its rest height. It is written while the capsule is
+ * measured, inside the input's own measuring, so the page placed after it moves in that frame.
+ */
+private class InputGrowth {
+    var px = 0
+}
 
 private fun lerp(from: Int, to: Int, fraction: Float): Int = (from + (to - from) * fraction).roundToInt()
 

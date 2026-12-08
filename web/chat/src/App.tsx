@@ -224,8 +224,8 @@ export function App() {
     snapToBottom(true);
   }, [state.generation, state.sessionId, state.scrollToBottomSignal, snapToBottom]);
 
-  // The insets change the list's padding: the input's band below, and above the top the
-  // App's keyboard lift hides. A list at the bottom stays there; elsewhere scroll anchoring
+  // The insets change the list's padding: the input's rest band below, and above the top that
+  // the App's lift of the page hides. A list at the bottom stays there; elsewhere scroll anchoring
   // keeps what is read in place.
   useLayoutEffect(() => {
     if (typeof document !== "undefined") {
