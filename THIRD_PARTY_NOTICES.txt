@@ -25,16 +25,11 @@ Generated deterministically from tools/third-party-direct.tsv.
 [data] models.dev model catalog snapshot taken at module build | MIT | https://github.com/anomalyco/models.dev
 [native] libpcap 1.10.6 | BSD-3-Clause | https://www.tcpdump.org/release/libpcap-1.10.6.tar.gz
 [rust] base64 0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64
-[rust] bytes 1.12.1 | MIT | https://github.com/tokio-rs/bytes
 [rust] chrono 0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono
 [rust] chrono-tz 0.10.4 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono-tz
 [rust] etherparse 0.21.0 | MIT OR Apache-2.0 | https://github.com/JulianSchmid/etherparse
 [rust] flate2 1.1.10 | MIT OR Apache-2.0 | https://github.com/rust-lang/flate2-rs
 [rust] htmd 0.7.0 | Apache-2.0 | https://github.com/letmutex/htmd
-[rust] http-body-util 0.1.5 | MIT | https://github.com/hyperium/http-body
-[rust] hyper 1.11.1 | MIT | https://github.com/hyperium/hyper
-[rust] hyper-util 0.1.20 | MIT | https://github.com/hyperium/hyper-util
-[rust] jni 0.22.4 | MIT OR Apache-2.0 | https://github.com/jni-rs/jni-rs
 [rust] libc 0.2.189 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc
 [rust] reqwest 0.13.4 | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest
 [rust] rrule 0.14.0 | MIT OR Apache-2.0 | https://github.com/fmeringdal/rust-rrule
