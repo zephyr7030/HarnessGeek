@@ -28,11 +28,10 @@ use persistence::{
     await_guard_recovery_plan,
 };
 use runtime::{
-    AutomationScheduler, BoottimeClock, CapabilityPort, CompositeExecutionSurface, FaultReport,
-    HostControlPort, NativeAndroidExecutionSurface, NativeCommandExecutionSurface,
-    NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface, NativeVisualExecutionSurface,
-    ProviderToken, RecoveryProof, RuntimeCapabilityPort, RuntimeCore, RuntimeVertical,
-    VerticalEnvironment,
+    CapabilityPort, CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
+    NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
+    NativeVisualExecutionSurface, ProviderToken, RecoveryProof, RuntimeCapabilityPort, RuntimeCore,
+    RuntimeVertical, VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -357,6 +356,7 @@ impl MagiskHost {
         // A start that fails past here must not leave the watch holding this instance's lease.
         let stop_watch = crate::recycle::StopWatchOnFailure::new(cleanup_watch.clone());
         let command_output = Arc::new(crate::command::CommandOutputs::default());
+        let agent = services.agent.clone();
         let host_control = MagiskHostControl {
             agent: services.agent,
             recycle: Arc::clone(&services.recycle),
@@ -434,7 +434,7 @@ impl MagiskHost {
             capabilities,
             host_control,
         )
-        .with_screen_queue(screen_queue)
+        .with_screen_queue(screen_queue.clone())
         .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::new(
             helper_port,
         )));
@@ -482,16 +482,28 @@ impl MagiskHost {
         let automation_fault = Arc::new(StdMutex::new(None));
         async_runtime.block_on(core.initialize_activity_reasons())?;
         let next_due = Arc::new(AtomicI64::new(0));
-        spawn_automation_scheduler(
-            &async_runtime,
-            core.clone(),
-            lease.first_in_boot(),
+        let tools = Arc::new(crate::tools::Tools::new(
+            canonical_base.to_path_buf(),
+            HelperPort::new(Arc::clone(&helper)),
+            crate::framework_jar(module_root, sdk_int),
+            identity.frontend_package,
+            {
+                let recycle = Arc::clone(&services.recycle);
+                Box::new(move || recycle.changed())
+            },
+            automation_hooks(agent, screen_queue, async_runtime.handle().clone()),
+        ));
+        // Startup work is admitted before the daemon releases the supervisor's wake source.
+        let mut scheduler = crate::tools::automation::Scheduler::new(
+            Arc::clone(&tools),
             wake_alarm_ready.then(|| {
                 SupervisorAlarmWake::new(Arc::clone(&services.alarm), Arc::clone(&next_due))
             }),
-            Arc::clone(&automation_fault),
-            Arc::clone(&services.recycle),
-        )?;
+            HelperPort::new(Arc::clone(&helper)),
+        );
+        scheduler.pass();
+        tools.automations.publish_ready(&tools);
+        async_runtime.spawn(scheduler.run());
         stop_watch.disarm();
         let submitter = HostSubmitter {
             core,
@@ -500,16 +512,7 @@ impl MagiskHost {
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
             handle: async_runtime.handle().clone(),
-            tools: Arc::new(crate::tools::Tools::new(
-                canonical_base.to_path_buf(),
-                HelperPort::new(Arc::clone(&helper)),
-                crate::framework_jar(module_root, sdk_int),
-                identity.frontend_package,
-                {
-                    let recycle = Arc::clone(&services.recycle);
-                    Box::new(move || recycle.changed())
-                },
-            )),
+            tools,
         };
         Ok(Self {
             submitter,
@@ -544,21 +547,24 @@ impl MagiskHost {
             .submitter
             .handle
             .block_on(self.submitter.core.idle_activity())?;
-        if let Some(reason) = self.submitter.tools.activity()
-            && !reasons.contains(&reason)
-        {
-            reasons.push(reason);
+        for reason in self.submitter.tools.activity() {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
         }
-        Ok((revision, reasons))
+        Ok((revision.filter(|_| reasons.is_empty()), reasons))
     }
 
     pub(crate) fn lock_idle(
         &self,
         revision: u64,
     ) -> Result<Option<(tokio::sync::OwnedMutexGuard<()>, bool)>, DomainError> {
-        self.submitter
+        let network = self.submitter.tools.automations.requires_network();
+        Ok(self
+            .submitter
             .handle
-            .block_on(self.submitter.core.lock_idle(revision))
+            .block_on(self.submitter.core.lock_idle(revision))?
+            .map(|(guard, watch)| (guard, watch || network)))
     }
 
     pub(crate) fn wake_alarm_ready(&self) -> bool {
@@ -783,51 +789,55 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
     })
 }
 
-/// Admits startup work before the daemon releases the supervisor's wake source.
-fn spawn_automation_scheduler(
-    async_runtime: &tokio::runtime::Runtime,
-    core: MagiskCore,
-    boot_start: bool,
-    wake: Option<SupervisorAlarmWake>,
-    fault: Arc<StdMutex<Option<DomainError>>>,
-    recycle: Arc<Recycle>,
-) -> Result<(), DomainError> {
-    let report: FaultReport = Arc::new(|error: &DomainError| {
-        eprintln!(
-            "harnessgeekd: automation scheduler pass failed: {:?} {} errno={:?}",
-            error.code, error.reason, error.os_error
-        );
-    });
-    let scheduler = AutomationScheduler::new(core, Arc::new(BoottimeClock))
-        .reporting_faults(Arc::clone(&report));
-    let network = async_runtime.block_on(async {
-        scheduler.admit_requested_runs().await?;
-        if let Some(wake) = &wake {
-            let next_due = scheduler.wake().await?;
-            let millis = next_due
-                .as_deref()
-                .map(chrono::DateTime::parse_from_rfc3339)
-                .transpose()
-                .map_err(|_| DomainError::invalid("invalid automation wake timestamp"))?
-                .map(|due| due.timestamp_millis().max(1));
-            wake.project(millis)?;
-        }
-        let network = scheduler.initialize_network().await?;
-        if boot_start && let Err(error) = scheduler.publish_runtime_ready().await {
-            report(&error);
-        }
-        Ok::<_, DomainError>(network)
-    })?;
-    async_runtime.spawn(async move {
-        if let Err(error) = scheduler.run_initialized(wake.as_ref(), network).await {
-            match fault.lock() {
-                Ok(mut slot) => *slot = Some(error),
-                Err(poisoned) => *poisoned.into_inner() = Some(error),
-            }
-            recycle.changed();
-        }
-    });
-    Ok(())
+/// What automation runs reach outside the tools: the agent host, and the screen queue the agent
+/// shares with them.
+fn automation_hooks(
+    agent: std::sync::Weak<agent::host::AgentHost>,
+    screen: runtime::ScreenQueue,
+    handle: tokio::runtime::Handle,
+) -> crate::tools::Hooks {
+    crate::tools::Hooks {
+        start_agent: Box::new(move |name, prompt| {
+            agent
+                .upgrade()
+                .ok_or_else(|| {
+                    DomainError::new(
+                        ErrorCode::CapabilityUnavailable,
+                        "the agent host is unavailable",
+                    )
+                })?
+                .start_automation(name, prompt)
+                .map(|_| ())
+        }),
+        acquire_screen: Box::new(move |limit, cancelled| {
+            handle.block_on(async {
+                let deadline = tokio::time::Instant::now() + limit;
+                let acquire = screen.acquire();
+                tokio::pin!(acquire);
+                loop {
+                    tokio::select! {
+                        permit = &mut acquire => {
+                            return permit.map(|permit| Box::new(permit) as Box<dyn Send>);
+                        }
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {
+                            if cancelled() {
+                                return Err(DomainError::new(
+                                    ErrorCode::Cancelled,
+                                    "AutomationExecution was cancelled",
+                                ));
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(DomainError::new(
+                                    ErrorCode::Timeout,
+                                    "automation timed out waiting for the screen",
+                                ));
+                            }
+                        }
+                    }
+                }
+            })
+        }),
+    }
 }
 
 struct FrameworkHelper {

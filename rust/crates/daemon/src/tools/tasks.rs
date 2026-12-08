@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -28,6 +28,8 @@ pub(crate) struct Control {
     stopping: AtomicBool,
     /// The latest stdout and stderr of a running command.
     tail: Mutex<[VecDeque<u8>; 2]>,
+    /// Wakes a sleeping task when it is cancelled.
+    wake: (Mutex<()>, Condvar),
 }
 
 impl Control {
@@ -37,6 +39,31 @@ impl Control {
 
     pub(crate) fn stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
+    }
+
+    /// Sleeps for `duration` unless cancelled first; whether it was cancelled.
+    pub(crate) fn sleep(&self, duration: Duration) -> bool {
+        let deadline = Instant::now() + duration;
+        let mut guard = lock(&self.wake.0);
+        while !self.cancelled() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            guard = self
+                .wake
+                .1
+                .wait_timeout(guard, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let _guard = lock(&self.wake.0);
+        self.wake.1.notify_all();
     }
 
     pub(crate) fn record(&self, stderr: bool, bytes: &[u8]) {
@@ -171,6 +198,20 @@ impl Tasks {
         + 'static,
     ) -> String {
         let task_id = uuid::Uuid::new_v4().hyphenated().to_string();
+        self.start_as(task_id.clone(), tool, action, work);
+        task_id
+    }
+
+    /// Starts `work` as the task `task_id`, which its caller made.
+    pub(crate) fn start_as(
+        self: &Arc<Self>,
+        task_id: String,
+        tool: MotherTool,
+        action: &str,
+        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, DomainError>
+        + Send
+        + 'static,
+    ) {
         let now = timestamp(SystemTime::now());
         let control = Arc::new(Control::default());
         {
@@ -232,7 +273,6 @@ impl Tasks {
             }
             tasks.save(&mut table);
         });
-        task_id
     }
 
     pub(crate) fn get(&self, task_id: &str) -> Option<Value> {
@@ -273,7 +313,7 @@ impl Tasks {
             }
             task.cancel_requested = true;
             if let Some(control) = &task.control {
-                control.cancelled.store(true, Ordering::Release);
+                control.cancel();
             }
             self.save(&mut table);
         }

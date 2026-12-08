@@ -3,6 +3,7 @@
 
 mod android;
 pub(crate) mod artifacts;
+pub(crate) mod automation;
 mod capture;
 mod command;
 mod filesystem;
@@ -40,6 +41,22 @@ pub(crate) struct Tools {
     tasks: std::sync::Arc<tasks::Tasks>,
     /// Set once a command's cleanup could not be verified: no further command starts.
     unclean: std::sync::atomic::AtomicBool,
+    pub(crate) automations: automation::Automations,
+    hooks: Hooks,
+}
+
+/// Starts an agent run with a prompt.
+type StartAgent = dyn Fn(&str, &str) -> Result<(), DomainError> + Send + Sync;
+/// Takes the screen from the agent for at most the given time unless the check says the run was
+/// cancelled; the screen is the caller's while the returned value lives.
+type AcquireScreen = dyn Fn(Duration, &(dyn Fn() -> bool + Sync)) -> Result<Box<dyn Send>, DomainError>
+    + Send
+    + Sync;
+
+/// What automation runs reach outside the tools.
+pub(crate) struct Hooks {
+    pub start_agent: Box<StartAgent>,
+    pub acquire_screen: Box<AcquireScreen>,
 }
 
 impl Tools {
@@ -49,10 +66,13 @@ impl Tools {
         framework_jar: std::path::PathBuf,
         own_package: &'static str,
         changed: Box<dyn Fn() + Send + Sync>,
+        hooks: Hooks,
     ) -> Self {
         Self {
             tasks: std::sync::Arc::new(tasks::Tasks::open(&base, changed)),
             unclean: std::sync::atomic::AtomicBool::new(false),
+            automations: automation::Automations::open(&base),
+            hooks,
             base,
             framework_jar,
             screen: visual::Screen::default(),
@@ -66,9 +86,17 @@ impl Tools {
         &self.base
     }
 
-    /// Why this keeps the daemon awake: a task is running.
-    pub(crate) fn activity(&self) -> Option<&'static str> {
-        self.tasks.running().then_some("runtime_tasks")
+    /// Why this keeps the daemon awake: a task is running or a run was asked for.
+    pub(crate) fn activity(&self) -> Vec<&'static str> {
+        [
+            self.tasks.running().then_some("runtime_tasks"),
+            self.automations
+                .run_requested()
+                .then_some("runtime_manual_automation"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// The response to one decoded request, or `None` for a tool the Runtime still serves.
@@ -80,6 +108,7 @@ impl Tools {
     ) -> Option<PublicResponse<Value>> {
         let result = match payload {
             PublicPayload::Android { call } => android::call(self, call),
+            PublicPayload::Automation { call } => self.automations.call(call.clone()),
             PublicPayload::Command {
                 call: CommandCall::Run(input),
             } => command::run(self, input.clone()),

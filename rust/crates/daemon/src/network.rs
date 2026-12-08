@@ -1401,7 +1401,8 @@ fn observe_native_default(
     let mut observed = native_default_event_from_lookups(&links, |target| {
         Ok(MagiskNetworkSource::exchange(&netlink_route_lookup_request(target), true)?.bytes)
     })?;
-    let transport_error = enrich_native_default_transport(&mut observed, || helper.default_network());
+    let transport_error =
+        enrich_native_default_transport(&mut observed, || helper.default_network());
     Ok((observed, transport_error))
 }
 
@@ -1438,7 +1439,7 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
 fn run_route_observer(
     socket: OwnedFd,
     mut stop: UnixStream,
-    ingress: NetworkDefaultEventIngress,
+    sink: impl Fn(NetworkDefaultChangedEvent) -> Result<(), DomainError>,
     helper: crate::android::HelperPort,
 ) {
     let mut notification = [0u8; 8192];
@@ -1513,7 +1514,7 @@ fn run_route_observer(
             continue;
         }
         match observe_native_default(&helper).and_then(|(observed, transport_error)| {
-            ingress.observe(observed)?;
+            sink(observed)?;
             Ok(transport_error)
         }) {
             Ok(Some(error)) if last_error.as_ref() != Some(&error.reason) => {
@@ -1541,6 +1542,54 @@ fn run_route_observer(
 struct NativeRouteObserver {
     stop: UnixStream,
     thread: JoinHandle<()>,
+}
+
+/// Watches the default network: `sink` gets the current one at once and again after each route
+/// change, on a thread that ends when the watch is dropped.
+#[cfg(unix)]
+pub(crate) fn watch_default_network(
+    helper: crate::android::HelperPort,
+    sink: impl Fn(NetworkDefaultChangedEvent) + Send + 'static,
+) -> Result<RouteWatch, DomainError> {
+    let socket = open_route_observer()?;
+    let (observed, transport_error) = observe_native_default(&helper)?;
+    if let Some(error) = transport_error {
+        eprintln!(
+            "harnessgeekd: cannot classify default network transport: {}",
+            error.reason
+        );
+    }
+    sink(observed);
+    let (stop, stop_thread) = UnixStream::pair()
+        .map_err(|_| io_error("native route observer stop channel is unavailable"))?;
+    let thread = std::thread::Builder::new()
+        .name("harnessgeek-network-default".to_owned())
+        .spawn(move || {
+            run_route_observer(
+                socket,
+                stop_thread,
+                |observed| {
+                    sink(observed);
+                    Ok(())
+                },
+                helper,
+            )
+        })
+        .map_err(|_| io_error("native route observer thread is unavailable"))?;
+    Ok(RouteWatch(Some(NativeRouteObserver { stop, thread })))
+}
+
+#[cfg(unix)]
+pub(crate) struct RouteWatch(Option<NativeRouteObserver>);
+
+#[cfg(unix)]
+impl Drop for RouteWatch {
+    fn drop(&mut self) {
+        if let Some(mut observer) = self.0.take() {
+            let _ = observer.stop.write_all(&[1]);
+            let _ = observer.thread.join();
+        }
+    }
 }
 
 /// Netlink signals when to recheck the default route. The root framework helper classifies the
@@ -1602,7 +1651,14 @@ impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
             let helper = self.helper.clone();
             let thread = std::thread::Builder::new()
                 .name("harnessgeek-network-default".to_owned())
-                .spawn(move || run_route_observer(socket, stop_thread, ingress, helper))
+                .spawn(move || {
+                    run_route_observer(
+                        socket,
+                        stop_thread,
+                        |observed| ingress.observe(observed).map(|_| ()),
+                        helper,
+                    )
+                })
                 .map_err(|_| io_error("native route observer thread is unavailable"))?;
             *observer = Some((
                 registration.clone(),

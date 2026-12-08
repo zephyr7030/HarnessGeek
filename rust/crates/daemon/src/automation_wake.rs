@@ -72,6 +72,13 @@ impl SupervisorAlarmWake {
         }
         Ok(())
     }
+
+    /// Waits for the supervisor's alarm; the next projection acknowledges it.
+    pub(crate) async fn fired(&self) {
+        self.delivery.fired.notified().await;
+        self.delivery.pending.store(false, Ordering::Release);
+        self.acknowledge.store(true, Ordering::Release);
+    }
 }
 
 impl AutomationWakeProjection for SupervisorAlarmWake {
@@ -82,9 +89,7 @@ impl AutomationWakeProjection for SupervisorAlarmWake {
 
     fn wait(&self) -> PortFuture<'_, Result<(), DomainError>> {
         Box::pin(async {
-            self.delivery.fired.notified().await;
-            self.delivery.pending.store(false, Ordering::Release);
-            self.acknowledge.store(true, Ordering::Release);
+            self.fired().await;
             Ok(())
         })
     }
