@@ -5,7 +5,8 @@
 //! (`run-as`) while the App is stopped. Each script line is `{"operation", "payload"}` and is
 //! sent after the previous one is answered; `"until_turn_end": true` also waits for that
 //! session's `turn_end` record. A payload string `"$id"` is replaced by the last created
-//! session id, and `"$last:<JSON pointer>"` by that value of the last response's payload.
+//! session id, `"$last:<JSON pointer>"` by that value of the last response's payload and
+//! `"$step<N>:<JSON pointer>"` by that value of the Nth step's.
 //! `"answer"` answers the turn's `ask_user` question. Every frame received except
 //! streaming deltas is printed.
 
@@ -30,21 +31,29 @@ fn main() {
         stream.read_exact(&mut body).unwrap();
         serde_json::from_slice(&body).unwrap()
     }
-    fn substitute(value: &mut Value, id: &str, last: &Value) {
+    fn substitute(value: &mut Value, id: &str, answers: &[Value]) {
         match value {
             Value::String(text) if text == "$id" => *text = id.to_owned(),
-            Value::String(text) if text.starts_with("$last:") => {
-                *value = last
-                    .pointer(&text["$last:".len()..])
+            Value::String(text) if text.starts_with('$') && text.contains(':') => {
+                let (name, pointer) = text[1..].split_once(':').unwrap();
+                let answer = match name {
+                    "last" => answers.last(),
+                    step => step
+                        .strip_prefix("step")
+                        .and_then(|number| number.parse::<usize>().ok())
+                        .and_then(|number| answers.get(number.wrapping_sub(1))),
+                };
+                *value = answer
+                    .and_then(|answer| answer.pointer(pointer))
                     .cloned()
                     .unwrap_or(Value::Null);
             }
             Value::Object(object) => object
                 .values_mut()
-                .for_each(|child| substitute(child, id, last)),
+                .for_each(|child| substitute(child, id, answers)),
             Value::Array(values) => values
                 .iter_mut()
-                .for_each(|child| substitute(child, id, last)),
+                .for_each(|child| substitute(child, id, answers)),
             _ => {}
         }
     }
@@ -87,7 +96,7 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     let mut session = String::new();
-    let mut last = Value::Null;
+    let mut answers = Vec::new();
     let lines = std::io::BufReader::new(std::fs::File::open(script).unwrap()).lines();
     for line in lines {
         let line = line.unwrap();
@@ -95,7 +104,7 @@ fn main() {
             continue;
         }
         let mut step: Value = serde_json::from_str(&line).unwrap();
-        substitute(&mut step, &session, &last);
+        substitute(&mut step, &session, &answers);
         next_id += 1;
         let request = json!({"kind": "request", "id": next_id, "operation": step["operation"], "payload": step["payload"]});
         let mut shown = request.clone();
@@ -148,7 +157,7 @@ fn main() {
             );
             if frame["kind"] == "response" && frame["id"] == next_id {
                 answered = true;
-                last = frame["payload"].clone();
+                answers.push(frame["payload"].clone());
                 if let Some(id) = frame["payload"]["id"].as_str() {
                     session = id.to_owned();
                 }
