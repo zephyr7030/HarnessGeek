@@ -318,7 +318,7 @@ agents/       内置智能体 geek.md
 framework/    harnessgeek-framework-api33…37.jar
 run/          运行时创建：framework 辅助进程的 socket（沿用）
 frontend.apk  frontend.package  frontend.sh  root-provider
-module.prop  update.json  service.sh  customize.sh  uninstall.sh
+module.prop  update.json  service.sh  customize.sh  uninstall.sh  stop.sh  update.sh（§9.1）
 THIRD_PARTY_NOTICES.txt   第三方组件清单
 THIRD_PARTY_LICENSES.txt  模块里每个第三方组件的许可证全文，构建时由 `tools/collect-licenses.py` 收集
 ```
@@ -341,6 +341,7 @@ sessions/<会话 id>/
     summary.json          会话列表用的摘要（状态、最后时间、来源），由原文推出的缓存，记着读取时的原文长度；
                           长度不符即从原文重算（原文只追加），会话打开时列表直接用内存里的记录
     blobs/                截图、附件（截图到期删除，上下文中以文字占位代替）
+update/                   应用内更新（§9.1）：下载的 zip、安装日志 apply.log、失败结果 result；daemon 启动时清掉上次的残留
 ```
 
 - 密钥只写不读：App 只能设置或清除，读回时只得到掩码；诊断导出不含密钥。
@@ -494,6 +495,36 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
   不用 mermaid。App 新增 `androidx.webkit`，开工时取稳定版并固定。照搬的 chat-demo 文件在文件头注明来源和 MIT，
   chat-demo 与上述依赖的许可写进 `THIRD_PARTY_NOTICES.txt`。
 - 发布到公开仓库 `zephyr7030/HarnessGeek` 的 GitHub Releases；`module.prop` 的 `updateJson` 指向仓库内 `magisk/update.json`。
+  `update.json` 除 root 管理器读的 `version`、`versionCode`、`zipUrl`、`changelog` 外，还有发布 zip 的 `sha256`（§9.1 校验用）。
+
+### 9.1 应用内更新（2026-12-08，所有者批准）
+
+- 只有 `module.prop` 写了 `updateJson` 的模块（正式版）检查更新；调试版没有这一项，不查。地址必须是 HTTPS；
+  调试构建另外接受 `http://127.0.0.1:` 开头的地址，只为真机测试。
+- 检查：App 每次连上后台时请求 `update.check`，daemon 一小时内不重复读；`force` 立即重读。读到的 `versionCode`
+  比自己大才算有新版本。状态只在内存里，daemon 退出即清空，下次 App 打开时重新检查。
+- 状态（`update.status` 返回，变化时推全局事件 `update_changed`）：`idle`、`checking`、`available`、`downloading`
+  （附已收和总字节）、`ready`、`installing`、`failed`（附原因）；另有 `latest`（版本、更新记录地址）和 `now`。
+  `checking`、`downloading`、`ready`、`installing` 计入「工作」集合（原因 `update`，§2.1）。
+- 安装只在用户点「更新」后开始（`update.install`）：下载到数据根 `update/`，大小不超过 256MB，边下边算 SHA-256，
+  与 `update.json` 的 `sha256` 不符即删；再核对 zip 里 `module.prop` 的 `id` 是本模块、`versionCode` 与公告一致且更大，
+  `frontend.apk` 的签名证书（v3，没有则 v2 签名块里第一个签名者的第一张证书）与已安装 App 的相同。三项都过才进入 `ready`。
+  对 GitHub 的信任与 root 管理器自己的模块更新相同；签名本身由 Android 安装时验证。
+- `ready` 后等「工作」集合里除 `update` 和 App 请求外再无原因时安装；`now`（用户确认立即更新）不等，正在运行的对话、
+  任务和自动化随后台停止而中断。
+- 安装由模块里的 `update.sh` 完成，daemon 以单独的会话启动它（不随 daemon 停止），输出写 `update/apply.log`：
+  1. 交给 root 管理器自己的安装命令（KernelSU `/data/adb/ksud module install`、APatch `/data/adb/apd module install`、
+     Magisk `magisk --install-module`）。管理器照常把模块暂存到 `/data/adb/modules_update/<id>/`（下次开机生效）。
+     调用时带环境变量 `HARNESSGEEK_UPDATE=1`，`customize.sh` 见到就不装 App：`pm install` 把标准输入输出交给系统进程，
+     系统进程用不了管理器的管道，2026-12-08 KernelSU 真机上这样装会卡一分多钟后失败（`Failed transaction`）。
+  2. 停止 supervisor 和 daemon（与 `uninstall.sh` 共用 `stop.sh`）。
+  3. 用暂存目录逐项替换正在用的模块目录：新版本没有的项删除，管理器的标记（`disable`、`remove`、`update`、`skip_mount`）
+     和 `run/` 保留；复制时保留 SELinux 上下文。
+  4. 同步运行 `frontend.sh`，像开机时一样从模块目录装新 App，输入输出接 `/dev/null`（旧 App 随之被系统结束）。
+  5. 以 `service.sh` 重新启动后台；App 原本在前台时重新打开它。
+  - 中途失败写 `update/result`；已经停了后台的照样重新启动后台。新 daemon 启动时读到失败就以 `failed` 显示原因。
+    在第 5 步之前断电，下次开机由 root 管理器从暂存目录完成同一次更新，App 由开机时的 `frontend.sh` 安装。
+  - root 管理器会把这次安装当作「重启后生效」显示，直到下次开机；这期间后台和 App 已经是新版本。
 - 体积数据见 requirements.md §6。
 
 ## 10. 从继承代码中删除

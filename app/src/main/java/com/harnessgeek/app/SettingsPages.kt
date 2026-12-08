@@ -461,7 +461,15 @@ private fun Entry(title: String, supporting: String? = null, onClick: () -> Unit
 }
 
 @Composable
-fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (SettingsPage) -> Unit, back: () -> Unit) {
+fun SettingsHome(
+    viewModel: SettingsViewModel,
+    versionName: String,
+    update: UpdateStatus?,
+    installUpdate: (now: Boolean) -> Unit,
+    checkUpdate: () -> Unit,
+    open: (SettingsPage) -> Unit,
+    back: () -> Unit,
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.load() }
     val context = LocalContext.current
@@ -497,6 +505,7 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
             )
             Group(R.string.settings_group_about)
             Entry(stringResource(R.string.settings_version), versionName) { open(SettingsPage.About) }
+            if (update?.supported == true) UpdateEntry(update, installUpdate, checkUpdate, browse)
             Entry(stringResource(R.string.settings_licenses)) { open(SettingsPage.Licenses) }
             Entry(stringResource(R.string.settings_homepage), "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}") {
                 browse("https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}")
@@ -504,6 +513,66 @@ fun SettingsHome(viewModel: SettingsViewModel, versionName: String, open: (Setti
             Entry(stringResource(R.string.settings_support), stringResource(R.string.settings_support_detail)) { browse("https://ko-fi.com/zephyr7030") }
             Spacer(Modifier.padding(16.dp))
         }
+    }
+}
+
+/**
+ * The in-App update, shown only here (owner, 2026-12-08): what the backend knows of a newer
+ * release and how far installing it has come. Installing waits for running work unless the user
+ * chooses to stop it.
+ */
+@Composable
+private fun UpdateEntry(update: UpdateStatus, install: (now: Boolean) -> Unit, check: () -> Unit, browse: (String) -> Any) {
+    val context = LocalContext.current
+    var confirmNow by remember { mutableStateOf(false) }
+    val target = update.latestVersion?.let { stringResource(R.string.settings_update_to, it) }
+    val headline = target ?: stringResource(R.string.settings_update_check)
+    val supporting = when (update.phase) {
+        "checking" -> stringResource(R.string.settings_update_checking)
+        "available" -> stringResource(R.string.settings_update_restarts)
+        "downloading" -> stringResource(
+            R.string.settings_update_downloading,
+            update.total?.takeIf { it > 0 }?.let { "${update.received * 100 / it}%" }
+                ?: Formatter.formatShortFileSize(context, update.received),
+        )
+        "ready" -> stringResource(if (update.now) R.string.settings_update_installing else R.string.settings_update_waiting)
+        "installing" -> stringResource(R.string.settings_update_installing)
+        "failed" -> stringResource(
+            if (target != null) R.string.settings_update_failed else R.string.settings_update_check_failed,
+            update.error.orEmpty(),
+        )
+        else -> stringResource(R.string.settings_update_latest)
+    }
+    val onClick: (() -> Unit)? = when (update.phase) {
+        "idle" -> check
+        "available" -> ({ install(false) })
+        "failed" -> if (target != null) ({ install(false) }) else check
+        else -> null
+    }
+    ListItem(
+        headlineContent = { Text(headline) },
+        supportingContent = { Text(supporting) },
+        trailingContent = when {
+            update.phase == "ready" && !update.now -> ({ TextButton(onClick = { confirmNow = true }) { Text(stringResource(R.string.settings_update_now)) } })
+            update.phase == "available" && update.changelog != null ->
+                ({ TextButton(onClick = { browse(update.changelog) }) { Text(stringResource(R.string.settings_update_changelog)) } })
+            else -> null
+        },
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    )
+    if (confirmNow) {
+        AlertDialog(
+            onDismissRequest = { confirmNow = false },
+            title = { Text(stringResource(R.string.settings_update_now_title)) },
+            text = { Text(stringResource(R.string.settings_update_now_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmNow = false
+                    install(true)
+                }) { Text(stringResource(R.string.settings_update_now)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmNow = false }) { Text(stringResource(R.string.action_cancel)) } },
+        )
     }
 }
 

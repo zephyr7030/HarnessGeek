@@ -12,6 +12,7 @@ use crate::{
     reverse_frontend::ReverseFrontend,
     session_notifications::{NoticeQueue, grant_frontend_permission},
     unix_transport::connect_abstract,
+    update::Updater,
     wake_lock::WakeLock,
 };
 use agent::{
@@ -143,6 +144,7 @@ struct Daemon {
     frontend_connected: AtomicBool,
     pusher: Arc<Pusher>,
     agent: OnceLock<Arc<AgentHost>>,
+    update: OnceLock<Arc<Updater>>,
 }
 
 struct HostSlot {
@@ -209,6 +211,7 @@ impl Daemon {
             frontend_connected: AtomicBool::new(false),
             pusher,
             agent: OnceLock::new(),
+            update: OnceLock::new(),
         })
     }
 
@@ -248,6 +251,21 @@ impl Daemon {
             }),
         )?;
         let _ = self.agent.set(Arc::clone(&agent));
+        let updated = Arc::downgrade(&self);
+        let _ = self.update.set(Updater::new(
+            &self.module_root,
+            &self.base,
+            self.identity.module_id,
+            Box::new(move || {
+                let Some(daemon) = updated.upgrade() else {
+                    return;
+                };
+                if let (Some(agent), Some(update)) = (daemon.agent.get(), daemon.update.get()) {
+                    agent.emit_global("update_changed", update.status());
+                }
+                daemon.pusher.lifecycle_changed();
+            }),
+        ));
         let mut idle = IdlePeriod::default();
         let mut last_lifecycle: Option<LifecycleSnapshot> = None;
         let mut ready = false;
@@ -275,6 +293,13 @@ impl Daemon {
             let alarm_processed = self.alarm.take_processed()
                 || (!alarm_available && self.alarm.acknowledge_unhandled());
             let (revision, lifecycle, grace) = self.lifecycle_activity();
+            if let Some(update) = self.update.get() {
+                let others_idle = lifecycle
+                    .reasons
+                    .iter()
+                    .all(|reason| matches!(*reason, "update" | "frontend_request"));
+                update.apply_if_due(others_idle, self.pusher.frontend_visible());
+            }
             wake_lock.set(!lifecycle.reasons.is_empty());
             if last_lifecycle.as_ref() != Some(&lifecycle) {
                 eprintln!(
@@ -330,6 +355,9 @@ impl Daemon {
         }
         if let Some(agent) = self.agent.get() {
             agent.activity_reasons(&mut reasons);
+        }
+        if self.update.get().is_some_and(|update| update.busy()) {
+            reasons.push("update");
         }
         let (revision, snapshot) = resolve_lifecycle_activity(
             frontend.visible,
@@ -620,6 +648,22 @@ impl Daemon {
             "stranded_executions" => persistence::stranded_execution_count(&self.base)
                 .map(|count| json!({"count": count})),
             "clear_stranded_executions" => Ok(self.clear_stranded_executions()),
+            "update.status" | "update.check" | "update.install" => self.update.get().map_or_else(
+                || {
+                    Err(DomainError::new(
+                        ErrorCode::CapabilityUnavailable,
+                        "the updater is not ready",
+                    ))
+                },
+                |update| {
+                    match operation {
+                        "update.check" => update.check(payload["force"] == true),
+                        "update.install" => update.install(payload["now"] == true)?,
+                        _ => {}
+                    }
+                    Ok(update.status())
+                },
+            ),
             _ => Err(DomainError::new(
                 ErrorCode::ProtocolIncompatible,
                 "unknown frontend operation",

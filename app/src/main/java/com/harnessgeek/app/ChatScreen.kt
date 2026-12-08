@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.Badge
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
@@ -246,6 +247,7 @@ fun noModelTexts(): (NoModelReason) -> String {
 @Composable
 fun ChatRoute(
     viewModel: ChatViewModel,
+    updatePending: Boolean,
     openSettings: () -> Unit,
     openProviders: () -> Unit,
     openDiff: (List<Long>) -> Unit,
@@ -292,6 +294,7 @@ fun ChatRoute(
                 rename = viewModel::rename,
                 compact = { id -> viewModel.compact(id, compactStarted, compactDone) },
                 delete = viewModel::delete,
+                updatePending = updatePending,
                 openSettings = openSettings,
             )
         }
@@ -1360,6 +1363,7 @@ private fun Drawer(
     rename: (String, String, (Boolean) -> Unit) -> Unit,
     compact: (String) -> Unit,
     delete: (String) -> Unit,
+    updatePending: Boolean,
     openSettings: () -> Unit,
 ) {
     var revealed by remember { mutableStateOf<String?>(null) }
@@ -1484,6 +1488,11 @@ private fun Drawer(
             Icon(Icons.Outlined.Settings, null)
             Spacer(Modifier.width(12.dp))
             Text(stringResource(R.string.settings_title))
+            // A newer release waits in Settings, the only place that offers it (owner, 2026-12-08).
+            if (updatePending) {
+                Spacer(Modifier.width(8.dp))
+                Badge()
+            }
         }
     }
     deleting?.let { session ->

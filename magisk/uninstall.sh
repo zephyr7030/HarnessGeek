@@ -2,34 +2,7 @@
 MODDIR=${0%/*}
 MODID=${MODDIR##*/}
 
-stop_module_binary() {
-    name="$1"
-    target="$MODDIR/bin/$name"
-    matched=""
-    for pid in $(pidof "$name" 2>/dev/null); do
-        exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
-        case "$exe" in
-            "$target"|"$target (deleted)")
-                kill "$pid" 2>/dev/null
-                matched="$matched $pid"
-                ;;
-        esac
-    done
-    [ -n "$matched" ] || return 0
-    tries=0
-    while [ "$tries" -lt 20 ]; do
-        alive=""
-        for pid in $matched; do
-            [ -d "/proc/$pid" ] && alive="$alive $pid"
-        done
-        [ -n "$alive" ] || return 0
-        sleep 0.1
-        tries=$((tries + 1))
-    done
-    for pid in $matched; do
-        [ -d "/proc/$pid" ] && kill -9 "$pid" 2>/dev/null
-    done
-}
+. "$MODDIR/stop.sh"
 
 # Stop the supervisor first so it cannot respawn the daemon during teardown.
 stop_module_binary harnessgeek-supervisor

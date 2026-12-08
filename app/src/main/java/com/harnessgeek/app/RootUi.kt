@@ -78,6 +78,7 @@ fun RootUi(
 ) {
     val state by root.state.collectAsStateWithLifecycle()
     val requestedSession by notificationSession.collectAsStateWithLifecycle()
+    val update by root.update.collectAsStateWithLifecycle()
     HarnessGeekTheme(isSystemInDarkTheme()) {
         val backStack = rememberNavBackStack(Chat)
         // Every way back (button, system back, predictive back) comes here; changes made in
@@ -141,6 +142,7 @@ fun RootUi(
                     }
                     ChatRoute(
                         viewModel = chat,
+                        updatePending = update?.pending == true,
                         openSettings = { backStack.add(Settings) },
                         openProviders = {
                             backStack.add(Settings)
@@ -150,7 +152,15 @@ fun RootUi(
                     )
                 }
                 entry<Settings> {
-                    SettingsHome(settings, graph.versionName, open = { backStack.add(SettingsSub(it)) }, back = back)
+                    SettingsHome(
+                        settings,
+                        graph.versionName,
+                        update = update,
+                        installUpdate = root::installUpdate,
+                        checkUpdate = root::checkUpdate,
+                        open = { backStack.add(SettingsSub(it)) },
+                        back = back,
+                    )
                 }
                 entry<SettingsSub> { key ->
                     when (key.page) {

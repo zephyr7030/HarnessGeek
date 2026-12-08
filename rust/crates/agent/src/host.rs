@@ -397,7 +397,7 @@ impl AgentHost {
         self.emit_global("sessions_changed", json!({}));
     }
 
-    pub(crate) fn emit_global(&self, event: &str, payload: Value) {
+    pub fn emit_global(&self, event: &str, payload: Value) {
         let seq = self.global_seq.fetch_add(1, Ordering::AcqRel) + 1;
         self.events.emit(None, seq, event, payload);
     }

@@ -26,8 +26,9 @@ set_perm "$MODPATH/bin/harnessgeek-exec-guard" 0 0 0755
 set_perm_recursive "$MODPATH/framework" 0 0 0755 0644
 
 # The module and its frontend are one product: the frontend is installed with the module, or at the
-# first boot that can install packages when this installer cannot.
-if [ -f "$MODPATH/frontend.apk" ]; then
+# first boot that can install packages when this installer cannot. An in-App update installs it
+# itself once the module is live (update.sh).
+if [ -f "$MODPATH/frontend.apk" ] && [ -z "$HARNESSGEEK_UPDATE" ]; then
     ui_print "- Installing the HarnessGeek app"
     if [ "$BOOTMODE" = "true" ] && sh "$MODPATH/frontend.sh"; then
         ui_print "- The app is installed"

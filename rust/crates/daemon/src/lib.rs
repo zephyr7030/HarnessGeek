@@ -540,6 +540,12 @@ mod magisk_host;
 #[cfg(unix)]
 mod recycle;
 
+#[cfg(any(unix, test))]
+mod apk_cert;
+
+#[cfg(unix)]
+mod update;
+
 #[cfg(unix)]
 mod device_facts;
 
