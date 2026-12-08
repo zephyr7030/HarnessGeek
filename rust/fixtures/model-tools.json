@@ -1,0 +1,3634 @@
+{
+  "describe": {
+    "automation": {
+      "call_as": {
+        "action": "ACTION",
+        "input": "an object matching the schema below"
+      },
+      "inputs": {
+        "delete": {
+          "$defs": {
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "automation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "expected_revision": {
+              "description": "Current revision from automation.get or automation.list. Read again after a revision conflict.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "automation_id",
+            "expected_revision"
+          ],
+          "type": "object"
+        },
+        "get": {
+          "$defs": {
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "automation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "history_limit": {
+              "default": 20,
+              "format": "uint32",
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "automation_id"
+          ],
+          "type": "object"
+        },
+        "list": {
+          "additionalProperties": false,
+          "properties": {
+            "limit": {
+              "default": 100,
+              "format": "uint32",
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "run": {
+          "$defs": {
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "automation_id": {
+              "$ref": "#/$defs/UuidV4"
+            }
+          },
+          "required": [
+            "automation_id"
+          ],
+          "type": "object"
+        },
+        "save": {
+          "$defs": {
+            "AndroidClipboardInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "read",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "write",
+                      "type": "string"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "clear",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "AndroidLaunchInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "package",
+                      "type": "string"
+                    },
+                    "package_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "package_name"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "class_name": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "const": "component",
+                      "type": "string"
+                    },
+                    "package_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "package_name",
+                    "class_name"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "AutomationAction": {
+              "oneOf": [
+                {
+                  "oneOf": [
+                    {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "manage",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/FilesystemManageInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "download",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/FilesystemDownloadInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "properties": {
+                        "tool": {
+                          "const": "filesystem",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tool"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "run",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/CommandRunInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "properties": {
+                        "tool": {
+                          "const": "command",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tool"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "diagnose",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/NetworkDiagnoseInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "properties": {
+                        "tool": {
+                          "const": "network",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tool"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "interact",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/VisualInteractInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "description": "Observes the screen when the step runs, finds the first node that matches, and acts on it\nthrough that fresh observation, so a saved Automation never holds a stale reference.",
+                          "properties": {
+                            "action": {
+                              "const": "element",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/AutomationElementInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "properties": {
+                        "tool": {
+                          "const": "visual",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tool"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "launch",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/AndroidLaunchInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
+                            "action": {
+                              "const": "clipboard",
+                              "type": "string"
+                            },
+                            "args": {
+                              "$ref": "#/$defs/AndroidClipboardInput"
+                            }
+                          },
+                          "required": [
+                            "action",
+                            "args"
+                          ],
+                          "type": "object"
+                        }
+                      ],
+                      "properties": {
+                        "tool": {
+                          "const": "android",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tool"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "properties": {
+                    "on_failure": {
+                      "$ref": "#/$defs/AutomationStepFailure",
+                      "description": "`stop` (default) ends the execution as failed; `continue` records the failure for a\nlater `result` condition and goes on."
+                    },
+                    "type": {
+                      "const": "call",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object",
+                  "unevaluatedProperties": false
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agent": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "agent",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "agent",
+                    "prompt"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "children": {
+                      "items": {
+                        "$ref": "#/$defs/AutomationAction"
+                      },
+                      "maxItems": 64,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "sequence",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "children"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "condition": {
+                      "$ref": "#/$defs/AutomationCondition"
+                    },
+                    "else": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/AutomationAction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "then": {
+                      "$ref": "#/$defs/AutomationAction"
+                    },
+                    "type": {
+                      "const": "conditional",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "condition",
+                    "then"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "action": {
+                      "$ref": "#/$defs/AutomationAction"
+                    },
+                    "count": {
+                      "format": "uint32",
+                      "maximum": 1000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "delay_ms": {
+                      "default": 0,
+                      "format": "uint64",
+                      "maximum": 86400000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "repeat",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "count",
+                    "action"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "duration_ms": {
+                      "format": "uint64",
+                      "maximum": 86400000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "delay",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "duration_ms"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "set_state",
+                      "type": "string"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/ScalarValue"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "key",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "description": "Returned for stored definitions only. Replace the old node targets before saving or running.",
+                  "properties": {
+                    "original_action": true,
+                    "type": {
+                      "const": "legacy_visual",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "original_action"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "AutomationCondition": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "operator": {
+                  "$ref": "#/$defs/ConditionOperator"
+                },
+                "source": {
+                  "$ref": "#/$defs/ConditionSource"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ScalarValue"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "source",
+                "key",
+                "operator"
+              ],
+              "type": "object"
+            },
+            "AutomationCreateInput": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "$ref": "#/$defs/AutomationAction"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "trigger": {
+                  "$ref": "#/$defs/AutomationTrigger"
+                }
+              },
+              "required": [
+                "name",
+                "enabled",
+                "trigger",
+                "action"
+              ],
+              "type": "object"
+            },
+            "AutomationElementInput": {
+              "additionalProperties": false,
+              "properties": {
+                "by": {
+                  "$ref": "#/$defs/ElementMatch",
+                  "description": "`text` and `description` match exactly, `text_contains` matches part of the text or the\ndescription, and `resource_id` matches the full id or the part after `:id/`."
+                },
+                "operation": {
+                  "$ref": "#/$defs/ElementOperation"
+                },
+                "text": {
+                  "description": "The text to enter; required for `operation: text` and rejected otherwise.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "value": {
+                  "maxLength": 1024,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "wait_ms": {
+                  "default": 10000,
+                  "description": "How long to keep observing for the element before the step fails with NOT_FOUND.",
+                  "format": "uint64",
+                  "maximum": 60000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "operation",
+                "by",
+                "value"
+              ],
+              "type": "object"
+            },
+            "AutomationSaveInput": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutomationCreateInput"
+                },
+                {
+                  "$ref": "#/$defs/AutomationUpdateInput"
+                }
+              ]
+            },
+            "AutomationStepFailure": {
+              "enum": [
+                "stop",
+                "continue"
+              ],
+              "type": "string"
+            },
+            "AutomationTrigger": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "at",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "every_ms": {
+                      "format": "uint64",
+                      "maximum": 2592000000,
+                      "minimum": 60000,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "interval",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "every_ms"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "rrule": {
+                      "type": "string"
+                    },
+                    "timezone": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "rrule",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "rrule",
+                    "timezone"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "match": {
+                      "additionalProperties": {
+                        "$ref": "#/$defs/ScalarValue"
+                      },
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "event",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "AutomationUpdateInput": {
+              "additionalProperties": false,
+              "properties": {
+                "action": {
+                  "$ref": "#/$defs/AutomationAction"
+                },
+                "automation_id": {
+                  "$ref": "#/$defs/UuidV4"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "expected_revision": {
+                  "description": "Current revision from automation.get or automation.list. Read again after a revision conflict.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "trigger": {
+                  "$ref": "#/$defs/AutomationTrigger"
+                }
+              },
+              "required": [
+                "automation_id",
+                "expected_revision",
+                "name",
+                "enabled",
+                "trigger",
+                "action"
+              ],
+              "type": "object"
+            },
+            "CommandRunInput": {
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+                  "type": "string"
+                },
+                "cwd": {
+                  "description": "An absolute working directory, at most 4096 bytes of UTF-8.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "max_output_bytes": {
+                  "default": 65536,
+                  "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
+                  "format": "uint64",
+                  "maximum": 1048576,
+                  "minimum": 1024,
+                  "type": "integer"
+                },
+                "stdin": {
+                  "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "default": 30000,
+                  "description": "The deadline in milliseconds, 30000 unless set: at most 150000 for app and shell and\n3600000 for root. At the deadline the command and every process it started are stopped.",
+                  "format": "uint64",
+                  "maximum": 3600000,
+                  "minimum": 1000,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "command"
+              ],
+              "type": "object"
+            },
+            "ConditionOperator": {
+              "enum": [
+                "equals",
+                "not_equals",
+                "greater_than",
+                "less_than",
+                "exists"
+              ],
+              "type": "string"
+            },
+            "ConditionSource": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "state",
+                    "trigger"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "result",
+                  "description": "The outcome of the Call visited last in this execution: `succeeded`, `error_code` when it\nfailed, and `exit_code` when it ran a command.",
+                  "type": "string"
+                }
+              ]
+            },
+            "DnsRecordType": {
+              "enum": [
+                "A",
+                "AAAA"
+              ],
+              "type": "string"
+            },
+            "ElementMatch": {
+              "enum": [
+                "text",
+                "text_contains",
+                "description",
+                "resource_id"
+              ],
+              "type": "string"
+            },
+            "ElementOperation": {
+              "enum": [
+                "tap",
+                "long_press",
+                "text"
+              ],
+              "type": "string"
+            },
+            "FileTarget": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "$ref": "#/$defs/FileTargetType"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "type": "object"
+            },
+            "FileTargetType": {
+              "enum": [
+                "path",
+                "content_uri"
+              ],
+              "type": "string"
+            },
+            "FilesystemDownloadInput": {
+              "additionalProperties": false,
+              "properties": {
+                "destination": {
+                  "$ref": "#/$defs/FileTarget"
+                },
+                "overwrite": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "timeout_ms": {
+                  "default": 120000,
+                  "format": "uint64",
+                  "maximum": 3600000,
+                  "minimum": 1000,
+                  "type": "integer"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url",
+                "destination"
+              ],
+              "type": "object"
+            },
+            "FilesystemManageInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "mkdir",
+                      "type": "string"
+                    },
+                    "parents": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "target": {
+                      "$ref": "#/$defs/FileTarget"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "target"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "destination": {
+                      "$ref": "#/$defs/FileTarget"
+                    },
+                    "operation": {
+                      "const": "copy",
+                      "type": "string"
+                    },
+                    "overwrite": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "recursive": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "$ref": "#/$defs/FileTarget"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "source",
+                    "destination"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "destination": {
+                      "$ref": "#/$defs/FileTarget"
+                    },
+                    "operation": {
+                      "const": "move",
+                      "type": "string"
+                    },
+                    "overwrite": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "recursive": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "source": {
+                      "$ref": "#/$defs/FileTarget"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "source",
+                    "destination"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "operation": {
+                      "const": "delete",
+                      "type": "string"
+                    },
+                    "recursive": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "target": {
+                      "$ref": "#/$defs/FileTarget"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "target"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "NetworkDiagnoseInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "test": {
+                      "const": "connectivity",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "record_type": {
+                      "$ref": "#/$defs/DnsRecordType",
+                      "default": "A"
+                    },
+                    "test": {
+                      "const": "dns",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "test": {
+                      "const": "tcp",
+                      "type": "string"
+                    },
+                    "timeout_ms": {
+                      "default": 5000,
+                      "format": "uint64",
+                      "maximum": 60000,
+                      "minimum": 100,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "host",
+                    "port"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "default": 443,
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "server_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "test": {
+                      "const": "tls",
+                      "type": "string"
+                    },
+                    "timeout_ms": {
+                      "default": 5000,
+                      "format": "uint64",
+                      "maximum": 60000,
+                      "minimum": 100,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "host"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "destination_ip": {
+                      "type": "string"
+                    },
+                    "test": {
+                      "const": "route",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "destination_ip"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "ScalarValue": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "format": "int64",
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "VisualInteractInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "observation_id": {
+                      "$ref": "#/$defs/UuidV4",
+                      "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                    },
+                    "operation": {
+                      "const": "tap",
+                      "type": "string"
+                    },
+                    "x": {
+                      "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "observation_id",
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "observation_id": {
+                      "$ref": "#/$defs/UuidV4",
+                      "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                    },
+                    "operation": {
+                      "const": "long_press",
+                      "type": "string"
+                    },
+                    "x": {
+                      "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "y": {
+                      "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "observation_id",
+                    "x",
+                    "y"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "duration_ms": {
+                      "default": 300,
+                      "format": "uint64",
+                      "maximum": 10000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "from_x": {
+                      "description": "Horizontal coordinate in native display pixels.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "from_y": {
+                      "description": "Vertical coordinate in native display pixels.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "observation_id": {
+                      "$ref": "#/$defs/UuidV4",
+                      "description": "Identifier from the observation used to choose the swipe coordinates."
+                    },
+                    "operation": {
+                      "const": "swipe",
+                      "type": "string"
+                    },
+                    "to_x": {
+                      "description": "Horizontal coordinate in native display pixels.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "to_y": {
+                      "description": "Vertical coordinate in native display pixels.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "observation_id",
+                    "from_x",
+                    "from_y",
+                    "to_x",
+                    "to_y"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "observation_id": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/UuidV4"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one."
+                    },
+                    "operation": {
+                      "const": "text",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "Text to enter.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "text"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key_code": {
+                      "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "meta_state": {
+                      "default": 0,
+                      "format": "int32",
+                      "type": "integer"
+                    },
+                    "observation_id": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/UuidV4"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one."
+                    },
+                    "operation": {
+                      "const": "key",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "key_code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutomationSaveInput"
+            }
+          ]
+        },
+        "set_enabled": {
+          "$defs": {
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "automation_id": {
+              "$ref": "#/$defs/UuidV4"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "expected_revision": {
+              "description": "Current revision from automation.get or automation.list. Read again after a revision conflict.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "automation_id",
+            "enabled",
+            "expected_revision"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    "network": {
+      "call_as": {
+        "action": "ACTION",
+        "input": "an object matching the schema below"
+      },
+      "inputs": {
+        "capture": {
+          "$defs": {
+            "FileTarget": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "$ref": "#/$defs/FileTargetType"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "type": "object"
+            },
+            "FileTargetType": {
+              "enum": [
+                "path",
+                "content_uri"
+              ],
+              "type": "string"
+            },
+            "NetworkCaptureInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "filter": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "interface": {
+                      "type": "string"
+                    },
+                    "max_bytes": {
+                      "default": 67108864,
+                      "format": "uint64",
+                      "maximum": 268435456,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "max_duration_ms": {
+                      "default": 60000,
+                      "format": "uint64",
+                      "maximum": 3600000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "max_packets": {
+                      "default": 10000,
+                      "format": "uint64",
+                      "maximum": 1000000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "operation": {
+                      "const": "start",
+                      "type": "string"
+                    },
+                    "persist_to": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/FileTarget"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "interface"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "capture_id": {
+                      "$ref": "#/$defs/UuidV4"
+                    },
+                    "operation": {
+                      "const": "stop",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "capture_id"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "$ref": "#/$defs/FileTarget"
+                    },
+                    "include_payload": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "max_packets": {
+                      "default": 200,
+                      "format": "uint32",
+                      "maximum": 5000,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "offset_packet": {
+                      "default": 0,
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "operation": {
+                      "const": "read",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "file"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "UuidV4": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkCaptureInput"
+            }
+          ]
+        },
+        "diagnose": {
+          "$defs": {
+            "DnsRecordType": {
+              "enum": [
+                "A",
+                "AAAA"
+              ],
+              "type": "string"
+            },
+            "NetworkDiagnoseInput": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "test": {
+                      "const": "connectivity",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "record_type": {
+                      "$ref": "#/$defs/DnsRecordType",
+                      "default": "A"
+                    },
+                    "test": {
+                      "const": "dns",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "test": {
+                      "const": "tcp",
+                      "type": "string"
+                    },
+                    "timeout_ms": {
+                      "default": 5000,
+                      "format": "uint64",
+                      "maximum": 60000,
+                      "minimum": 100,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "host",
+                    "port"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "host": {
+                      "type": "string"
+                    },
+                    "port": {
+                      "default": 443,
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "server_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "test": {
+                      "const": "tls",
+                      "type": "string"
+                    },
+                    "timeout_ms": {
+                      "default": 5000,
+                      "format": "uint64",
+                      "maximum": 60000,
+                      "minimum": 100,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "host"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "destination_ip": {
+                      "type": "string"
+                    },
+                    "test": {
+                      "const": "route",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "test",
+                    "destination_ip"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkDiagnoseInput"
+            }
+          ]
+        },
+        "inspect": {
+          "$defs": {
+            "NetworkScope": {
+              "enum": [
+                "interfaces",
+                "routes",
+                "dns",
+                "sockets",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "max_entries": {
+              "default": 200,
+              "format": "uint32",
+              "maximum": 5000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "scope": {
+              "$ref": "#/$defs/NetworkScope"
+            }
+          },
+          "required": [
+            "scope"
+          ],
+          "type": "object"
+        },
+        "packet": {
+          "$defs": {
+            "EthernetBuild": {
+              "additionalProperties": false,
+              "properties": {
+                "dst_mac": {
+                  "type": "string"
+                },
+                "src_mac": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "src_mac",
+                "dst_mac"
+              ],
+              "type": "object"
+            },
+            "FileTarget": {
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "$ref": "#/$defs/FileTargetType"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "type": "object"
+            },
+            "FileTargetType": {
+              "enum": [
+                "path",
+                "content_uri"
+              ],
+              "type": "string"
+            },
+            "NetworkBuild": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dont_fragment": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "dst": {
+                      "type": "string"
+                    },
+                    "identification": {
+                      "default": 0,
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "src": {
+                      "type": "string"
+                    },
+                    "ttl": {
+                      "default": 64,
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "ipv4",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "src",
+                    "dst"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dst": {
+                      "type": "string"
+                    },
+                    "hop_limit": {
+                      "default": 64,
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "src": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "ipv6",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "src",
+                    "dst"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "NetworkPacketInput": {
+              "oneOf": [
+                {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "raw_base64": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "raw_base64"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "packet_file": {
+                          "$ref": "#/$defs/FileTarget"
+                        }
+                      },
+                      "required": [
+                        "packet_file"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "capture_file": {
+                          "$ref": "#/$defs/FileTarget"
+                        },
+                        "index": {
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "capture_file",
+                        "index"
+                      ],
+                      "type": "object"
+                    }
+                  ],
+                  "properties": {
+                    "operation": {
+                      "const": "decode",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "operation"
+                  ],
+                  "type": "object",
+                  "unevaluatedProperties": false
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "ethernet": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/EthernetBuild"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "network": {
+                      "$ref": "#/$defs/NetworkBuild"
+                    },
+                    "operation": {
+                      "const": "build",
+                      "type": "string"
+                    },
+                    "payload_base64": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "transport": {
+                      "$ref": "#/$defs/TransportBuild"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "network",
+                    "transport"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "count": {
+                      "default": 1,
+                      "format": "uint32",
+                      "maximum": 100,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "interface": {
+                      "type": "string"
+                    },
+                    "interval_ms": {
+                      "default": 0,
+                      "format": "uint64",
+                      "maximum": 60000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "operation": {
+                      "const": "inject",
+                      "type": "string"
+                    },
+                    "packet": {
+                      "$ref": "#/$defs/PacketSource"
+                    }
+                  },
+                  "required": [
+                    "operation",
+                    "interface",
+                    "packet"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "PacketSource": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "raw_base64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "raw_base64"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "packet_file": {
+                      "$ref": "#/$defs/FileTarget"
+                    }
+                  },
+                  "required": [
+                    "packet_file"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "TransportBuild": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "acknowledgement": {
+                      "default": 0,
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "dst_port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "flags": {
+                      "default": [],
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 8,
+                      "type": "array"
+                    },
+                    "sequence": {
+                      "default": 0,
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "src_port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "tcp",
+                      "type": "string"
+                    },
+                    "window": {
+                      "default": 65535,
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "src_port",
+                    "dst_port"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "dst_port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "src_port": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "udp",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "src_port",
+                    "dst_port"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "icmp_type": {
+                      "format": "uint8",
+                      "maximum": 255,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": {
+                      "const": "icmp",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "icmp_type",
+                    "code"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NetworkPacketInput"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "tools": [
+    {
+      "description": "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: text or base64; page with offset until truncated is false. write: create a new file, replace a whole file, or edit exact text (prefer edit for changes; writes are shown to the user as a diff). manage: move, copy, delete, mkdir (modes and owners: use a command). download: fetch a URL to a file as a background task.",
+      "input_schema": {
+        "$defs": {
+          "DataEncoding": {
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "type": "string"
+          },
+          "FileTarget": {
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "$ref": "#/$defs/FileTargetType"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          "FileTargetType": {
+            "enum": [
+              "path",
+              "content_uri"
+            ],
+            "type": "string"
+          },
+          "FilesystemDownloadInput": {
+            "additionalProperties": false,
+            "properties": {
+              "destination": {
+                "$ref": "#/$defs/FileTarget"
+              },
+              "overwrite": {
+                "default": false,
+                "type": "boolean"
+              },
+              "timeout_ms": {
+                "default": 120000,
+                "format": "uint64",
+                "maximum": 3600000,
+                "minimum": 1000,
+                "type": "integer"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "destination"
+            ],
+            "type": "object"
+          },
+          "FilesystemInspectInput": {
+            "additionalProperties": false,
+            "properties": {
+              "max_depth": {
+                "default": 1,
+                "format": "uint32",
+                "maximum": 16,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_entries": {
+                "default": 200,
+                "format": "uint32",
+                "maximum": 5000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "recursive": {
+                "default": false,
+                "type": "boolean"
+              },
+              "target": {
+                "$ref": "#/$defs/FileTarget"
+              }
+            },
+            "required": [
+              "target"
+            ],
+            "type": "object"
+          },
+          "FilesystemManageInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "mkdir",
+                    "type": "string"
+                  },
+                  "parents": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "target"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "destination": {
+                    "$ref": "#/$defs/FileTarget"
+                  },
+                  "operation": {
+                    "const": "copy",
+                    "type": "string"
+                  },
+                  "overwrite": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "recursive": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "source",
+                  "destination"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "destination": {
+                    "$ref": "#/$defs/FileTarget"
+                  },
+                  "operation": {
+                    "const": "move",
+                    "type": "string"
+                  },
+                  "overwrite": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "recursive": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "source",
+                  "destination"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "delete",
+                    "type": "string"
+                  },
+                  "recursive": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "target"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "FilesystemReadInput": {
+            "additionalProperties": false,
+            "properties": {
+              "encoding": {
+                "$ref": "#/$defs/DataEncoding",
+                "default": "utf8",
+                "description": "UTF-8 pages start and end at character boundaries. Use base64 for binary files."
+              },
+              "max_bytes": {
+                "default": 65536,
+                "description": "Maximum source bytes returned in this page.",
+                "format": "uint64",
+                "maximum": 1048576,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Byte offset in the source. Use next_offset from the previous page to continue.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "$ref": "#/$defs/FileTarget"
+              }
+            },
+            "required": [
+              "target"
+            ],
+            "type": "object"
+          },
+          "FilesystemWriteInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "encoding": {
+                    "$ref": "#/$defs/DataEncoding",
+                    "default": "utf8"
+                  },
+                  "mode": {
+                    "const": "create",
+                    "type": "string"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "target",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "encoding": {
+                    "$ref": "#/$defs/DataEncoding",
+                    "default": "utf8"
+                  },
+                  "mode": {
+                    "const": "replace",
+                    "type": "string"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "target",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "const": "edit",
+                    "type": "string"
+                  },
+                  "replacements": {
+                    "items": {
+                      "$ref": "#/$defs/Replacement"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/FileTarget"
+                  }
+                },
+                "required": [
+                  "mode",
+                  "target",
+                  "replacements"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Replacement": {
+            "additionalProperties": false,
+            "properties": {
+              "new": {
+                "type": "string"
+              },
+              "old": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "old",
+              "new"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "inspect",
+              "read",
+              "write",
+              "manage",
+              "download"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/FilesystemInspectInput"
+              },
+              {
+                "$ref": "#/$defs/FilesystemReadInput"
+              },
+              {
+                "$ref": "#/$defs/FilesystemWriteInput"
+              },
+              {
+                "$ref": "#/$defs/FilesystemManageInput"
+              },
+              {
+                "$ref": "#/$defs/FilesystemDownloadInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "filesystem"
+    },
+    {
+      "description": "Run a shell command as root (sh). Waits for the result up to the foreground limit; a command still running after that continues as a background task and its task_id is returned: follow it with task_control, never start it again. No interactive input.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+            "type": "string"
+          },
+          "cwd": {
+            "description": "An absolute working directory, at most 4096 bytes of UTF-8.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_output_bytes": {
+            "default": 65536,
+            "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
+            "format": "uint64",
+            "maximum": 1048576,
+            "minimum": 1024,
+            "type": "integer"
+          },
+          "stdin": {
+            "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout_ms": {
+            "default": 3600000,
+            "description": "Hard deadline in milliseconds, 3600000 (one hour) unless set; at the deadline the command and everything it started are stopped.",
+            "format": "uint64",
+            "maximum": 3600000,
+            "minimum": 1000,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
+      "name": "command"
+    },
+    {
+      "description": "The screen. observe: UI nodes with text, description, id or an action (layout-only nodes are left out and counted), bounds as [left, top, right, bottom], flags only when set; and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or long_press using observation_id, x, y (bounds center from the latest observation), swipe using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; include observation_id), or press keys; observe again afterwards to confirm.",
+      "input_schema": {
+        "$defs": {
+          "Region": {
+            "additionalProperties": false,
+            "properties": {
+              "height": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "x": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "width",
+              "height"
+            ],
+            "type": "object"
+          },
+          "UuidV4": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "VisualInteractInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "observation_id": {
+                    "$ref": "#/$defs/UuidV4",
+                    "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                  },
+                  "operation": {
+                    "const": "tap",
+                    "type": "string"
+                  },
+                  "x": {
+                    "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "y": {
+                    "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "observation_id",
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "observation_id": {
+                    "$ref": "#/$defs/UuidV4",
+                    "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                  },
+                  "operation": {
+                    "const": "long_press",
+                    "type": "string"
+                  },
+                  "x": {
+                    "description": "Horizontal coordinate in native display pixels: 0 <= x < display.width.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "y": {
+                    "description": "Vertical coordinate in native display pixels: 0 <= y < display.height.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "observation_id",
+                  "x",
+                  "y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "duration_ms": {
+                    "default": 300,
+                    "format": "uint64",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "from_x": {
+                    "description": "Horizontal coordinate in native display pixels.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "from_y": {
+                    "description": "Vertical coordinate in native display pixels.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "observation_id": {
+                    "$ref": "#/$defs/UuidV4",
+                    "description": "Identifier from the observation used to choose the swipe coordinates."
+                  },
+                  "operation": {
+                    "const": "swipe",
+                    "type": "string"
+                  },
+                  "to_x": {
+                    "description": "Horizontal coordinate in native display pixels.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "to_y": {
+                    "description": "Vertical coordinate in native display pixels.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "observation_id",
+                  "from_x",
+                  "from_y",
+                  "to_x",
+                  "to_y"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "observation_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/UuidV4"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one."
+                  },
+                  "operation": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "text": {
+                    "description": "Text to enter.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "key_code": {
+                    "description": "Android key code; 4 is Back and 224 is Wake Up.",
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "meta_state": {
+                    "default": 0,
+                    "format": "int32",
+                    "type": "integer"
+                  },
+                  "observation_id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/UuidV4"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one."
+                  },
+                  "operation": {
+                    "const": "key",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "key_code"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "VisualObserveInput": {
+            "additionalProperties": false,
+            "properties": {
+              "include_image": {
+                "default": true,
+                "description": "Request a screenshot; an available one is returned as an image.",
+                "type": "boolean"
+              },
+              "include_nodes": {
+                "default": true,
+                "description": "Request UI hierarchy nodes. Set false for screenshot-only control.",
+                "type": "boolean"
+              },
+              "max_nodes": {
+                "default": 500,
+                "description": "Maximum number of returned UI nodes when include_nodes is true.",
+                "format": "uint32",
+                "maximum": 5000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "VisualViewInput": {
+            "anyOf": [
+              {
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "content_uri": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "content_uri"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "image_ref": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "image_ref"
+                ],
+                "type": "object"
+              }
+            ],
+            "properties": {
+              "region": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Region"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object",
+            "unevaluatedProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "observe",
+              "view",
+              "interact"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VisualObserveInput"
+              },
+              {
+                "$ref": "#/$defs/VisualViewInput"
+              },
+              {
+                "$ref": "#/$defs/VisualInteractInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "visual"
+    },
+    {
+      "description": "Packages (list, details), launching apps and activities, sending intents, the clipboard and posted notifications.",
+      "input_schema": {
+        "$defs": {
+          "AndroidClipboardInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "read",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "write",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "clear",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AndroidIntentInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "data_uri": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "view",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "operation",
+                  "data_uri"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "action": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "class_name": {
+                    "type": "string"
+                  },
+                  "data_uri": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "extras": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/IntentExtraValue"
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "operation": {
+                    "const": "explicit_activity",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "package_name",
+                  "class_name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AndroidLaunchInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "package",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "package_name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "class_name": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "component",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "package_name",
+                  "class_name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AndroidNotificationInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "limit": {
+                    "default": 50,
+                    "format": "uint32",
+                    "maximum": 100,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "operation": {
+                    "const": "list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "notification_ref": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "get",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "notification_ref"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "notification_ref": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "dismiss",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "notification_ref"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "action_index": {
+                    "format": "uint8",
+                    "maximum": 31,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "notification_ref": {
+                    "type": "string"
+                  },
+                  "operation": {
+                    "const": "invoke_action",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "notification_ref",
+                  "action_index"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "AndroidPackageInput": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "inspect",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "package_name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "after_package": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "include_system": {
+                    "default": false,
+                    "type": "boolean"
+                  },
+                  "limit": {
+                    "default": 100,
+                    "format": "uint32",
+                    "maximum": 200,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "operation": {
+                    "const": "list",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "operation": {
+                    "const": "force_stop",
+                    "type": "string"
+                  },
+                  "package_name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "operation",
+                  "package_name"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "IntentExtraValue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "package",
+              "launch",
+              "intent",
+              "clipboard",
+              "notification"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AndroidPackageInput"
+              },
+              {
+                "$ref": "#/$defs/AndroidLaunchInput"
+              },
+              {
+                "$ref": "#/$defs/AndroidIntentInput"
+              },
+              {
+                "$ref": "#/$defs/AndroidClipboardInput"
+              },
+              {
+                "$ref": "#/$defs/AndroidNotificationInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "android"
+    },
+    {
+      "description": "Automations that run without a conversation: triggers (time, interval, calendar rules, events) and steps (tool calls, conditions, loops, delays). Read the current record and pass its revision when saving or deleting. run starts one now and returns a task_id. Inputs are not listed here: before the first other call in a conversation, call action describe (input {\"action\": NAME} for one action) and follow the schema it returns.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "get",
+              "save",
+              "set_enabled",
+              "delete",
+              "run",
+              "describe"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "description": "As describe returns for the action.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "automation"
+    },
+    {
+      "description": "Background tasks (long commands, downloads, captures, automation runs): list them, get one's state, output and result, or cancel it. A cancel is confirmed only by a terminal state.",
+      "input_schema": {
+        "$defs": {
+          "TaskGetInput": {
+            "additionalProperties": false,
+            "properties": {
+              "task_id": {
+                "$ref": "#/$defs/UuidV4",
+                "description": "Task identifier returned by the initiating operation. Use that same identifier for get and cancel."
+              }
+            },
+            "required": [
+              "task_id"
+            ],
+            "type": "object"
+          },
+          "TaskListInput": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 100,
+                "format": "uint32",
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "states": {
+                "items": {
+                  "$ref": "#/$defs/TaskState"
+                },
+                "maxItems": 7,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "TaskState": {
+            "enum": [
+              "created",
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "UuidV4": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "get",
+              "cancel"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TaskListInput"
+              },
+              {
+                "$ref": "#/$defs/TaskGetInput"
+              },
+              {
+                "$ref": "#/$defs/TaskGetInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "task_control"
+    },
+    {
+      "description": "Network interfaces and routes, connectivity diagnosis (connectivity, DNS, TCP, TLS, route), packet capture as a background task, and packet injection. Inputs are not listed here: before the first other call in a conversation, call action describe (input {\"action\": NAME} for one action) and follow the schema it returns.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "inspect",
+              "capture",
+              "packet",
+              "diagnose",
+              "describe"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "description": "As describe returns for the action.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "network"
+    },
+    {
+      "description": "Ask the user a question and wait for the answer. Give short options when the choice is closed; the user can always answer in their own words. Not available in automation runs.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "options": {
+            "default": [],
+            "description": "Short choices; the user can always answer in their own words.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "type": "object"
+      },
+      "name": "ask_user"
+    },
+    {
+      "description": "Load a skill listed in the system prompt: its SKILL.md, or a file it refers to.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "default": null,
+            "description": "A file inside the skill, relative to its directory; absent: `SKILL.md`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "skill"
+    },
+    {
+      "description": "Fetch a web page or text resource over http(s); HTML comes back as Markdown, cut at 64 KB.",
+      "input_schema": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "description": "An http(s) URL.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "fetch"
+    },
+    {
+      "description": "Search the web by query. Returns result titles, HTTP(S) URLs and snippets.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "Both the model's search input and the payload of a browser search request to the App.",
+        "properties": {
+          "query": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "web_search"
+    },
+    {
+      "description": "Other conversations on this device. list: all of them. read: a conversation's summary and latest records, this one without id; seq gives one record (a folded output's); wait_ms first waits for its run to end. create: start a new conversation that runs on its own; for its result, read it with wait_ms instead of sleeping. rename. compact: summarize a conversation (your own one after this turn ends). stop: stop another conversation's run. delete: delete another conversation for good (stop it first if it runs).",
+      "input_schema": {
+        "$defs": {
+          "SessionCreateInput": {
+            "additionalProperties": false,
+            "properties": {
+              "agent": {
+                "default": null,
+                "description": "An agent name; absent: the default agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "description": "The first message of the new conversation, which starts running at once.",
+                "type": "string"
+              },
+              "title": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "prompt"
+            ],
+            "type": "object"
+          },
+          "SessionListInput": {
+            "additionalProperties": false,
+            "type": "object"
+          },
+          "SessionReadInput": {
+            "additionalProperties": false,
+            "properties": {
+              "before_seq": {
+                "default": null,
+                "description": "Read records before this sequence number; absent: the latest ones.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/UuidV4"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The conversation; absent: this one."
+              },
+              "seq": {
+                "default": null,
+                "description": "Only the record with this sequence number, such as a folded tool output's.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "wait_ms": {
+                "default": null,
+                "description": "First wait up to this long for the conversation's run to end, to read its result.",
+                "format": "uint64",
+                "maximum": 600000,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "SessionRenameInput": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/UuidV4"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "SessionTargetInput": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/UuidV4"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "UuidV4": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "read",
+              "create",
+              "rename",
+              "compact",
+              "stop",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SessionListInput"
+              },
+              {
+                "$ref": "#/$defs/SessionReadInput"
+              },
+              {
+                "$ref": "#/$defs/SessionCreateInput"
+              },
+              {
+                "$ref": "#/$defs/SessionRenameInput"
+              },
+              {
+                "$ref": "#/$defs/SessionTargetInput"
+              },
+              {
+                "$ref": "#/$defs/SessionTargetInput"
+              },
+              {
+                "$ref": "#/$defs/SessionTargetInput"
+              }
+            ]
+          }
+        },
+        "required": [
+          "action",
+          "input"
+        ],
+        "type": "object"
+      },
+      "name": "session"
+    }
+  ]
+}

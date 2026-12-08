@@ -1351,6 +1351,43 @@ fn root_commands(value: &mut Value) {
 mod tests {
     use super::*;
 
+    /// What the model receives: every tool definition and every `describe` answer.
+    fn model_facing() -> Value {
+        let tools = tool_specs()
+            .unwrap()
+            .into_iter()
+            .map(|spec| {
+                json!({"name": spec.name, "description": spec.description, "input_schema": spec.input_schema})
+            })
+            .collect::<Vec<_>>();
+        let mut described = Map::new();
+        for (name, actions, _) in RUNTIME_TOOLS {
+            if DESCRIBED_ON_DEMAND.contains(&name) {
+                described.insert(name.to_owned(), describe(name, actions, None).unwrap());
+            }
+        }
+        json!({"tools": tools, "describe": described})
+    }
+
+    /// The definitions change only on purpose: rewrite the fixture with
+    /// `cargo test -p agent --lib write_model_facing -- --ignored` and review its diff.
+    #[test]
+    fn the_model_facing_definitions_match_the_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/model-tools.json"
+        )))
+        .unwrap();
+        assert!(model_facing() == fixture);
+    }
+
+    #[test]
+    #[ignore]
+    fn write_model_facing() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/model-tools.json");
+        std::fs::write(path, serde_json::to_string_pretty(&model_facing()).unwrap() + "\n").unwrap();
+    }
+
     #[test]
     fn a_path_alone_becomes_a_file_target_only_where_one_is_wanted() {
         let mut write = json!({"mode": "create", "target": "/sdcard/a.txt", "content": "x"});
