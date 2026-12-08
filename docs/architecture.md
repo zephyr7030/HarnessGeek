@@ -318,7 +318,7 @@ agents/       内置智能体 geek.md
 framework/    harnessgeek-framework-api33…37.jar
 run/          运行时创建：framework 辅助进程的 socket（沿用）
 frontend.apk  frontend.package  frontend.sh  root-provider
-module.prop  update.json  service.sh  customize.sh  uninstall.sh  stop.sh  update.sh（§9.1）
+module.prop  service.sh  customize.sh  uninstall.sh  stop.sh  update.sh（§9.1）
 THIRD_PARTY_NOTICES.txt   第三方组件清单
 THIRD_PARTY_LICENSES.txt  模块里每个第三方组件的许可证全文，构建时由 `tools/collect-licenses.py` 收集
 ```
@@ -495,7 +495,7 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
   不用 mermaid。App 新增 `androidx.webkit`，开工时取稳定版并固定。照搬的 chat-demo 文件在文件头注明来源和 MIT，
   chat-demo 与上述依赖的许可写进 `THIRD_PARTY_NOTICES.txt`。
 - 发布到公开仓库 `zephyr7030/HarnessGeek` 的 GitHub Releases；`module.prop` 的 `updateJson` 指向仓库内 `magisk/update.json`。
-  `update.json` 除 root 管理器读的 `version`、`versionCode`、`zipUrl`、`changelog` 外，还有发布 zip 的 `sha256`（§9.1 校验用）。
+  `update.json` 除 root 管理器读的 `version`、`versionCode`、`zipUrl`、`changelog` 外，还有发布 zip 的 `sha256`（§9.1 校验用）；它不打进模块，否则 zip 的哈希会随它变。
 
 ### 9.1 应用内更新（2026-12-08，所有者批准）
 

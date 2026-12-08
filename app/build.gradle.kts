@@ -365,6 +365,8 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
         from(rootProject.file("magisk")) {
             exclude("framework-src/**")
             exclude("framework-stubs/**")
+            // The release manifest is served from the repository and names this zip's hash.
+            exclude("update.json")
             if (debugModule) exclude("module.prop")
         }
         from(rootProject.file("THIRD_PARTY_NOTICES.txt"))
