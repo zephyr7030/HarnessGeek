@@ -611,3 +611,44 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 | D17 | 状态灯（代定） | 红灯、绿灯在打开会话后熄灭；自动化文件夹默认收起，灯取 黄 > 红 > 蓝 > 绿（ui.md §3） |
 | D18 | 输出文件（代定） | 命令长输出写 `tmp/outputs/`，随 Runtime 的 `tmp/` 一天内清理（§4.4） |
 | D19 | 命令行工具包（2026-12-06） | 模块不带任何命令行工具；智能体用系统自带的命令，缺的工具按 `system-tools` skill 处理（§8） |
+| D20 | 0.2.0 瘦身（2026-12-09） | 产品代码砍掉一半以上（口径与基线见 §13），功能和对模型、对 App 的行为不变；可重写内部结构、合并 crate；删未用依赖、时区改读系统库、去掉 schemars、精简 skill 和工具说明；先瘦身，再做待办功能，最后测性能 |
+
+## 13. 0.2.0 瘦身（2026-12-09 所有者批准，实现细节 Claude 代定）
+
+**口径**：git 跟踪的 `.rs`（截到 `#[cfg(test)]`，不含 `tests/`、`examples/`、`benches/`）、`.kt`、`.java`、`.ts`、`.tsx`、`.css`、`.mjs`、`.sh`、`.kts`，
+不含 `tools/`。测试不计入，但随内部结构一起改写为只测对外行为，覆盖不降。v0.1.1 基线 69,809 行，目标不超过 34,900 行。
+工具 schema 改成 JSON 数据文件后不计入代码行，结算时单独报它的行数。
+
+**不变的东西**（以 0.1.1 为准，改动前先导出做测试基准）
+- 发给模型的工具定义、`describe` 的返回、工具结果和出错信息（含 `INVALID_ARGUMENT` 的字段路径和原因）。
+- App 链路的请求、事件、反向请求和帧格式；会话目录、`config/`、用户智能体和 skill 的文件格式。
+- 自动化定义和触发语义、任务的状态和保留期、命令的前台等待与输出文件、后台生命周期（§2.1）。
+
+**crate**
+
+| crate | 内容 |
+|---|---|
+| `core`（库） | 数据根和模块身份、空闲退出码、唤醒协议、原子写文件、App 链路帧；daemon 与 supervisor 共用 |
+| `daemon` | `harnessgeekd`：智能体、工具、自动化、任务、状态存储、App 链路、应用内更新；命令看护是它的 `guard` 子命令 |
+| `supervisor` | 不变 |
+
+`contract`、`domain`、`runtime`、`persistence`、`agent`、`app_native` 的内容并入上表；`harnessgeek-exec-guard` 不再单独打包。
+
+**删掉的继承层**（只服务一个 root 宿主或已删的 MCP 端口）
+- 公开请求信封、请求去重、准入栅栏、执行者选路和能力推导、端口与适配器及其假实现：智能体直接调用工具函数，
+  输入按 schema 校验后由 serde 解析。
+- 持久化的 owner / live / writer fence / reset intent、预留与恢复证明、故障注入：状态只有一份 `state.json`
+  （自动化、任务、执行记录），内存为准、写临时文件 fsync 后改名（§5.3 的保留期不变）。首次启动从 0.1.x 的
+  `runtime-state.json` 迁入自动化定义后删除旧文件。
+- 守护证明：命令仍由看护进程启动并独占一个进程组，daemon 退出时看护杀掉整个进程组；任务记录进程组号和组长启动时间，
+  daemon 启动时把未结束的任务记为中断，并清掉仍在的同一进程组。
+- schemars：工具 schema 是手写的 JSON 数据文件（内容即 0.1.1 生成的定义），不再从 Rust 类型生成。
+
+**体积**（2026-12-09 实测，arm64 发布构建）
+- `harnessgeekd` 13.45MB：按符号归属，Rust 核心库泛型 1.5MB、`contract` 1.0MB、`runtime` 0.8MB、`agent` 0.6MB、
+  serde 0.4MB、`daemon` 0.4MB、rustls 0.3MB、`persistence` 0.2MB、schemars 0.2MB。另有 `.eh_frame` 0.8MB
+  和 `.gcc_except_table` 0.5MB，它们是 panic 展开所需，保留：前端请求的处理函数出 panic 时，仍要回应一个内部错误。
+- chrono-tz 约 1.2MB，rrule 连同它带进的 regex 约 1.0MB（用同版本最小程序对比测得）。rrule 硬依赖 chrono-tz，
+  所以「时区改读系统库」需要同时换掉 rrule。做法：读 Android 的 `/apex/com.android.tzdata/etc/tz/tzdata`
+  （没有时用 `/system/usr/share/zoneinfo/tzdata`），解析其中的 TZif；RRULE 由 daemon 自己展开。
+  RRULE 的语法范围、`DTSTART` 的要求、夏令时缺口和重叠的处理都与 0.1.1 一致；rrule 留作开发依赖，测试中用它对照展开结果。
