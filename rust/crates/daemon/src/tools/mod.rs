@@ -2,12 +2,14 @@
 //! still goes through the Runtime.
 
 mod android;
+pub(crate) mod artifacts;
 mod filesystem;
+mod visual;
 
 use crate::android::HelperPort;
 use contract::{
     ErrorCode, ErrorDetailValue, FilesystemCall, PublicError, PublicPayload, PublicResponse,
-    RequestId,
+    RequestId, VisualCall,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -25,6 +27,9 @@ pub(crate) const FRAME_LIMIT: usize = 262_144;
 pub(crate) struct Tools {
     base: std::path::PathBuf,
     helper: HelperPort,
+    /// The jar whose hierarchy child reads the screen.
+    framework_jar: std::path::PathBuf,
+    screen: visual::Screen,
     own_package: &'static str,
     notifications: android::Notifications,
 }
@@ -33,14 +38,21 @@ impl Tools {
     pub(crate) fn new(
         base: std::path::PathBuf,
         helper: HelperPort,
+        framework_jar: std::path::PathBuf,
         own_package: &'static str,
     ) -> Self {
         Self {
             base,
+            framework_jar,
+            screen: visual::Screen::default(),
             helper,
             own_package,
             notifications: android::Notifications::default(),
         }
+    }
+
+    pub(crate) fn base(&self) -> &std::path::Path {
+        &self.base
     }
 
     /// The response to one decoded request, or `None` for a tool the Runtime still serves.
@@ -58,6 +70,12 @@ impl Tools {
                 FilesystemCall::Write(input) => filesystem::write(input),
                 FilesystemCall::Manage(input) => filesystem::manage(input),
                 _ => return None,
+            },
+            PublicPayload::Visual { call } => match call {
+                VisualCall::Observe(input) => visual::observe(self, input),
+                VisualCall::View(input) => visual::view(self, input),
+                VisualCall::Interact(input) => visual::interact(self, input),
+                VisualCall::Lease(_) => return None,
             },
             _ => return None,
         };
@@ -88,7 +106,8 @@ fn public_error(error: &DomainError, operation: &str) -> PublicError {
     PublicError {
         code: error.code,
         operation: operation.to_owned(),
-        retryable: false,
+        // A stale reference is the one failure a fresh observation resolves.
+        retryable: error.code == ErrorCode::StaleReference,
         message: None,
         capability: None,
         details: Some(details),

@@ -18,10 +18,10 @@ use crate::{
     visual::MagiskVisualPort,
 };
 use chrono::{SecondsFormat, Utc};
+use common::SUPERVISOR_ALARM_ENV;
 use contract::{
     Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, UuidV4,
 };
-use common::SUPERVISOR_ALARM_ENV;
 use domain::DomainError;
 use persistence::{
     JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
@@ -139,6 +139,9 @@ impl HostSubmitter {
 
     /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
     pub(crate) fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
+        if let Ok((bytes, mime)) = crate::tools::artifacts::read(self.tools.base(), image_ref) {
+            return Ok((bytes, mime.to_owned()));
+        }
         let artifacts =
             persistence::ArtifactStore::new(Arc::clone(&self.store), Arc::clone(&self.lease));
         let metadata = artifacts.metadata(image_ref)?;
@@ -494,6 +497,7 @@ impl MagiskHost {
             tools: Arc::new(crate::tools::Tools::new(
                 canonical_base.to_path_buf(),
                 HelperPort::new(Arc::clone(&helper)),
+                crate::framework_jar(module_root, sdk_int),
                 identity.frontend_package,
             )),
         };
