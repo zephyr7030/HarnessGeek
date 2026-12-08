@@ -385,7 +385,7 @@ where
         })?;
         let previous = self
             .helper
-            .clipboard("read", &serde_json::json!({}), claim)
+            .clipboard("read", &serde_json::json!({}), Some(claim))
             .and_then(|value| {
                 runtime::decode_clipboard_read(&serde_json::to_vec(&value).map_err(|_| {
                     DomainError::new(ErrorCode::InternalError, "clipboard read encoding failed")
@@ -396,7 +396,7 @@ where
             .clipboard(
                 "write",
                 &serde_json::json!({"text": text, "sensitive": true}),
-                claim,
+                Some(claim),
             )
             .map_err(clean_failure)?;
         let pasted = self.root.run_visual(
@@ -408,11 +408,11 @@ where
         let restored = match previous {
             Some(previous) => {
                 self.helper
-                    .clipboard("write", &serde_json::json!({"text": previous}), claim)
+                    .clipboard("write", &serde_json::json!({"text": previous}), Some(claim))
             }
             None => self
                 .helper
-                .clipboard("clear", &serde_json::json!({}), claim),
+                .clipboard("clear", &serde_json::json!({}), Some(claim)),
         };
         match (pasted, restored) {
             (Err(failure), _) => Err(failure),

@@ -182,7 +182,7 @@ impl HelperPort {
         Self(provider)
     }
 
-    fn request(&self, family: HelperFamily, request: Value) -> Result<Value, DomainError> {
+    pub(crate) fn request(&self, family: HelperFamily, request: Value) -> Result<Value, DomainError> {
         let usage = self.0.acquire(Some(family))?;
         let result = usage.connection.request(&request);
         if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
@@ -195,10 +195,10 @@ impl HelperPort {
         &self,
         operation: &str,
         input: &Value,
-        claim: &LocalExecutionClaim,
+        claim: Option<&LocalExecutionClaim>,
     ) -> Result<Value, DomainError> {
         let usage = self.0.acquire(Some(HelperFamily::Clipboard))?;
-        let result = run_clipboard_child(&usage.jar, operation, input, Some(claim));
+        let result = run_clipboard_child(&usage.jar, operation, input, claim);
         if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
             usage.denied(HelperFamily::Clipboard);
         }
@@ -514,7 +514,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("read", &json!({}), claim)
+                .clipboard("read", &json!({}), Some(claim))
                 .and_then(|result| {
                     runtime::decode_clipboard_read(
                         &serde_json::to_vec(&result).map_err(|_| invalid_response())?,
@@ -535,7 +535,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("write", &json!({"text": text}), claim)
+                .clipboard("write", &json!({"text": text}), Some(claim))
                 .and_then(require_completed)
                 .map_err(clean),
             _ => Err(stale()),
@@ -551,7 +551,7 @@ impl AndroidPrimitivePort for MagiskAndroidPort {
         match execution.executor.provider {
             ProviderToken::MagiskFramework => self
                 .helper
-                .clipboard("clear", &json!({}), claim)
+                .clipboard("clear", &json!({}), Some(claim))
                 .and_then(require_completed)
                 .map_err(clean),
             _ => Err(stale()),

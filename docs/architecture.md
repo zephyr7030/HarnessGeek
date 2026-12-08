@@ -637,6 +637,7 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 **删掉的继承层**（只服务一个 root 宿主或已删的 MCP 端口）
 - 公开请求信封、请求去重、准入栅栏、执行者选路和能力推导、端口与适配器及其假实现：智能体直接调用工具函数，
   输入按 schema 校验后由 serde 解析。
+- App 的「滞留执行」闸门与 `stranded_executions`、`clear_stranded_executions`、`fault_files` 请求（所有者 2026-12-09 同意删除）：新状态模型没有滞留执行；「重置后台数据」改为删除 `state.json`。
 - 故障文件（`diagnostics/`）：没有读者；daemon 非空闲退出由 supervisor 在自己的日志里记一行（退出码或信号）。
 - 持久化的 owner / live / writer fence / reset intent、预留与恢复证明、故障注入：状态只有一份 `state.json`
   （自动化、任务、执行记录），内存为准、写临时文件 fsync 后改名（§5.3 的保留期不变）。首次启动从 0.1.x 的

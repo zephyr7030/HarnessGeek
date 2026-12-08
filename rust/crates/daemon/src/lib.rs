@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 mod android;
 #[cfg(unix)]
+mod tools;
+#[cfg(unix)]
 mod visual;
 
 pub const PROTOCOL_VERSION: u32 = 1;

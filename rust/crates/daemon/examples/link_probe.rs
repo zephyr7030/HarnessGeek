@@ -5,7 +5,8 @@
 //! (`run-as`) while the App is stopped. Each script line is `{"operation", "payload"}` and is
 //! sent after the previous one is answered; `"until_turn_end": true` also waits for that
 //! session's `turn_end` record. A payload string `"$id"` is replaced by the last created
-//! session id. `"answer"` answers the turn's `ask_user` question. Every frame received except
+//! session id, and `"$last:<JSON pointer>"` by that value of the last response's payload.
+//! `"answer"` answers the turn's `ask_user` question. Every frame received except
 //! streaming deltas is printed.
 
 #[cfg(target_os = "android")]
@@ -29,11 +30,21 @@ fn main() {
         stream.read_exact(&mut body).unwrap();
         serde_json::from_slice(&body).unwrap()
     }
-    fn substitute(value: &mut Value, id: &str) {
+    fn substitute(value: &mut Value, id: &str, last: &Value) {
         match value {
             Value::String(text) if text == "$id" => *text = id.to_owned(),
-            Value::Object(object) => object.values_mut().for_each(|child| substitute(child, id)),
-            Value::Array(values) => values.iter_mut().for_each(|child| substitute(child, id)),
+            Value::String(text) if text.starts_with("$last:") => {
+                *value = last
+                    .pointer(&text["$last:".len()..])
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+            Value::Object(object) => object
+                .values_mut()
+                .for_each(|child| substitute(child, id, last)),
+            Value::Array(values) => values
+                .iter_mut()
+                .for_each(|child| substitute(child, id, last)),
             _ => {}
         }
     }
@@ -44,6 +55,10 @@ fn main() {
     };
     let listener =
         UnixListener::bind_addr(&SocketAddr::from_abstract_name(socket).unwrap()).unwrap();
+    // As the App does: a connection to the supervisor's wake socket starts a sleeping daemon.
+    let _wake = UnixStream::connect_addr(
+        &SocketAddr::from_abstract_name(format!("{socket}.wake")).unwrap(),
+    );
     eprintln!("probe: waiting for the daemon on @{socket}");
     let (mut stream, _) = listener.accept().unwrap();
     let hello = receive(&mut stream);
@@ -53,7 +68,26 @@ fn main() {
         &json!({"protocol_version": 1, "role": "frontend", "package": package}),
     );
     let mut next_id = 0_u64;
+    // The daemon answers the link before its Runtime has started.
+    for _ in 0..300 {
+        next_id += 1;
+        send(
+            &mut stream,
+            &json!({"kind": "request", "id": next_id, "operation": "status", "payload": {}}),
+        );
+        let started = loop {
+            let frame = receive(&mut stream);
+            if frame["kind"] == "response" && frame["id"] == next_id {
+                break frame["payload"]["started"] == true;
+            }
+        };
+        if started {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let mut session = String::new();
+    let mut last = Value::Null;
     let lines = std::io::BufReader::new(std::fs::File::open(script).unwrap()).lines();
     for line in lines {
         let line = line.unwrap();
@@ -61,7 +95,7 @@ fn main() {
             continue;
         }
         let mut step: Value = serde_json::from_str(&line).unwrap();
-        substitute(&mut step, &session);
+        substitute(&mut step, &session, &last);
         next_id += 1;
         let request = json!({"kind": "request", "id": next_id, "operation": step["operation"], "payload": step["payload"]});
         let mut shown = request.clone();
@@ -100,7 +134,7 @@ fn main() {
             let shown = frame.to_string();
             println!(
                 "<< {}",
-                if shown.len() > 1500 {
+                if shown.len() > 1500 && frame["kind"] != "response" {
                     format!(
                         "{}…",
                         &shown[..shown
@@ -114,6 +148,7 @@ fn main() {
             );
             if frame["kind"] == "response" && frame["id"] == next_id {
                 answered = true;
+                last = frame["payload"].clone();
                 if let Some(id) = frame["payload"]["id"].as_str() {
                     session = id.to_owned();
                 }

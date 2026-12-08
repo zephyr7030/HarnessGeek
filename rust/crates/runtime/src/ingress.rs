@@ -163,7 +163,7 @@ where
     })
 }
 
-pub(crate) fn decode_public(
+pub fn decode_public(
     encoded: &[u8],
 ) -> Result<(PublicRequest, String), Box<PublicResponse<Value>>> {
     if encoded.len() > crate::UI_ENVELOPE_LIMIT_BYTES {

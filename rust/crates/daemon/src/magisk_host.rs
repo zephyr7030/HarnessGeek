@@ -82,6 +82,7 @@ pub(crate) struct HostSubmitter {
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     handle: tokio::runtime::Handle,
+    tools: Arc<crate::tools::Tools>,
 }
 
 impl HostSubmitter {
@@ -91,6 +92,15 @@ impl HostSubmitter {
         let now_ms = u64::try_from(now.timestamp_millis())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
         let admission_open = self.admission_open.load(Ordering::SeqCst);
+        if let Ok((request, operation)) = runtime::decode_public(&encoded)
+            && let Some(response) =
+                self.tools
+                    .call(request.request_id.clone(), &operation, &request.payload)
+        {
+            return serde_json::to_vec(&response).map_err(|_| {
+                DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
+            });
+        }
         let vertical = &self.vertical;
         Ok(runtime::submit_public(
             &self.core,
@@ -481,6 +491,10 @@ impl MagiskHost {
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
             handle: async_runtime.handle().clone(),
+            tools: Arc::new(crate::tools::Tools::new(
+                HelperPort::new(Arc::clone(&helper)),
+                identity.frontend_package,
+            )),
         };
         Ok(Self {
             submitter,
