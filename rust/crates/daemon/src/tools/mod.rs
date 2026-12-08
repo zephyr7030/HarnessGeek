@@ -4,12 +4,13 @@
 mod android;
 pub(crate) mod artifacts;
 mod filesystem;
+mod network;
 mod visual;
 
 use crate::android::HelperPort;
 use contract::{
-    ErrorCode, ErrorDetailValue, FilesystemCall, PublicError, PublicPayload, PublicResponse,
-    RequestId, VisualCall,
+    ErrorCode, ErrorDetailValue, FilesystemCall, NetworkCall, NetworkPacketInput,
+    PacketDecodeSource, PublicError, PublicPayload, PublicResponse, RequestId, VisualCall,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -69,6 +70,36 @@ impl Tools {
                 FilesystemCall::Read(input) => filesystem::read(self, input),
                 FilesystemCall::Write(input) => filesystem::write(input),
                 FilesystemCall::Manage(input) => filesystem::manage(input),
+                _ => return None,
+            },
+            PublicPayload::Network { call } => match call {
+                NetworkCall::Inspect(input) => {
+                    network::inspect(self, input.scope, input.max_entries)
+                }
+                NetworkCall::Diagnose(input) => network::diagnose(self, input),
+                NetworkCall::Packet(NetworkPacketInput::Decode { source })
+                    if !matches!(source, PacketDecodeSource::Capture { .. }) =>
+                {
+                    network::decode(self, source)
+                }
+                NetworkCall::Packet(NetworkPacketInput::Build {
+                    ethernet,
+                    network,
+                    transport,
+                    payload_base64,
+                }) => network::build(
+                    self,
+                    ethernet.as_ref(),
+                    network,
+                    transport,
+                    payload_base64.as_deref(),
+                ),
+                NetworkCall::Packet(NetworkPacketInput::Inject {
+                    interface,
+                    packet,
+                    count,
+                    interval_ms,
+                }) => network::inject(self, interface, packet, *count, *interval_ms),
                 _ => return None,
             },
             PublicPayload::Visual { call } => match call {
