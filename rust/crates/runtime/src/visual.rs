@@ -10,10 +10,9 @@ use crate::{
 };
 use contract::{
     DisplayGeometry, ErrorCode, FileTarget, FileTargetType, FilesystemCall, FilesystemInspectInput,
-    ForegroundFact, ImageFormat, InteractionTarget, NodeBounds, Region, RequestId,
-    True, UuidV4, VisualCall, VisualInteractFact, VisualInteractInput, VisualInteractResult,
-    VisualLeaseInput, VisualLeaseResult, VisualNode, VisualObserveInput, VisualObserveResult,
-    VisualSource, VisualViewInput, VisualViewResult,
+    ForegroundFact, ImageFormat, InteractionTarget, NodeBounds, Region, RequestId, True, UuidV4,
+    VisualCall, VisualInteractFact, VisualInteractInput, VisualInteractResult, VisualNode,
+    VisualObserveInput, VisualObserveResult, VisualSource, VisualViewInput, VisualViewResult,
 };
 use domain::{DomainError, ExecutorRequest, VisualRoute};
 use serde::Serialize;
@@ -568,7 +567,7 @@ impl ScreenQueue {
                     return Ok(ScreenPermit(Arc::new(ScreenLeaseGuard {
                         _turn: turn,
                         observations: Arc::clone(&self.observations),
-                        id: lease.lease_id,
+                        id: lease,
                     })));
                 }
                 Err(error) if error.code == ErrorCode::AlreadyExists => {
@@ -642,11 +641,7 @@ impl VisualObservationCache {
         }
     }
 
-    fn acquire_lease(
-        &mut self,
-        ttl_ms: u64,
-        now_ms: u64,
-    ) -> Result<VisualLeaseResult, DomainError> {
+    fn acquire_lease(&mut self, ttl_ms: u64, now_ms: u64) -> Result<UuidV4, DomainError> {
         if self.live_lease(now_ms).is_some() {
             return Err(DomainError::new(
                 ErrorCode::AlreadyExists,
@@ -660,31 +655,7 @@ impl VisualObservationCache {
             ttl_ms,
             expires_at_ms: now_ms.saturating_add(ttl_ms),
         });
-        Ok(VisualLeaseResult {
-            lease_id: id,
-            expires_in_ms: ttl_ms,
-        })
-    }
-
-    fn release_lease(
-        &mut self,
-        presented: &UuidV4,
-        now_ms: u64,
-    ) -> Result<VisualLeaseResult, DomainError> {
-        match self.live_lease(now_ms) {
-            None => Err(visual_stale(STALE_LEASE)),
-            Some(lease) if lease.id != *presented => Err(DomainError::new(
-                ErrorCode::PermissionDenied,
-                "screen input is leased to another caller",
-            )),
-            Some(_) => {
-                self.lease = None;
-                Ok(VisualLeaseResult {
-                    lease_id: presented.clone(),
-                    expires_in_ms: 0,
-                })
-            }
-        }
+        Ok(id)
     }
 
     fn reserve(&mut self, observation_id: UuidV4, now_ms: u64) -> Result<(), DomainError> {
@@ -851,26 +822,9 @@ where
             claim.checkpoint().map_err(verified_failure)?;
         }
     }
-    let result = match envelope.call.clone() {
-        VisualCall::Lease(input) => {
-            let mut cache = observations.lock().map_err(|_| internal_visual_lock())?;
-            let leased = match input {
-                VisualLeaseInput::Acquire { ttl_ms } => {
-                    cache.acquire_lease(ttl_ms, envelope.admitted_at_ms)
-                }
-                VisualLeaseInput::Release { lease_id } => {
-                    cache.release_lease(&lease_id, envelope.admitted_at_ms)
-                }
-            }
-            .map_err(verified_failure)?;
-            serde_json::to_value(leased).map_err(|_| {
-                verified_failure(DomainError::new(
-                    ErrorCode::InternalError,
-                    "visual lease encoding failed",
-                ))
-            })?
-        }
-        call => {
+    let result = {
+        let call = envelope.call.clone();
+        {
             let execution_blocking = execution.clone();
             let claim_blocking = claim.clone();
             let observations_blocking = Arc::clone(&observations);
@@ -909,7 +863,6 @@ where
                         input,
                     )
                 }
-                VisualCall::Lease(_) => unreachable!(),
             })
             .await
             .map_err(|_| {
@@ -1626,7 +1579,7 @@ where
 
 fn visual_executor_request(call: &VisualCall) -> VisualRoute {
     match call {
-        VisualCall::Observe(_) | VisualCall::Lease(_) => VisualRoute::Display,
+        VisualCall::Observe(_) => VisualRoute::Display,
         VisualCall::View(_) => VisualRoute::Transform,
         VisualCall::Interact(
             VisualInteractInput::Tap { .. }
@@ -1643,7 +1596,6 @@ fn visual_action(call: &VisualCall) -> &'static str {
         VisualCall::Observe(_) => "observe",
         VisualCall::View(_) => "view",
         VisualCall::Interact(_) => "interact",
-        VisualCall::Lease(_) => "lease",
     }
 }
 

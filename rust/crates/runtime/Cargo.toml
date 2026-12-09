@@ -17,13 +17,10 @@ chrono-tz.workspace = true
 rrule.workspace = true
 base64.workspace = true
 etherparse.workspace = true
-flate2.workspace = true
 rustix.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
-tar.workspace = true
-zip.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

@@ -64,18 +64,6 @@ fn schema_bundle() -> SchemaBundle {
     );
     schemas.insert("result.context.status.full", schema_for!(ContextStatusFull));
     schemas.insert(
-        "result.filesystem.archive.list",
-        schema_for!(FilesystemArchiveListResult),
-    );
-    schemas.insert(
-        "result.filesystem.archive.accepted",
-        schema_for!(TaskAccepted),
-    );
-    schemas.insert(
-        "result.filesystem.archive.terminal",
-        schema_for!(FilesystemArchiveTaskResult),
-    );
-    schemas.insert(
         "result.filesystem.download.accepted",
         schema_for!(TaskAccepted),
     );
@@ -128,7 +116,6 @@ fn schema_bundle() -> SchemaBundle {
     schemas.insert("result.task_control.list", schema_for!(TaskListResult));
     schemas.insert("result.task_control.snapshot", schema_for!(TaskSnapshot));
     schemas.insert("result.visual.interact", schema_for!(VisualInteractResult));
-    schemas.insert("result.visual.lease", schema_for!(VisualLeaseResult));
     schemas.insert("result.visual.observe", schema_for!(VisualObserveResult));
     schemas.insert("result.visual.view", schema_for!(VisualViewResult));
     SchemaBundle {
@@ -175,14 +162,6 @@ pub fn result_schema_bindings() -> Value {
             ],
         ),
         (
-            "filesystem.archive",
-            vec![
-                "result.filesystem.archive.list",
-                "result.filesystem.archive.accepted",
-                "result.filesystem.archive.terminal",
-            ],
-        ),
-        (
             "command.run",
             vec!["result.command.run", "result.command.run.accepted"],
         ),
@@ -207,7 +186,6 @@ pub fn result_schema_bindings() -> Value {
         ("visual.observe", vec!["result.visual.observe"]),
         ("visual.view", vec!["result.visual.view"]),
         ("visual.interact", vec!["result.visual.interact"]),
-        ("visual.lease", vec!["result.visual.lease"]),
         ("android.package", vec!["result.android.package"]),
         ("android.launch", vec!["result.android.launch"]),
         ("android.intent", vec!["result.android.intent"]),
@@ -286,7 +264,6 @@ pub fn contract_metadata() -> Value {
             "request_dedup_max_records": 4096,
             "filesystem.read.selected_bytes": {"min":1,"max":1048576},
             "filesystem.write.edit.replacements": {"min":1,"max":100},
-            "filesystem.archive.create.sources": {"min":1,"max":1000},
             "network.capture.stop_wait_ms": 10000,
             "network.capture.payload_preview_bytes": 4096,
             "network.packet.decoded_bytes": {"min":1,"max":131072},

@@ -83,14 +83,14 @@ fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
 fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable() {
     let metadata = contract_metadata();
     assert_eq!(metadata["schema_version"], 1);
-    assert_eq!(metadata["error_codes"].as_array().unwrap().len(), 23);
+    assert_eq!(metadata["error_codes"].as_array().unwrap().len(), 21);
     assert_eq!(metadata["grants"].as_array().unwrap().len(), 10);
     assert_eq!(
         metadata["effective_capabilities"].as_array().unwrap().len(),
         16
     );
     assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 31);
+    assert_eq!(metadata["actions"].as_array().unwrap().len(), 29);
     assert_eq!(
         metadata["result_schema_bindings"]
             .as_object()

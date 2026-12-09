@@ -30,10 +30,6 @@
     },
     {
       "maximum_escaped_terminal_bytes": 262144,
-      "operation": "filesystem.archive"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
       "operation": "command.run"
     },
     {
@@ -63,10 +59,6 @@
     {
       "maximum_escaped_terminal_bytes": 262144,
       "operation": "visual.interact"
-    },
-    {
-      "maximum_escaped_terminal_bytes": 262144,
-      "operation": "visual.lease"
     },
     {
       "maximum_escaped_terminal_bytes": 262144,

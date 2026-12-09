@@ -11,38 +11,10 @@ pub struct FilesystemDownloadResult {
     pub sha256: String,
 }
 
-string_enum!(ArchiveListOperation { List=>"list" });
-
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FilesystemArchiveListResult {
-    pub operation: ArchiveListOperation,
-    pub entries: Vec<ArchiveEntry>,
-    pub truncated: bool,
-}
-
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, tag = "operation")]
-pub enum FilesystemArchiveTaskResult {
-    #[serde(rename = "extract")]
-    Extract {
-        destination: FileTarget,
-        entries_extracted: u64,
-    },
-    #[serde(rename = "create")]
-    Create {
-        destination: FileTarget,
-        entries_archived: u64,
-        bytes_written: u64,
-        sha256: String,
-    },
-}
-
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum TaskTerminalResult {
     FilesystemDownload(FilesystemDownloadResult),
-    FilesystemArchive(FilesystemArchiveTaskResult),
     Command(CommandResult),
     NetworkCapture(CaptureResult),
     Automation(AutomationTaskResult),

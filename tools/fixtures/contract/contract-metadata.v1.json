@@ -43,12 +43,6 @@
       "tool": "filesystem"
     },
     {
-      "action": "archive",
-      "automation_compatible": false,
-      "capability_requirement": "dynamic",
-      "tool": "filesystem"
-    },
-    {
       "action": "run",
       "automation_compatible": true,
       "capability_requirement": "dynamic",
@@ -93,12 +87,6 @@
     {
       "action": "interact",
       "automation_compatible": true,
-      "capability_requirement": "dynamic",
-      "tool": "visual"
-    },
-    {
-      "action": "lease",
-      "automation_compatible": false,
       "capability_requirement": "dynamic",
       "tool": "visual"
     },
@@ -231,8 +219,6 @@
     "RESOURCE_LIMIT",
     "INTERNAL_ERROR",
     "NOT_EMPTY",
-    "ARCHIVE_CORRUPT",
-    "ARCHIVE_ENCRYPTED",
     "RUN_AS_UNAVAILABLE",
     "EXECUTION_FAILED",
     "CANCEL_FAILED",
@@ -297,11 +283,6 @@
       "result.context.status.compact",
       "result.context.status.full"
     ],
-    "filesystem.archive": [
-      "result.filesystem.archive.list",
-      "result.filesystem.archive.accepted",
-      "result.filesystem.archive.terminal"
-    ],
     "filesystem.download": [
       "result.filesystem.download.accepted",
       "result.filesystem.download.terminal"
@@ -346,9 +327,6 @@
     "visual.interact": [
       "result.visual.interact"
     ],
-    "visual.lease": [
-      "result.visual.lease"
-    ],
     "visual.observe": [
       "result.visual.observe"
     ],
@@ -368,10 +346,6 @@
     "automation.state_keys": 64,
     "automation.tree_depth": 16,
     "automation.tree_nodes": 512,
-    "filesystem.archive.create.sources": {
-      "max": 1000,
-      "min": 1
-    },
     "filesystem.read.selected_bytes": {
       "max": 1048576,
       "min": 1

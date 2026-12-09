@@ -1105,7 +1105,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1148,7 +1148,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1210,7 +1210,7 @@
                   "minimum": 0
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1255,7 +1255,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1300,7 +1300,7 @@
                   "format": "int32"
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -1472,8 +1472,6 @@
             "RESOURCE_LIMIT",
             "INTERNAL_ERROR",
             "NOT_EMPTY",
-            "ARCHIVE_CORRUPT",
-            "ARCHIVE_ENCRYPTED",
             "RUN_AS_UNAVAILABLE",
             "EXECUTION_FAILED",
             "CANCEL_FAILED",
@@ -1861,14 +1859,6 @@
                 "package_name"
               ]
             }
-          ]
-        },
-        "ArchiveFormat": {
-          "type": "string",
-          "enum": [
-            "zip",
-            "tar",
-            "tar_gz"
           ]
         },
         "AutomationAction": {
@@ -2754,93 +2744,6 @@
           "enum": [
             "path",
             "content_uri"
-          ]
-        },
-        "FilesystemArchiveInput": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "max_entries": {
-                  "type": "integer",
-                  "format": "uint32",
-                  "default": 200,
-                  "maximum": 5000,
-                  "minimum": 1
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "list"
-                },
-                "target": {
-                  "$ref": "#/$defs/FileTarget"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "destination": {
-                  "$ref": "#/$defs/FileTarget"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "extract"
-                },
-                "overwrite": {
-                  "type": "boolean",
-                  "default": false
-                },
-                "target": {
-                  "$ref": "#/$defs/FileTarget"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "target",
-                "destination"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "destination": {
-                  "$ref": "#/$defs/FileTarget"
-                },
-                "format": {
-                  "$ref": "#/$defs/ArchiveFormat"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "create"
-                },
-                "overwrite": {
-                  "type": "boolean",
-                  "default": false
-                },
-                "sources": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/FileTarget"
-                  },
-                  "maxItems": 1000,
-                  "minItems": 1
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "sources",
-                "destination",
-                "format"
-              ]
-            }
           ]
         },
         "FilesystemDownloadInput": {
@@ -3761,22 +3664,6 @@
                     "action",
                     "input"
                   ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {
-                      "type": "string",
-                      "const": "archive"
-                    },
-                    "input": {
-                      "$ref": "#/$defs/FilesystemArchiveInput"
-                    }
-                  },
-                  "required": [
-                    "action",
-                    "input"
-                  ]
                 }
               ],
               "required": [
@@ -3944,22 +3831,6 @@
                     },
                     "input": {
                       "$ref": "#/$defs/VisualInteractInput"
-                    }
-                  },
-                  "required": [
-                    "action",
-                    "input"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "action": {
-                      "type": "string",
-                      "const": "lease"
-                    },
-                    "input": {
-                      "$ref": "#/$defs/VisualLeaseInput"
                     }
                   },
                   "required": [
@@ -4487,7 +4358,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4530,7 +4401,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4592,7 +4463,7 @@
                   "minimum": 0
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4637,7 +4508,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4682,7 +4553,7 @@
                   "format": "int32"
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -4717,49 +4588,6 @@
               "required": [
                 "operation",
                 "key_code"
-              ]
-            }
-          ]
-        },
-        "VisualLeaseInput": {
-          "oneOf": [
-            {
-              "description": "Take exclusive use of screen input. While the lease is held, every interaction must carry its `lease_id`; observing is never restricted.",
-              "type": "object",
-              "properties": {
-                "operation": {
-                  "type": "string",
-                  "const": "acquire"
-                },
-                "ttl_ms": {
-                  "description": "How long the lease survives without an interaction that uses it; each such interaction renews it.",
-                  "type": "integer",
-                  "format": "uint64",
-                  "default": 60000,
-                  "maximum": 600000,
-                  "minimum": 1000
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "lease_id": {
-                  "$ref": "#/$defs/UuidV4"
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "release"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "lease_id"
               ]
             }
           ]
@@ -4920,8 +4748,6 @@
             "RESOURCE_LIMIT",
             "INTERNAL_ERROR",
             "NOT_EMPTY",
-            "ARCHIVE_CORRUPT",
-            "ARCHIVE_ENCRYPTED",
             "RUN_AS_UNAVAILABLE",
             "EXECUTION_FAILED",
             "CANCEL_FAILED",
@@ -6726,7 +6552,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -6769,7 +6595,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -6831,7 +6657,7 @@
                   "minimum": 0
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -6876,7 +6702,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -6921,7 +6747,7 @@
                   "format": "int32"
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8211,7 +8037,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8254,7 +8080,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8316,7 +8142,7 @@
                   "minimum": 0
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8361,7 +8187,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -8406,7 +8232,7 @@
                   "format": "int32"
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9551,7 +9377,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9594,7 +9420,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9656,7 +9482,7 @@
                   "minimum": 0
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9701,7 +9527,7 @@
               "type": "object",
               "properties": {
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -9746,7 +9572,7 @@
                   "format": "int32"
                 },
                 "lease_id": {
-                  "description": "Lease taken with `visual.lease`; required while a lease is held.",
+                  "description": "The screen lease of an agent turn or automation run, which then holds the screen.",
                   "anyOf": [
                     {
                       "$ref": "#/$defs/UuidV4"
@@ -10573,179 +10399,6 @@
           "required": [
             "version_name",
             "version_code"
-          ]
-        }
-      }
-    },
-    "result.filesystem.archive.accepted": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "TaskAccepted",
-      "type": "object",
-      "properties": {
-        "task_id": {
-          "$ref": "#/$defs/UuidV4"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "task_id"
-      ],
-      "$defs": {
-        "UuidV4": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-        }
-      }
-    },
-    "result.filesystem.archive.list": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "FilesystemArchiveListResult",
-      "type": "object",
-      "properties": {
-        "entries": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ArchiveEntry"
-          }
-        },
-        "operation": {
-          "$ref": "#/$defs/ArchiveListOperation"
-        },
-        "truncated": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "operation",
-        "entries",
-        "truncated"
-      ],
-      "$defs": {
-        "ArchiveEntry": {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "size": {
-              "type": [
-                "integer",
-                "null"
-              ],
-              "format": "uint64",
-              "minimum": 0
-            },
-            "type": {
-              "$ref": "#/$defs/ArchiveEntryType"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "path",
-            "type"
-          ]
-        },
-        "ArchiveEntryType": {
-          "type": "string",
-          "enum": [
-            "file",
-            "directory",
-            "symlink",
-            "other"
-          ]
-        },
-        "ArchiveListOperation": {
-          "type": "string",
-          "enum": [
-            "list"
-          ]
-        }
-      }
-    },
-    "result.filesystem.archive.terminal": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "FilesystemArchiveTaskResult",
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "destination": {
-              "$ref": "#/$defs/FileTarget"
-            },
-            "entries_extracted": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "operation": {
-              "type": "string",
-              "const": "extract"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "operation",
-            "destination",
-            "entries_extracted"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "bytes_written": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "destination": {
-              "$ref": "#/$defs/FileTarget"
-            },
-            "entries_archived": {
-              "type": "integer",
-              "format": "uint64",
-              "minimum": 0
-            },
-            "operation": {
-              "type": "string",
-              "const": "create"
-            },
-            "sha256": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "operation",
-            "destination",
-            "entries_archived",
-            "bytes_written",
-            "sha256"
-          ]
-        }
-      ],
-      "$defs": {
-        "FileTarget": {
-          "type": "object",
-          "properties": {
-            "type": {
-              "$ref": "#/$defs/FileTargetType"
-            },
-            "value": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "type",
-            "value"
-          ]
-        },
-        "FileTargetType": {
-          "type": "string",
-          "enum": [
-            "path",
-            "content_uri"
           ]
         }
       }
@@ -12619,8 +12272,6 @@
             "RESOURCE_LIMIT",
             "INTERNAL_ERROR",
             "NOT_EMPTY",
-            "ARCHIVE_CORRUPT",
-            "ARCHIVE_ENCRYPTED",
             "RUN_AS_UNAVAILABLE",
             "EXECUTION_FAILED",
             "CANCEL_FAILED",
@@ -12706,66 +12357,6 @@
           "enum": [
             "path",
             "content_uri"
-          ]
-        },
-        "FilesystemArchiveTaskResult": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "destination": {
-                  "$ref": "#/$defs/FileTarget"
-                },
-                "entries_extracted": {
-                  "type": "integer",
-                  "format": "uint64",
-                  "minimum": 0
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "extract"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "destination",
-                "entries_extracted"
-              ]
-            },
-            {
-              "type": "object",
-              "properties": {
-                "bytes_written": {
-                  "type": "integer",
-                  "format": "uint64",
-                  "minimum": 0
-                },
-                "destination": {
-                  "$ref": "#/$defs/FileTarget"
-                },
-                "entries_archived": {
-                  "type": "integer",
-                  "format": "uint64",
-                  "minimum": 0
-                },
-                "operation": {
-                  "type": "string",
-                  "const": "create"
-                },
-                "sha256": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "operation",
-                "destination",
-                "entries_archived",
-                "bytes_written",
-                "sha256"
-              ]
-            }
           ]
         },
         "FilesystemDownloadResult": {
@@ -12890,9 +12481,6 @@
               "$ref": "#/$defs/FilesystemDownloadResult"
             },
             {
-              "$ref": "#/$defs/FilesystemArchiveTaskResult"
-            },
-            {
               "$ref": "#/$defs/CommandResult"
             },
             {
@@ -12962,33 +12550,6 @@
         "True": {
           "type": "boolean",
           "const": true
-        }
-      }
-    },
-    "result.visual.lease": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "title": "VisualLeaseResult",
-      "type": "object",
-      "properties": {
-        "expires_in_ms": {
-          "description": "Time left before the lease lapses; 0 once it is released.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "lease_id": {
-          "$ref": "#/$defs/UuidV4"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "lease_id",
-        "expires_in_ms"
-      ],
-      "$defs": {
-        "UuidV4": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         }
       }
     },

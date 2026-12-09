@@ -114,7 +114,6 @@ impl Tools {
                 FilesystemCall::Write(input) => filesystem::write(input),
                 FilesystemCall::Manage(input) => filesystem::manage(input),
                 FilesystemCall::Download(input) => Ok(filesystem::download(self, input)),
-                FilesystemCall::Archive(_) => return None,
             },
             PublicPayload::Network { call } => match call {
                 NetworkCall::Inspect(input) => {
@@ -174,7 +173,6 @@ impl Tools {
                 VisualCall::Observe(input) => visual::observe(self, input),
                 VisualCall::View(input) => visual::view(self, input),
                 VisualCall::Interact(input) => visual::interact(self, input),
-                VisualCall::Lease(input) => visual::lease(self, input),
             },
             _ => return None,
         };

@@ -162,7 +162,6 @@ async fn i10_g03_tool_catalog_is_a_static_table_independent_of_grants() {
             {"name": "write", "automation_compatible": false, "capability_requirement": "dynamic"},
             {"name": "manage", "automation_compatible": true, "capability_requirement": "dynamic"},
             {"name": "download", "automation_compatible": true, "capability_requirement": "dynamic"},
-            {"name": "archive", "automation_compatible": false, "capability_requirement": "dynamic"},
         ])
     );
 

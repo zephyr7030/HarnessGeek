@@ -22,7 +22,7 @@ string_enum!(ErrorCode {
     InvalidArgument=>"INVALID_ARGUMENT", NotFound=>"NOT_FOUND", AlreadyExists=>"ALREADY_EXISTS", PermissionDenied=>"PERMISSION_DENIED",
     CapabilityUnavailable=>"CAPABILITY_UNAVAILABLE", Unsupported=>"UNSUPPORTED", StaleAuthority=>"STALE_AUTHORITY", StaleReference=>"STALE_REFERENCE",
     RevisionConflict=>"REVISION_CONFLICT", Timeout=>"TIMEOUT", Cancelled=>"CANCELLED", IoError=>"IO_ERROR", ProtocolIncompatible=>"PROTOCOL_INCOMPATIBLE",
-    ResourceLimit=>"RESOURCE_LIMIT", InternalError=>"INTERNAL_ERROR", NotEmpty=>"NOT_EMPTY", ArchiveCorrupt=>"ARCHIVE_CORRUPT", ArchiveEncrypted=>"ARCHIVE_ENCRYPTED",
+    ResourceLimit=>"RESOURCE_LIMIT", InternalError=>"INTERNAL_ERROR", NotEmpty=>"NOT_EMPTY",
     RunAsUnavailable=>"RUN_AS_UNAVAILABLE", ExecutionFailed=>"EXECUTION_FAILED", CancelFailed=>"CANCEL_FAILED", CaptureFailed=>"CAPTURE_FAILED", HostTransitionPending=>"HOST_TRANSITION_PENDING"
 });
 
@@ -43,8 +43,6 @@ pub const ERROR_CODE_TOKENS: &[&str] = &[
     "RESOURCE_LIMIT",
     "INTERNAL_ERROR",
     "NOT_EMPTY",
-    "ARCHIVE_CORRUPT",
-    "ARCHIVE_ENCRYPTED",
     "RUN_AS_UNAVAILABLE",
     "EXECUTION_FAILED",
     "CANCEL_FAILED",

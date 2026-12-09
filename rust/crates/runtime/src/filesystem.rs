@@ -6,16 +6,14 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use contract::{
-    ArchiveEntry, ArchiveEntryType, ArchiveListOperation, DataEncoding, ErrorCode, FileEntry,
-    FileTarget, FileTargetType, FileType, FilesystemArchiveInput, FilesystemArchiveListResult,
-    FilesystemArchiveTaskResult, FilesystemDownloadInput, FilesystemDownloadResult,
-    FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult,
-    FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult,
-    ManageOperation, MotherTool, Replacement, RequestId, TaskAccepted, True, UuidV4,
+    DataEncoding, ErrorCode, FileEntry, FileTarget, FileTargetType, FileType,
+    FilesystemDownloadInput, FilesystemDownloadResult, FilesystemInspectInput,
+    FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult, FilesystemReadInput,
+    FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult, ManageOperation, MotherTool,
+    Replacement, RequestId, TaskAccepted, True, UuidV4,
 };
 use domain::DomainError;
 use domain::{AdmittedExecutor, ExecutorRequest, FilesystemRoute, resolve_executor};
-use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -27,7 +25,6 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const MAX_INLINE_ENVELOPE_OVERHEAD: usize = 1_024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -126,18 +123,11 @@ fn filesystem_action(call: &contract::FilesystemCall) -> &'static str {
         contract::FilesystemCall::Write(_) => "write",
         contract::FilesystemCall::Manage(_) => "manage",
         contract::FilesystemCall::Download(_) => "download",
-        contract::FilesystemCall::Archive(_) => "archive",
     }
 }
 
 fn is_filesystem_task(call: &contract::FilesystemCall) -> bool {
-    matches!(
-        call,
-        contract::FilesystemCall::Download(_)
-            | contract::FilesystemCall::Archive(
-                FilesystemArchiveInput::Extract { .. } | FilesystemArchiveInput::Create { .. }
-            )
-    )
+    matches!(call, contract::FilesystemCall::Download(_))
 }
 
 fn new_uuid() -> Result<UuidV4, DomainError> {
@@ -395,25 +385,6 @@ fn filesystem_route(
             } => (FilesystemRoute::Mutation, vec![source, destination]),
         },
         FilesystemCall::Download(input) => (FilesystemRoute::Mutation, vec![&input.destination]),
-        FilesystemCall::Archive(input) => match input {
-            FilesystemArchiveInput::List { target, .. } => {
-                (FilesystemRoute::InspectOrRead, vec![target])
-            }
-            FilesystemArchiveInput::Extract {
-                target,
-                destination,
-                ..
-            } => (FilesystemRoute::Mutation, vec![target, destination]),
-            FilesystemArchiveInput::Create {
-                sources,
-                destination,
-                ..
-            } => {
-                let mut targets = sources.iter().collect::<Vec<_>>();
-                targets.push(destination);
-                (FilesystemRoute::Mutation, targets)
-            }
-        },
     };
     let target_type = targets
         .first()
@@ -436,17 +407,6 @@ fn filesystem_route(
         ));
     }
     Ok((route, target_type))
-}
-
-fn is_android_shared_storage_path(value: &str) -> bool {
-    let path = value.trim_end_matches('/');
-    path == "/sdcard"
-        || path.starts_with("/sdcard/")
-        || path == "/storage/self/primary"
-        || path.starts_with("/storage/self/primary/")
-        || path
-            .strip_prefix("/storage/emulated/")
-            .is_some_and(|suffix| !suffix.is_empty())
 }
 
 pub struct FilesystemKernel;
@@ -669,89 +629,6 @@ fn filesystem_executor_is_current(
     }
 }
 
-fn copy_with_claim<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    claim: &crate::LocalExecutionClaim,
-) -> Result<u64, DomainError> {
-    let mut total = 0_u64;
-    let mut buffer = [0_u8; 64 * 1_024];
-    loop {
-        cancellation_checkpoint(Some(claim))?;
-        let read = reader.read(&mut buffer).map_err(fs_error)?;
-        if read == 0 {
-            break;
-        }
-        writer.write_all(&buffer[..read]).map_err(fs_error)?;
-        total = total.checked_add(read as u64).ok_or_else(|| {
-            DomainError::new(ErrorCode::ResourceLimit, "filesystem byte count overflow")
-        })?;
-    }
-    Ok(total)
-}
-
-/// Copies one local directory tree onto another before publication. Android shared storage
-/// synthesizes modes and rejects chmod, so permissions are retained only on filesystems that own
-/// real Unix mode bits.
-fn copy_local_directory(
-    source: &Path,
-    destination: &Path,
-    claim: Option<&crate::LocalExecutionClaim>,
-    preserve_permissions: bool,
-) -> Result<(), DomainError> {
-    let mut children = fs::read_dir(source)
-        .map_err(fs_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(fs_error)?;
-    children.sort_by_key(fs::DirEntry::file_name);
-    for child in children {
-        cancellation_checkpoint(claim)?;
-        let source_child = child.path();
-        let destination_child = destination.join(child.file_name());
-        let metadata = child.metadata().map_err(fs_error)?;
-        if metadata.is_dir() {
-            fs::create_dir(&destination_child).map_err(fs_error)?;
-            if preserve_permissions {
-                fs::set_permissions(&destination_child, metadata.permissions())
-                    .map_err(fs_error)?;
-            }
-            copy_local_directory(
-                &source_child,
-                &destination_child,
-                claim,
-                preserve_permissions,
-            )?;
-        } else if metadata.is_file() {
-            let mut input = File::open(&source_child).map_err(fs_error)?;
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&destination_child)
-                .map_err(fs_error)?;
-            match claim {
-                Some(claim) => {
-                    copy_with_claim(&mut input, &mut output, claim)?;
-                }
-                None => {
-                    std::io::copy(&mut input, &mut output).map_err(fs_error)?;
-                }
-            }
-            if preserve_permissions {
-                fs::set_permissions(&destination_child, metadata.permissions())
-                    .map_err(fs_error)?;
-            }
-            output.sync_all().map_err(fs_error)?;
-        } else {
-            return Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "archive extraction produced an unsupported entry",
-            ));
-        }
-    }
-    sync_directory(destination)
-}
-
-
 fn execute_framework_filesystem<F>(
     kernel: &FilesystemKernel,
     framework: &F,
@@ -806,7 +683,6 @@ fn filesystem_call_operation(call: &contract::FilesystemCall) -> String {
         contract::FilesystemCall::Write(_) => "write",
         contract::FilesystemCall::Manage(_) => "manage",
         contract::FilesystemCall::Download(_) => "download",
-        contract::FilesystemCall::Archive(_) => "archive",
     };
     format!("filesystem.{action}")
 }
@@ -891,49 +767,6 @@ impl FilesystemKernel {
                     .map(contract::TaskTerminalResult::FilesystemDownload)
                     .map(FilesystemExecutionResult::Task)
             }
-            contract::FilesystemCall::Archive(input) => match input {
-                FilesystemArchiveInput::List { .. } => {
-                    synchronous_result(self.archive_list(input)?)
-                }
-                FilesystemArchiveInput::Extract {
-                    target,
-                    destination,
-                    overwrite,
-                } => {
-                    let temporary = temporary_directory.ok_or_else(|| {
-                        DomainError::new(
-                            ErrorCode::InternalError,
-                            "filesystem Task has no temp owner",
-                        )
-                    })?;
-                    self.archive_extract_inner(target, destination, overwrite, temporary, claim)
-                        .map(contract::TaskTerminalResult::FilesystemArchive)
-                        .map(FilesystemExecutionResult::Task)
-                }
-                FilesystemArchiveInput::Create {
-                    sources,
-                    destination,
-                    format,
-                    overwrite,
-                } => {
-                    let temporary = temporary_directory.ok_or_else(|| {
-                        DomainError::new(
-                            ErrorCode::InternalError,
-                            "filesystem Task has no temp owner",
-                        )
-                    })?;
-                    self.archive_create_inner(
-                        sources,
-                        destination,
-                        format,
-                        overwrite,
-                        temporary,
-                        claim,
-                    )
-                    .map(contract::TaskTerminalResult::FilesystemArchive)
-                    .map(FilesystemExecutionResult::Task)
-                }
-            },
         }
     }
 
@@ -1260,185 +1093,6 @@ impl FilesystemKernel {
         }
         outcome
     }
-
-    pub fn archive_list(
-        &self,
-        input: FilesystemArchiveInput,
-    ) -> Result<FilesystemArchiveListResult, DomainError> {
-        let FilesystemArchiveInput::List {
-            target,
-            max_entries,
-        } = input
-        else {
-            return Err(DomainError::invalid("archive list requires list input"));
-        };
-        require_path(&target)?;
-        if !(1..=5_000).contains(&max_entries) {
-            return Err(DomainError::invalid("archive list bound is invalid"));
-        }
-        let path = normalize_absolute_path(&target.value)?;
-        let mut file = File::open(path).map_err(fs_error)?;
-        let format = detect_archive(&mut file)?;
-        file.rewind().map_err(fs_error)?;
-        let (entries, truncated) = list_archive(file, format, max_entries as usize)?;
-        Ok(FilesystemArchiveListResult {
-            operation: ArchiveListOperation::List,
-            entries,
-            truncated,
-        })
-    }
-
-    pub fn archive_create(
-        &self,
-        sources: Vec<FileTarget>,
-        destination: FileTarget,
-        format: contract::ArchiveFormat,
-        overwrite: bool,
-        temporary_directory: &Path,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        self.archive_create_inner(
-            sources,
-            destination,
-            format,
-            overwrite,
-            temporary_directory,
-            None,
-        )
-    }
-
-    fn archive_create_inner(
-        &self,
-        sources: Vec<FileTarget>,
-        destination: FileTarget,
-        format: contract::ArchiveFormat,
-        overwrite: bool,
-        temporary_directory: &Path,
-        claim: Option<&crate::LocalExecutionClaim>,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        cancellation_checkpoint(claim)?;
-        if sources.is_empty() || sources.len() > 1_000 {
-            return Err(DomainError::invalid("archive source count is invalid"));
-        }
-        require_path(&destination)?;
-        let destination_path = normalize_absolute_path(&destination.value)?;
-        let mut source_paths = Vec::with_capacity(sources.len());
-        for source in &sources {
-            require_path(source)?;
-            source_paths.push(normalize_absolute_path(&source.value)?);
-        }
-        fs::create_dir_all(temporary_directory).map_err(fs_error)?;
-        let temporary = temporary_directory.join("archive.part");
-        let _ = fs::remove_file(&temporary);
-        let outcome = (|| {
-            let entries_archived = match format {
-                contract::ArchiveFormat::Zip => create_zip(&source_paths, &temporary)?,
-                contract::ArchiveFormat::Tar => create_tar(&source_paths, &temporary, false)?,
-                contract::ArchiveFormat::TarGz => create_tar(&source_paths, &temporary, true)?,
-            };
-            let (expected_size, expected_digest) = hash_file(&temporary, claim)?;
-            publish_with_claim(claim, || {
-                publish_file(&temporary, &destination_path, overwrite)
-            })?;
-            let (verified_size, verified_digest) = hash_file(&destination_path, claim)?;
-            if verified_size != expected_size || verified_digest != expected_digest {
-                return Err(postcondition_error());
-            }
-            Ok(FilesystemArchiveTaskResult::Create {
-                destination,
-                entries_archived,
-                bytes_written: expected_size,
-                sha256: expected_digest,
-            })
-        })();
-        if outcome.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        outcome
-    }
-
-    pub fn archive_extract(
-        &self,
-        target: FileTarget,
-        destination: FileTarget,
-        overwrite: bool,
-        temporary_directory: &Path,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        self.archive_extract_inner(target, destination, overwrite, temporary_directory, None)
-    }
-
-    fn archive_extract_inner(
-        &self,
-        target: FileTarget,
-        destination: FileTarget,
-        overwrite: bool,
-        temporary_directory: &Path,
-        claim: Option<&crate::LocalExecutionClaim>,
-    ) -> Result<FilesystemArchiveTaskResult, DomainError> {
-        cancellation_checkpoint(claim)?;
-        require_path(&target)?;
-        require_path(&destination)?;
-        let source_path = normalize_absolute_path(&target.value)?;
-        let preserve_permissions = !is_android_shared_storage_path(&destination.value);
-        let destination_path = normalize_absolute_path(&destination.value)?;
-        let mut file = File::open(source_path).map_err(fs_error)?;
-        let format = detect_archive(&mut file)?;
-        file.rewind().map_err(fs_error)?;
-        let stage = temporary_directory.join("extract.part");
-        if stage.exists() {
-            fs::remove_dir_all(&stage).map_err(fs_error)?;
-        }
-        fs::create_dir_all(&stage).map_err(fs_error)?;
-        let result = extract_archive(file, format, &stage);
-        let entries_extracted = match result {
-            Ok(count) => count,
-            Err(error) => {
-                let _ = fs::remove_dir_all(&stage);
-                return Err(error);
-            }
-        };
-        if destination_path.exists() && !overwrite {
-            fs::remove_dir_all(&stage).map_err(fs_error)?;
-            return Err(DomainError::new(
-                ErrorCode::AlreadyExists,
-                "archive destination already exists",
-            ));
-        }
-        // The stage lives under the Runtime's own temporary directory, which is another filesystem
-        // whenever the destination is shared storage, and no directory renames across filesystems.
-        // The extracted tree is copied into a sibling of the destination first, so the rename that
-        // publishes it stays inside the destination's own directory.
-        let publication = temporary_sibling(&destination_path)?;
-        let publication_mode = fs::metadata(&stage).map_err(fs_error)?.permissions();
-        let mut publication_owned = false;
-        let published = (|| {
-            fs::create_dir(&publication).map_err(fs_error)?;
-            publication_owned = true;
-            if preserve_permissions {
-                fs::set_permissions(&publication, publication_mode).map_err(fs_error)?;
-            }
-            copy_local_directory(&stage, &publication, claim, preserve_permissions)?;
-            cancellation_checkpoint(claim)?;
-            publish_with_claim(claim, || {
-                publish_directory(&publication, &destination_path, overwrite)
-            })
-        })();
-        if published.is_err()
-            && publication_owned
-            && claim.is_none_or(crate::LocalExecutionClaim::cleanup_is_verified)
-            && fs::remove_dir_all(&publication).is_err()
-            && let Some(claim) = claim
-        {
-            claim.mark_cleanup_unverified();
-        }
-        published?;
-        if !destination_path.is_dir() {
-            return Err(postcondition_error());
-        }
-        Ok(FilesystemArchiveTaskResult::Extract {
-            destination,
-            entries_extracted,
-        })
-    }
 }
 
 async fn download_to_temporary(
@@ -1590,13 +1244,6 @@ fn publish_with_claim<T>(
 
 trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
-
-#[derive(Clone, Copy)]
-enum DetectedArchive {
-    Zip,
-    Tar,
-    TarGz,
-}
 
 fn require_path(target: &FileTarget) -> Result<(), DomainError> {
     if target.target_type == FileTargetType::Path {
@@ -2094,531 +1741,6 @@ fn create_symlink(target: &Path, destination: &Path, source: &Path) -> Result<()
     }
 }
 
-fn detect_archive(file: &mut File) -> Result<DetectedArchive, DomainError> {
-    let mut prefix = [0_u8; 512];
-    let read = file.read(&mut prefix).map_err(fs_error)?;
-    if read >= 4 && matches!(&prefix[..4], b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08") {
-        return Ok(DetectedArchive::Zip);
-    }
-    if read >= 2 && prefix[..2] == [0x1f, 0x8b] {
-        return Ok(DetectedArchive::TarGz);
-    }
-    if read == 512 && valid_tar_header(&prefix) {
-        return Ok(DetectedArchive::Tar);
-    }
-    Err(DomainError::new(
-        ErrorCode::Unsupported,
-        "archive content has no supported signature",
-    ))
-}
-
-fn valid_tar_header(header: &[u8; 512]) -> bool {
-    let stored = std::str::from_utf8(&header[148..156])
-        .ok()
-        .and_then(|value| u64::from_str_radix(value.trim_matches(['\0', ' ']), 8).ok());
-    let computed = header
-        .iter()
-        .enumerate()
-        .map(|(index, byte)| {
-            if (148..156).contains(&index) {
-                b' '
-            } else {
-                *byte
-            }
-        })
-        .map(u64::from)
-        .sum::<u64>();
-    stored == Some(computed)
-}
-
-fn list_archive(
-    file: File,
-    format: DetectedArchive,
-    limit: usize,
-) -> Result<(Vec<ArchiveEntry>, bool), DomainError> {
-    match format {
-        DetectedArchive::Zip => list_zip(file, limit),
-        DetectedArchive::Tar => list_tar(tar::Archive::new(file), limit),
-        DetectedArchive::TarGz => list_tar(tar::Archive::new(GzDecoder::new(file)), limit),
-    }
-}
-
-fn list_zip(file: File, limit: usize) -> Result<(Vec<ArchiveEntry>, bool), DomainError> {
-    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-    let truncated = archive.len() > limit;
-    let mut entries = Vec::with_capacity(min(archive.len(), limit));
-    for index in 0..min(archive.len(), limit) {
-        let entry = archive.by_index(index).map_err(zip_error)?;
-        if entry.encrypted() {
-            return Err(DomainError::new(
-                ErrorCode::ArchiveEncrypted,
-                "encrypted archive is unsupported",
-            ));
-        }
-        let path = safe_archive_path(entry.name())?;
-        entries.push(ArchiveEntry {
-            path: archive_name(&path, entry.is_dir()),
-            entry_type: zip_entry_type(&entry),
-            size: (!entry.is_dir()).then_some(entry.size()),
-        });
-    }
-    Ok((entries, truncated))
-}
-
-fn list_tar<R: Read>(
-    mut archive: tar::Archive<R>,
-    limit: usize,
-) -> Result<(Vec<ArchiveEntry>, bool), DomainError> {
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    for entry in archive.entries().map_err(archive_corrupt)? {
-        let entry = entry.map_err(archive_corrupt)?;
-        if entries.len() == limit {
-            truncated = true;
-            break;
-        }
-        let path = entry.path().map_err(archive_corrupt)?.into_owned();
-        validate_archive_relative(&path)?;
-        let entry_type = entry.header().entry_type();
-        entries.push(ArchiveEntry {
-            path: archive_name(&path, entry_type.is_dir()),
-            entry_type: tar_entry_type(entry_type),
-            size: entry_type.is_file().then(|| entry.size()),
-        });
-    }
-    Ok((entries, truncated))
-}
-
-fn create_zip(sources: &[PathBuf], temporary: &Path) -> Result<u64, DomainError> {
-    let file = File::create(temporary).map_err(fs_error)?;
-    let mut archive = ZipWriter::new(file);
-    let mut count = 0;
-    for source in sources {
-        let name = source
-            .file_name()
-            .ok_or_else(|| DomainError::invalid("archive source has no name"))?;
-        append_zip(&mut archive, source, Path::new(name), &mut count)?;
-    }
-    archive
-        .finish()
-        .map_err(zip_error)?
-        .sync_all()
-        .map_err(fs_error)?;
-    Ok(count)
-}
-
-fn append_zip(
-    archive: &mut ZipWriter<File>,
-    source: &Path,
-    relative: &Path,
-    count: &mut u64,
-) -> Result<(), DomainError> {
-    let metadata = fs::symlink_metadata(source).map_err(fs_error)?;
-    let name = relative.to_string_lossy().replace('\\', "/");
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    if metadata.is_dir() {
-        archive
-            .add_directory(format!("{name}/"), options)
-            .map_err(zip_error)?;
-        *count += 1;
-        let mut children = fs::read_dir(source)
-            .map_err(fs_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(fs_error)?;
-        children.sort_by_key(|entry| entry.file_name());
-        for child in children {
-            append_zip(
-                archive,
-                &child.path(),
-                &relative.join(child.file_name()),
-                count,
-            )?;
-        }
-    } else if metadata.is_file() {
-        archive.start_file(name, options).map_err(zip_error)?;
-        let mut input = File::open(source).map_err(fs_error)?;
-        std::io::copy(&mut input, archive).map_err(fs_error)?;
-        *count += 1;
-    } else {
-        return Err(DomainError::new(
-            ErrorCode::Unsupported,
-            "archive creation supports regular files and directories",
-        ));
-    }
-    Ok(())
-}
-
-fn create_tar(sources: &[PathBuf], temporary: &Path, gzip: bool) -> Result<u64, DomainError> {
-    let count = count_archive_entries(sources)?;
-    let file = File::create(temporary).map_err(fs_error)?;
-    if gzip {
-        let encoder = GzEncoder::new(file, Compression::default());
-        let mut archive = tar::Builder::new(encoder);
-        append_tar_sources(&mut archive, sources)?;
-        let encoder = archive.into_inner().map_err(fs_error)?;
-        encoder
-            .finish()
-            .map_err(fs_error)?
-            .sync_all()
-            .map_err(fs_error)?;
-    } else {
-        let mut archive = tar::Builder::new(file);
-        append_tar_sources(&mut archive, sources)?;
-        archive
-            .into_inner()
-            .map_err(fs_error)?
-            .sync_all()
-            .map_err(fs_error)?;
-    }
-    Ok(count)
-}
-
-fn append_tar_sources<W: Write>(
-    archive: &mut tar::Builder<W>,
-    sources: &[PathBuf],
-) -> Result<(), DomainError> {
-    archive.follow_symlinks(false);
-    for source in sources {
-        let name = source
-            .file_name()
-            .ok_or_else(|| DomainError::invalid("archive source has no name"))?;
-        if fs::symlink_metadata(source).map_err(fs_error)?.is_dir() {
-            archive
-                .append_dir_all(Path::new(name), source)
-                .map_err(fs_error)?;
-        } else {
-            archive
-                .append_path_with_name(source, Path::new(name))
-                .map_err(fs_error)?;
-        }
-    }
-    archive.finish().map_err(fs_error)
-}
-
-fn count_archive_entries(sources: &[PathBuf]) -> Result<u64, DomainError> {
-    sources.iter().try_fold(0_u64, |total, source| {
-        count_path_entries(source).and_then(|count| {
-            total.checked_add(count).ok_or_else(|| {
-                DomainError::new(ErrorCode::ResourceLimit, "archive entry count overflow")
-            })
-        })
-    })
-}
-
-fn count_path_entries(path: &Path) -> Result<u64, DomainError> {
-    let metadata = fs::symlink_metadata(path).map_err(fs_error)?;
-    if !metadata.is_dir() {
-        return Ok(1);
-    }
-    fs::read_dir(path)
-        .map_err(fs_error)?
-        .try_fold(1_u64, |total, entry| {
-            let count = count_path_entries(&entry.map_err(fs_error)?.path())?;
-            total.checked_add(count).ok_or_else(|| {
-                DomainError::new(ErrorCode::ResourceLimit, "archive entry count overflow")
-            })
-        })
-}
-
-fn extract_archive(
-    file: File,
-    format: DetectedArchive,
-    destination: &Path,
-) -> Result<u64, DomainError> {
-    match format {
-        DetectedArchive::Zip => extract_zip(file, destination),
-        DetectedArchive::Tar => extract_tar(tar::Archive::new(file), destination),
-        DetectedArchive::TarGz => extract_tar(tar::Archive::new(GzDecoder::new(file)), destination),
-    }
-}
-
-fn extract_zip(file: File, destination: &Path) -> Result<u64, DomainError> {
-    let mut archive = ZipArchive::new(file).map_err(zip_error)?;
-    let extraction = SecureExtractionRoot::open(destination)?;
-    let mut count = 0_u64;
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(zip_error)?;
-        if entry.encrypted() {
-            return Err(DomainError::new(
-                ErrorCode::ArchiveEncrypted,
-                "encrypted archive is unsupported",
-            ));
-        }
-        let relative = safe_archive_path(entry.name())?;
-        if entry.is_dir() {
-            extraction.create_directory(&relative)?;
-        } else if zip_entry_type(&entry) == ArchiveEntryType::File {
-            let mut output = extraction.create_file(&relative)?;
-            std::io::copy(&mut entry, &mut output).map_err(fs_error)?;
-            output.sync_all().map_err(fs_error)?;
-        } else {
-            return Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "archive link extraction is unsupported",
-            ));
-        }
-        count += 1;
-    }
-    Ok(count)
-}
-
-fn extract_tar<R: Read>(
-    mut archive: tar::Archive<R>,
-    destination: &Path,
-) -> Result<u64, DomainError> {
-    let extraction = SecureExtractionRoot::open(destination)?;
-    let mut count = 0_u64;
-    for entry in archive.entries().map_err(archive_corrupt)? {
-        let mut entry = entry.map_err(archive_corrupt)?;
-        let relative = entry.path().map_err(archive_corrupt)?.into_owned();
-        validate_archive_relative(&relative)?;
-        let kind = entry.header().entry_type();
-        if !(kind.is_file() || kind.is_dir()) {
-            return Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "archive link extraction is unsupported",
-            ));
-        }
-        if kind.is_dir() {
-            extraction.create_directory(&relative)?;
-        } else {
-            let mut output = extraction.create_file(&relative)?;
-            std::io::copy(&mut entry, &mut output).map_err(fs_error)?;
-            output.sync_all().map_err(fs_error)?;
-        }
-        count += 1;
-    }
-    Ok(count)
-}
-
-#[cfg(unix)]
-struct SecureExtractionRoot {
-    directory: std::os::fd::OwnedFd,
-}
-
-#[cfg(unix)]
-impl SecureExtractionRoot {
-    fn open(path: &Path) -> Result<Self, DomainError> {
-        use rustix::fs::{CWD, Mode, OFlags, openat};
-        let directory = openat(
-            CWD,
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(secure_extraction_error)?;
-        Ok(Self { directory })
-    }
-
-    fn create_directory(&self, relative: &Path) -> Result<(), DomainError> {
-        use std::os::fd::AsFd;
-        let mut current = None;
-        for component in relative.components() {
-            let Component::Normal(name) = component else {
-                return Err(archive_containment_error());
-            };
-            let parent_fd = current
-                .as_ref()
-                .map_or_else(|| self.directory.as_fd(), std::os::fd::AsFd::as_fd);
-            current = Some(open_or_create_directory_at(parent_fd, name)?);
-        }
-        Ok(())
-    }
-
-    fn create_file(&self, relative: &Path) -> Result<File, DomainError> {
-        use rustix::fs::{Mode, OFlags, openat};
-        use std::os::fd::AsFd;
-        let mut components = relative.components().collect::<Vec<_>>();
-        let Some(Component::Normal(name)) = components.pop() else {
-            return Err(archive_containment_error());
-        };
-        let mut current = None;
-        for component in components {
-            let Component::Normal(directory) = component else {
-                return Err(archive_containment_error());
-            };
-            let parent_fd = current
-                .as_ref()
-                .map_or_else(|| self.directory.as_fd(), AsFd::as_fd);
-            current = Some(open_or_create_directory_at(parent_fd, directory)?);
-        }
-        let parent_fd = current
-            .as_ref()
-            .map_or_else(|| self.directory.as_fd(), AsFd::as_fd);
-        openat(
-            parent_fd,
-            name,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map(File::from)
-        .map_err(secure_extraction_error)
-    }
-}
-
-#[cfg(unix)]
-fn open_or_create_directory_at(
-    parent_fd: std::os::fd::BorrowedFd<'_>,
-    name: &std::ffi::OsStr,
-) -> Result<std::os::fd::OwnedFd, DomainError> {
-    use rustix::{
-        fs::{Mode, OFlags, mkdirat, openat},
-        io::Errno,
-    };
-    if let Err(error) = mkdirat(parent_fd, name, Mode::from_raw_mode(0o700))
-        && error != Errno::EXIST
-    {
-        return Err(secure_extraction_error(error));
-    }
-    openat(
-        parent_fd,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(secure_extraction_error)
-}
-
-#[cfg(unix)]
-fn secure_extraction_error(error: rustix::io::Errno) -> DomainError {
-    use rustix::io::Errno;
-    if matches!(error, Errno::LOOP | Errno::NOTDIR | Errno::EXIST) {
-        archive_containment_error()
-    } else {
-        rustix_fs_error(error)
-    }
-}
-
-#[cfg(not(unix))]
-struct SecureExtractionRoot {
-    directory: PathBuf,
-}
-
-#[cfg(not(unix))]
-impl SecureExtractionRoot {
-    fn open(path: &Path) -> Result<Self, DomainError> {
-        if !fs::symlink_metadata(path)
-            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-        {
-            return Err(archive_containment_error());
-        }
-        Ok(Self {
-            directory: path.to_path_buf(),
-        })
-    }
-
-    fn create_directory(&self, relative: &Path) -> Result<(), DomainError> {
-        let mut current = self.directory.clone();
-        for component in relative.components() {
-            let Component::Normal(name) = component else {
-                return Err(archive_containment_error());
-            };
-            current.push(name);
-            match fs::create_dir(&current) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if !fs::symlink_metadata(&current).is_ok_and(|metadata| {
-                        metadata.is_dir() && !metadata.file_type().is_symlink()
-                    }) {
-                        return Err(archive_containment_error());
-                    }
-                }
-                Err(error) => return Err(fs_error(error)),
-            }
-        }
-        Ok(())
-    }
-
-    fn create_file(&self, relative: &Path) -> Result<File, DomainError> {
-        let Some(parent) = relative.parent() else {
-            return Err(archive_containment_error());
-        };
-        if !parent.as_os_str().is_empty() {
-            self.create_directory(parent)?;
-        }
-        let target = self.directory.join(relative);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(target)
-            .map_err(|error| {
-                if error.kind() == std::io::ErrorKind::AlreadyExists {
-                    archive_containment_error()
-                } else {
-                    fs_error(error)
-                }
-            })
-    }
-}
-
-fn archive_containment_error() -> DomainError {
-    DomainError::new(
-        ErrorCode::ArchiveCorrupt,
-        "archive entry escapes its destination",
-    )
-}
-
-fn safe_archive_path(value: &str) -> Result<PathBuf, DomainError> {
-    let path = PathBuf::from(value.replace('\\', "/"));
-    validate_archive_relative(&path)?;
-    Ok(path)
-}
-
-fn validate_archive_relative(path: &Path) -> Result<(), DomainError> {
-    if path.as_os_str().is_empty()
-        || path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                Component::Prefix(_)
-                    | Component::RootDir
-                    | Component::CurDir
-                    | Component::ParentDir
-            )
-        })
-    {
-        Err(DomainError::new(
-            ErrorCode::ArchiveCorrupt,
-            "archive entry escapes its destination",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-fn archive_name(path: &Path, directory: bool) -> String {
-    let mut name = path.to_string_lossy().replace('\\', "/");
-    if directory && !name.ends_with('/') {
-        name.push('/');
-    }
-    name
-}
-
-fn zip_entry_type<R: Read + ?Sized>(entry: &zip::read::ZipFile<'_, R>) -> ArchiveEntryType {
-    if entry.is_dir() {
-        ArchiveEntryType::Directory
-    } else if entry
-        .unix_mode()
-        .is_some_and(|mode| mode & 0o170000 == 0o120000)
-    {
-        ArchiveEntryType::Symlink
-    } else {
-        ArchiveEntryType::File
-    }
-}
-
-fn tar_entry_type(value: tar::EntryType) -> ArchiveEntryType {
-    if value.is_file() {
-        ArchiveEntryType::File
-    } else if value.is_dir() {
-        ArchiveEntryType::Directory
-    } else if value.is_symlink() {
-        ArchiveEntryType::Symlink
-    } else {
-        ArchiveEntryType::Other
-    }
-}
-
 fn publish_file(temporary: &Path, destination: &Path, overwrite: bool) -> Result<(), DomainError> {
     let mut input = File::open(temporary).map_err(fs_error)?;
     publish_file_from_reader(&mut input, destination, overwrite)?;
@@ -2829,68 +1951,11 @@ fn publish_renamed_path(
     sync_parent(destination)
 }
 
-#[cfg(unix)]
-fn publish_directory(stage: &Path, destination: &Path, overwrite: bool) -> Result<(), DomainError> {
-    publish_renamed_path(stage, destination, overwrite)
-}
-
-#[cfg(not(unix))]
-fn publish_directory(stage: &Path, destination: &Path, overwrite: bool) -> Result<(), DomainError> {
-    if destination.exists() {
-        return Err(DomainError::new(
-            if overwrite {
-                ErrorCode::Unsupported
-            } else {
-                ErrorCode::AlreadyExists
-            },
-            "archive destination does not support atomic directory replacement",
-        ));
-    }
-    fs::rename(stage, destination).map_err(fs_error)?;
-    sync_parent(destination)
-}
-
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-fn hash_file(
-    path: &Path,
-    claim: Option<&crate::LocalExecutionClaim>,
-) -> Result<(u64, String), DomainError> {
-    let mut file = File::open(path).map_err(fs_error)?;
-    hash_reader(&mut file, claim)
-}
-
-fn hash_reader<R: Read>(
-    reader: &mut R,
-    claim: Option<&crate::LocalExecutionClaim>,
-) -> Result<(u64, String), DomainError> {
-    let mut size = 0_u64;
-    let mut digest = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1_024];
-    loop {
-        cancellation_checkpoint(claim)?;
-        let read = reader.read(&mut buffer).map_err(fs_error)?;
-        if read == 0 {
-            break;
-        }
-        size = size.checked_add(read as u64).ok_or_else(|| {
-            DomainError::new(ErrorCode::ResourceLimit, "filesystem byte count overflow")
-        })?;
-        digest.update(&buffer[..read]);
-    }
-    Ok((
-        size,
-        digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    ))
 }
 
 fn fs_error(error: std::io::Error) -> DomainError {
@@ -2907,14 +1972,6 @@ fn fs_error(error: std::io::Error) -> DomainError {
 #[cfg(unix)]
 fn rustix_fs_error(error: rustix::io::Errno) -> DomainError {
     fs_error(error.into())
-}
-
-fn zip_error(_: zip::result::ZipError) -> DomainError {
-    DomainError::new(ErrorCode::ArchiveCorrupt, "ZIP archive is corrupt")
-}
-
-fn archive_corrupt(_: std::io::Error) -> DomainError {
-    DomainError::new(ErrorCode::ArchiveCorrupt, "archive is corrupt")
 }
 
 fn download_error(error: reqwest::Error) -> DomainError {
@@ -2947,41 +2004,5 @@ fn sync_directory(path: &Path) -> Result<(), DomainError> {
     {
         let _ = path;
         Ok(())
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::symlink;
-
-    #[test]
-    fn archive_extraction_never_follows_a_destination_symlink() {
-        let root = std::env::temp_dir().join(format!(
-            "harnessgeek-archive-containment-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("stage")).unwrap();
-        fs::create_dir_all(root.join("outside")).unwrap();
-        symlink(root.join("outside"), root.join("stage/pivot")).unwrap();
-
-        let archive_path = root.join("archive.zip");
-        let file = File::create(&archive_path).unwrap();
-        let mut archive = ZipWriter::new(file);
-        archive
-            .start_file(
-                "pivot/escape.txt",
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
-            )
-            .unwrap();
-        archive.write_all(b"escape").unwrap();
-        archive.finish().unwrap();
-
-        let result = extract_zip(File::open(&archive_path).unwrap(), &root.join("stage"));
-
-        assert_eq!(result.unwrap_err().code, ErrorCode::ArchiveCorrupt);
-        assert!(!root.join("outside/escape.txt").exists());
-        let _ = fs::remove_dir_all(&root);
     }
 }

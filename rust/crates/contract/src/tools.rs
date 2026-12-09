@@ -21,9 +21,6 @@ fn d200() -> u32 {
 fn d300() -> u64 {
     300
 }
-fn d60000() -> u64 {
-    60_000
-}
 fn d443() -> u16 {
     443
 }
@@ -303,8 +300,6 @@ pub enum FilesystemCall {
     Manage(FilesystemManageInput),
     #[serde(rename = "download")]
     Download(FilesystemDownloadInput),
-    #[serde(rename = "archive")]
-    Archive(FilesystemArchiveInput),
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -474,45 +469,6 @@ pub struct FilesystemDownloadInput {
 pub struct TaskAccepted {
     pub task_id: TaskId,
 }
-string_enum!(ArchiveFormat{Zip=>"zip",Tar=>"tar",TarGz=>"tar_gz"});
-string_enum!(ArchiveEntryType{File=>"file",Directory=>"directory",Symlink=>"symlink",Other=>"other"});
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, tag = "operation")]
-pub enum FilesystemArchiveInput {
-    #[serde(rename = "list")]
-    List {
-        target: FileTarget,
-        #[serde(default = "d200")]
-        #[schemars(range(min = 1, max = 5000))]
-        max_entries: u32,
-    },
-    #[serde(rename = "extract")]
-    Extract {
-        target: FileTarget,
-        destination: FileTarget,
-        #[serde(default)]
-        overwrite: bool,
-    },
-    #[serde(rename = "create")]
-    Create {
-        #[schemars(length(min = 1, max = 1000))]
-        sources: Vec<FileTarget>,
-        destination: FileTarget,
-        format: ArchiveFormat,
-        #[serde(default)]
-        overwrite: bool,
-    },
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ArchiveEntry {
-    pub path: String,
-    #[serde(rename = "type")]
-    pub entry_type: ArchiveEntryType,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-}
-
 string_enum!(RunAs{App=>"app",Shell=>"shell",Root=>"root"});
 string_enum!(CommandTerminalState{Completed=>"completed",Failed=>"failed"});
 string_enum!(CommandFailureCode{ExecutionFailed=>"EXECUTION_FAILED",Timeout=>"TIMEOUT"});
@@ -951,29 +907,6 @@ pub enum VisualCall {
     View(VisualViewInput),
     #[serde(rename = "interact")]
     Interact(VisualInteractInput),
-    #[serde(rename = "lease")]
-    Lease(VisualLeaseInput),
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, tag = "operation")]
-pub enum VisualLeaseInput {
-    /// Take exclusive use of screen input. While the lease is held, every interaction must carry its `lease_id`; observing is never restricted.
-    #[serde(rename = "acquire")]
-    Acquire {
-        /// How long the lease survives without an interaction that uses it; each such interaction renews it.
-        #[serde(default = "d60000")]
-        #[schemars(range(min = 1000, max = 600000))]
-        ttl_ms: u64,
-    },
-    #[serde(rename = "release")]
-    Release { lease_id: UuidV4 },
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VisualLeaseResult {
-    pub lease_id: UuidV4,
-    /// Time left before the lease lapses; 0 once it is released.
-    pub expires_in_ms: u64,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1048,7 +981,7 @@ pub enum VisualInteractInput {
         x: u32,
         /// Vertical coordinate in native display pixels: 0 <= y < display.height.
         y: u32,
-        /// Lease taken with `visual.lease`; required while a lease is held.
+        /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
@@ -1060,7 +993,7 @@ pub enum VisualInteractInput {
         x: u32,
         /// Vertical coordinate in native display pixels: 0 <= y < display.height.
         y: u32,
-        /// Lease taken with `visual.lease`; required while a lease is held.
+        /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
@@ -1079,7 +1012,7 @@ pub enum VisualInteractInput {
         #[serde(default = "d300")]
         #[schemars(range(min = 1, max = 10000))]
         duration_ms: u64,
-        /// Lease taken with `visual.lease`; required while a lease is held.
+        /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
@@ -1090,7 +1023,7 @@ pub enum VisualInteractInput {
         /// Observation the focused editor was chosen from; give it. Input is refused when the foreground app is no longer the observed one.
         #[serde(skip_serializing_if = "Option::is_none")]
         observation_id: Option<UuidV4>,
-        /// Lease taken with `visual.lease`; required while a lease is held.
+        /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
@@ -1103,7 +1036,7 @@ pub enum VisualInteractInput {
         /// Observation the key is meant for; give it, except for Wake Up (224). Input is refused when the foreground app is no longer the observed one.
         #[serde(skip_serializing_if = "Option::is_none")]
         observation_id: Option<UuidV4>,
-        /// Lease taken with `visual.lease`; required while a lease is held.
+        /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
@@ -1316,7 +1249,7 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 31] = [
+pub const ACTION_SPECS: [ActionSpec; 29] = [
     ActionSpec {
         tool: "context",
         action: "status",
@@ -1357,12 +1290,6 @@ pub const ACTION_SPECS: [ActionSpec; 31] = [
         tool: "filesystem",
         action: "download",
         automation_compatible: true,
-        capability_requirement: "dynamic",
-    },
-    ActionSpec {
-        tool: "filesystem",
-        action: "archive",
-        automation_compatible: false,
         capability_requirement: "dynamic",
     },
     ActionSpec {
@@ -1411,12 +1338,6 @@ pub const ACTION_SPECS: [ActionSpec; 31] = [
         tool: "visual",
         action: "interact",
         automation_compatible: true,
-        capability_requirement: "dynamic",
-    },
-    ActionSpec {
-        tool: "visual",
-        action: "lease",
-        automation_compatible: false,
         capability_requirement: "dynamic",
     },
     ActionSpec {

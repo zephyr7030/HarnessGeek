@@ -184,12 +184,8 @@ CALLS = {
     "automation": AUTOMATION,
     "lease": [
         ("visual.lease", {"operation": "acquire", "ttl_ms": 60000}),
-        ("visual.interact", {"operation": "key", "key_code": 3}),
-        ("visual.lease", {"operation": "acquire"}),
-        ("visual.interact", {"operation": "key", "key_code": 3, "lease_id": "$step1:/result/lease_id"}),
-        ("visual.lease", {"operation": "release", "lease_id": "$step1:/result/lease_id"}),
-        ("visual.lease", {"operation": "release", "lease_id": "$step1:/result/lease_id"}),
-        ("visual.interact", {"operation": "key", "key_code": 3, "lease_id": "$step1:/result/lease_id"}),
+        ("filesystem.archive", {"operation": "list", "target": P("/x.zip")}),
+        ("visual.interact", {"operation": "key", "key_code": 3, "lease_id": "88000000-0000-4000-8000-0000000000aa"}),
         ("visual.interact", {"operation": "key", "key_code": 3}),
     ],
     "notify": [

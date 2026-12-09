@@ -1,9 +1,8 @@
 use contract::{
-    ArchiveFormat, Availability, CapabilityState, DataEncoding, FileTarget, FileTargetType,
-    FileType, FilesystemArchiveInput, FilesystemArchiveTaskResult, FilesystemCall,
-    FilesystemDownloadInput, FilesystemInspectInput, FilesystemManageInput, FilesystemReadInput,
-    FilesystemWriteInput, GrantFacts, ManageOperation, Replacement, RuntimeHost, RuntimeReadiness,
-    UuidV4,
+    Availability, CapabilityState, DataEncoding, FileTarget, FileTargetType, FileType,
+    FilesystemCall, FilesystemDownloadInput, FilesystemInspectInput, FilesystemManageInput,
+    FilesystemReadInput, FilesystemWriteInput, GrantFacts, ManageOperation, Replacement,
+    RuntimeHost, RuntimeReadiness, UuidV4,
 };
 use domain::{AdmissionFence, CapabilityContext, Provider, ProviderGenerations, ResolverFacts};
 use runtime::{
@@ -14,7 +13,6 @@ use runtime::{
     fakes::{FakeArtifacts, FakeCapabilities, FakeHostControl, FakePersistence},
     resolve_filesystem_executor,
 };
-use sha2::Digest as _;
 use std::{
     fs,
     io::{Read, Write},
@@ -750,10 +748,6 @@ fn i8_fs_g02_all_actions_share_one_non_mutating_executor_resolver() {
             overwrite: false,
             timeout_ms: 1_000,
         }),
-        FilesystemCall::Archive(FilesystemArchiveInput::List {
-            target: path.clone(),
-            max_entries: 200,
-        }),
     ];
 
     for call in &path_calls {
@@ -1065,98 +1059,6 @@ fn utf8_pages_keep_character_boundaries_after_json_escaping() {
 }
 
 #[test]
-fn i8_fs_g05_archive_detection_and_extraction_reject_escape_before_publication() {
-    let fixture = Fixture::new("archive");
-    let kernel = FilesystemKernel;
-    fs::create_dir(fixture.root.join("source")).unwrap();
-    fs::write(fixture.root.join("source/value.txt"), b"value").unwrap();
-
-    let created = kernel
-        .archive_create(
-            vec![fixture.target("source")],
-            fixture.target("bundle.bin"),
-            ArchiveFormat::Zip,
-            false,
-            &fixture.root.join("tmp-create"),
-        )
-        .unwrap();
-    let FilesystemArchiveTaskResult::Create {
-        entries_archived,
-        bytes_written,
-        sha256,
-        ..
-    } = created
-    else {
-        panic!("archive create returned the wrong result branch")
-    };
-    assert_eq!(entries_archived, 2);
-    assert!(bytes_written > 0);
-    assert_eq!(
-        sha256,
-        sha2::Sha256::digest(fs::read(fixture.root.join("bundle.bin")).unwrap())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    );
-
-    let listed = kernel
-        .archive_list(FilesystemArchiveInput::List {
-            target: fixture.target("bundle.bin"),
-            max_entries: 10,
-        })
-        .unwrap();
-    assert_eq!(
-        listed
-            .entries
-            .iter()
-            .map(|entry| entry.path.as_str())
-            .collect::<Vec<_>>(),
-        ["source/", "source/value.txt"]
-    );
-    assert!(!listed.truncated);
-
-    let extracted = kernel
-        .archive_extract(
-            fixture.target("bundle.bin"),
-            fixture.target("output"),
-            false,
-            &fixture.root.join("tmp-extract"),
-        )
-        .unwrap();
-    let FilesystemArchiveTaskResult::Extract {
-        entries_extracted, ..
-    } = extracted
-    else {
-        panic!("archive extract returned the wrong result branch")
-    };
-    assert_eq!(entries_extracted, 2);
-    assert_eq!(
-        fs::read(fixture.root.join("output/source/value.txt")).unwrap(),
-        b"value"
-    );
-
-    fs::write(fixture.root.join("corrupt.zip"), b"PK\x03\x04broken").unwrap();
-    let corrupt = kernel.archive_list(FilesystemArchiveInput::List {
-        target: fixture.target("corrupt.zip"),
-        max_entries: 10,
-    });
-    assert_eq!(
-        corrupt.unwrap_err().code,
-        contract::ErrorCode::ArchiveCorrupt
-    );
-
-    fs::write(fixture.root.join("not-archive.zip"), b"plain bytes").unwrap();
-    let unsupported = kernel.archive_list(FilesystemArchiveInput::List {
-        target: fixture.target("not-archive.zip"),
-        max_entries: 10,
-    });
-    assert_eq!(
-        unsupported.unwrap_err().code,
-        contract::ErrorCode::Unsupported
-    );
-}
-
-#[test]
 fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
     let fixture = Fixture::new("self-descendant");
     let kernel = FilesystemKernel;
@@ -1191,54 +1093,6 @@ fn i8_fs_g01_recursive_copy_and_move_reject_self_descendants_before_mutation() {
         fs::read(fixture.root.join("tree/moved/keep.txt")).unwrap(),
         b"keep"
     );
-}
-
-#[test]
-fn i8_fs_g01_archive_failure_cleans_task_temp_and_preserves_existing_destination() {
-    let fixture = Fixture::new("archive-failure");
-    let kernel = FilesystemKernel;
-    let create_temp = fixture.root.join("tmp-create");
-    let failed_create = kernel.archive_create(
-        vec![fixture.target("missing")],
-        fixture.target("unused.zip"),
-        ArchiveFormat::Zip,
-        false,
-        &create_temp,
-    );
-    assert_eq!(
-        failed_create.unwrap_err().code,
-        contract::ErrorCode::NotFound
-    );
-    assert!(!create_temp.join("archive.part").exists());
-
-    let malicious = fixture.root.join("escape.zip");
-    let file = fs::File::create(&malicious).unwrap();
-    let mut archive = zip::ZipWriter::new(file);
-    archive
-        .start_file("../escape.txt", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    archive.write_all(b"escape").unwrap();
-    archive.finish().unwrap();
-
-    fs::create_dir(fixture.root.join("destination")).unwrap();
-    fs::write(fixture.root.join("destination/keep.txt"), b"keep").unwrap();
-    let extract_temp = fixture.root.join("tmp-extract");
-    let failed_extract = kernel.archive_extract(
-        fixture.target("escape.zip"),
-        fixture.target("destination"),
-        true,
-        &extract_temp,
-    );
-    assert_eq!(
-        failed_extract.unwrap_err().code,
-        contract::ErrorCode::ArchiveCorrupt
-    );
-    assert_eq!(
-        fs::read(fixture.root.join("destination/keep.txt")).unwrap(),
-        b"keep"
-    );
-    assert!(!fixture.root.join("escape.txt").exists());
-    assert!(!extract_temp.join("extract.part").exists());
 }
 
 #[cfg(unix)]
