@@ -120,6 +120,8 @@ supervisor 单线程，用一个 epoll 等下面几类事件，不做其他事�
 
 ## 3. Rust 工作区
 
+0.2.0 起 crate 和模块划分以 §13 为准；本节和 §4 的模块表记录 0.1.x 的结构，其中的行为约定仍然有效。
+
 | crate | 处理 |
 |---|---|
 | `contract` | 修改：删除 `filesystem.archive`、`visual.lease` 的对外动作；删除 `visual.interact` 的节点目标（`target: node`、`node_ref`、`node_unavailable_reason`）和文本结果的 `data_ref` / `stdout_ref` / `stderr_ref`（§4.4）；新增工具 `skill`、`fetch`、`web_search`、`ask_user`、`session` 的 schema；自动化新增「智能体」步骤；§6 的帧格式；`context` 保留（App 和诊断使用，不提供给模型）。所有 `INVALID_ARGUMENT` 带出错字段的路径和原因 |
@@ -282,9 +284,9 @@ contract 中的 schema 是唯一来源，`agent::tools` 按固定规则投影成
 
 ### 4.5 屏幕队列
 
-- 现有 `visual.lease` 是抢占式加超时，没有排队。`agent::screen` 在其上实现先进先出队列：
-  一轮内第一次屏幕操作时排队取得 lease，本轮结束或进入 `等待回答` 时释放，持有期间自动续期。
+- 屏幕操作经一个先进先出队列：一轮内第一次屏幕操作时排队取得占用，本轮结束或进入 `等待回答` 时释放。
 - 自动化的屏幕步骤进入同一队列等待，不再因屏幕被占用而失败。
+- 对外的 `visual.lease` 已删除（§10），占用只在后台内部；实现见 §13.7。
 
 自动化的 `agent` 步骤由 Runtime 经 daemon 调用 Agent，携带 `agent` 和 `prompt`。该步骤在会话受理后继续执行。
 
@@ -613,44 +615,157 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 | D19 | 命令行工具包（2026-12-06） | 模块不带任何命令行工具；智能体用系统自带的命令，缺的工具按 `system-tools` skill 处理（§8） |
 | D20 | 0.2.0 瘦身（2026-12-09） | 产品代码砍掉一半以上（口径与基线见 §13），功能和对模型、对 App 的行为不变；可重写内部结构、合并 crate；删未用依赖、时区改读系统库、去掉 schemars、精简 skill 和工具说明；先瘦身，再做待办功能，最后测性能 |
 
-## 13. 0.2.0 瘦身（2026-12-09 所有者批准，实现细节 Claude 代定）
+## 13. 0.2.0 瘦身（2026-12-09 所有者批准；2026-12-09 晚定稿为施工架构，实现细节 Claude 代定）
 
-**口径**：git 跟踪的 `.rs`（截到 `#[cfg(test)]`，不含 `tests/`、`examples/`、`benches/`）、`.kt`、`.java`、`.ts`、`.tsx`、`.css`、`.mjs`、`.sh`、`.kts`，
-不含 `tools/`。测试不计入，但随内部结构一起改写为只测对外行为，覆盖不降。v0.1.1 基线 69,809 行，目标不超过 34,900 行。
-工具 schema 改成 JSON 数据文件后不计入代码行，结算时单独报它的行数。
+本节是 0.2.0 的目标架构，与 §3、§4 的 crate 和模块划分冲突时以本节为准；§2、§4.1–§4.7、§5–§9 的行为不变。
+施工步骤和完成标准在 HANDOFF.md 的任务书里，本节只写结构和约定。
 
-**不变的东西**（以 0.1.1 为准，改动前先导出做测试基准）
-- 发给模型的工具定义、`describe` 的返回、工具结果和出错信息（含 `INVALID_ARGUMENT` 的字段路径和原因）。
-- App 链路的请求、事件、反向请求和帧格式；会话目录、`config/`、用户智能体和 skill 的文件格式。
-- 自动化定义和触发语义、任务的状态和保留期、命令的前台等待与输出文件、后台生命周期（§2.1）。
+### 13.1 口径与目标
 
-**crate**
+- 计数：`python tools/count-lines.py [<git 版本>]`。计 git 跟踪的 `.rs`（截到第一个 `#[cfg(test)]`）、`.kt`、`.java`、`.ts`、
+  `.tsx`、`.css`、`.mjs`、`.sh`、`.kts`；不计 `tools/`，不计路径中含 `tests`、`test`、`androidTest`、`examples`、`benches`
+  目录的文件和 `*.test.*`。JSON 数据文件不计行，结算时单独报。
+- 基线 `v0.1.1` 按该脚本为 69,538 行（早先手工统计的 69,809 口径不同，作废）；目标不超过 **34,769** 行（一半）。
+- 测试不计入，随内部结构一起改写为只测对外行为，覆盖不降。
 
-| crate | 内容 |
+### 13.2 不变的东西（以 0.1.1 为准，用基准文件锁定）
+
+| 不变项 | 基准 |
 |---|---|
-| `common`（库） | 数据根和模块身份、空闲退出码、唤醒协议、原子写文件、App 链路帧；daemon 与 supervisor 共用 |
-| `daemon` | `harnessgeekd`：智能体、工具、自动化、任务、状态存储、App 链路、应用内更新；命令看护是它的 `guard` 子命令 |
-| `supervisor` | 不变 |
+| 发给模型的工具定义、`describe` 的返回 | `rust/fixtures/model-tools.json`（已有） |
+| 工具出错信息，含 `INVALID_ARGUMENT` 的字段路径、原因和字段表 | `rust/fixtures/invalid-arguments.json`（施工第一步从现有代码导出） |
+| 工具结果 | 真机调用组 `tools/device/calls.py <组>` 与 0.1.1 daemon 的输出逐条比对（`diff.py`） |
+| App 链路的帧、请求、事件、反向请求 | 现有 contract 的链路测试改写后保留；例外见 13.6 |
+| 会话目录、`config/`、用户智能体和 skill 的文件格式；自动化定义和触发语义；任务状态和保留期；命令前台等待与输出文件；后台生命周期（§2.1） | 现有行为测试 |
 
-`contract`、`domain`、`runtime`、`persistence`、`agent`、`app_native` 的内容并入上表；`harnessgeek-exec-guard` 不再单独打包。
+精简 skill 和工具说明（13.8 第 8 步）是唯一有意改动 `model-tools.json` 的步骤，diff 交所有者审。
 
-**删掉的继承层**（只服务一个 root 宿主或已删的 MCP 端口）
-- 公开请求信封、请求去重、准入栅栏、执行者选路和能力推导、端口与适配器及其假实现：智能体直接调用工具函数，
-  输入按 schema 校验后由 serde 解析。
-- App 的「滞留执行」闸门与 `stranded_executions`、`clear_stranded_executions`、`fault_files` 请求（所有者 2026-12-09 同意删除）：新状态模型没有滞留执行；「重置后台数据」改为删除 `state.json`。
-- 故障文件（`diagnostics/`）：没有读者；daemon 非空闲退出由 supervisor 在自己的日志里记一行（退出码或信号）。
-- 持久化的 owner / live / writer fence / reset intent、预留与恢复证明、故障注入：状态只有一份 `state.json`
-  （自动化、任务、执行记录），内存为准、写临时文件 fsync 后改名（§5.3 的保留期不变）。首次启动从 0.1.x 的
-  `runtime-state.json` 迁入自动化定义后删除旧文件。
-- 守护证明：命令仍由看护进程启动并独占一个进程组，daemon 退出时看护杀掉整个进程组；任务记录进程组号和组长启动时间，
-  daemon 启动时把未结束的任务记为中断，并清掉仍在的同一进程组。
-- schemars：工具 schema 是手写的 JSON 数据文件（内容即 0.1.1 生成的定义），不再从 Rust 类型生成。
+### 13.3 crate
 
-**体积**（2026-12-09 实测，arm64 发布构建）
+| crate | 内容 | 依赖 |
+|---|---|---|
+| `common`（库） | 模块身份与数据根、空闲退出码、supervisor 与 daemon 的交接协议、原子写文件（写临时文件、fsync、改名、fsync 目录） | 只有 std、libc |
+| `supervisor` | 不变（§2.1） | `common` |
+| `daemon` | `harnessgeekd`：App 链路、生命周期、工具、自动化、任务、智能体、应用内更新；命令看护是 `harnessgeekd guard` 子命令 | `common` 和第三方库 |
+
+`contract`、`domain`、`runtime`、`persistence`、`agent`、`app_native` 删除，所需内容并入 `daemon`；
+`harnessgeek-exec-guard` 不再打包（§5.1 的 `bin/` 只剩两个可执行文件）。`tools/check-architecture.ps1` 改为检查本表的依赖方向。
+
+### 13.4 daemon 模块
+
+```
+daemon/src/
+  main.rs          子命令分派：默认运行；guard
+  host/            装配和生命周期
+    mod.rs         启动：打开存储、建 Tools 和 Agent、启动调度器；主循环；「工作」集合与空闲交接（§2.1）
+    link.rs        App 链路：帧编解码、连接、有界发送队列、请求分发（只转发，不含业务）
+    reverse.rs     反向请求：通知、WebView 搜索、短时前台服务
+    wake_lock.rs  update.rs  apk_cert.rs
+  tools/           全部工具；模型、App、自动化走同一个入口
+    mod.rs         Tools；call()；ToolError 与出错 JSON
+    schema.rs      按 schema.json 诊断输入错误（INVALID_ARGUMENT 的路径、原因、字段表）
+    schema.json    全部动作的输入 schema 与说明（数据文件）
+    android.rs  filesystem.rs  visual.rs  network.rs  capture.rs  command.rs  tasks.rs
+    automation.rs  context.rs  artifacts.rs
+    tz.rs          读系统 tzdata
+    rrule.rs       RRULE 展开
+  platform/        系统薄封装，只被 tools 和 host 使用
+    helper.rs      framework 辅助进程（app_process）
+    content.rs  netlink.rs  pcap.rs  guard.rs
+  agent/           原 agent crate，模块划分沿用 §4 的表；host.rs、requests.rs 的端口转接随之消失
+```
+
+- 模块之间只有这一个方向：`host` → `agent`、`tools` → `platform`；`agent` → `tools`。`tools` 不知道 `agent`：自动化的智能体步骤
+  通过 `Tools` 构造时传入的一个函数启动（现有 `StartAgent`）。
+- 同一能力只有一份实现：现在 `daemon/src/{network,visual,android,content,command}.rs` 与 `tools/` 重复的部分合并到 `tools/` 或 `platform/`。
+
+### 13.5 工具入口与类型
+
+- 入口：`Tools::call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolError>`。
+  - 模型的调用：`agent::tools` 做现有的写法纠正（平铺字段、字符串化的 input 和数字等，§11.1）后直接调用，不再编码成请求信封。
+  - App 的调用：链路的 `submit` 请求仍收发 0.1.1 的信封形状（`outcome`、`protocol_version`、`request_id`、`result` 或 `error`），
+    在 `host::link` 解开信封后调用同一个入口。信封只在这一处编解码。
+  - 自动化步骤：直接调用同一个入口。
+- 输入：先用 serde 解析成各工具自己的输入类型（由 contract 迁来，去掉 schemars 派生）；失败时由 `tools::schema` 按 `schema.json`
+  找出出错字段和原因，生成与 0.1.1 相同的 `INVALID_ARGUMENT`（现在 `contract::validate` 的算法搬过来，改读数据文件）。
+- `schema.json` 是 schema 的唯一来源：内容是 0.1.1 生成的各动作输入 schema（含对模型隐藏的 `run_as`、`as_task`、`lease_id`）和
+  智能体自有工具（`skill`、`fetch`、`web_search`、`ask_user`、`session`）的 schema。发给模型的定义和 `describe` 由 `agent::tools`
+  从它投影（隐藏字段、按需描述的工具），结果必须与 `model-tools.json` 逐字节相同。结果 schema 不保留（没有读者）。
+- 出错：`ToolError { code, reason, peer_reason, os_error }`（即现在的 `DomainError`），错误码只保留仍会产生的；
+  转成 JSON 的函数只有一个（现在的 `tools::public_error`）。
+- 请求去重、准入栅栏、执行者选路、能力推导、端口与假实现全部删除，没有替代。
+
+### 13.6 状态与文件
+
+- Runtime 状态是数据根下的两个文件，各归一个模块，内存为准、经 `common` 的原子写落盘（§5.3 的保留期不变）：
+  `tasks.json`（任务，`tools::tasks`）和 `automations.json`（自动化定义、执行记录、上次默认网络、开机 id，`tools::automation`）。
+  早先写的「一份 `state.json`」作废：两者没有共同的事务，分开写不会产生两处各自更新的同一事实。
+- 0.1.x 迁移：首次启动时若有 `runtime-state.json`，自动化定义按现有导入逻辑迁入 `automations.json`（已实现）；导入写盘成功后删除
+  `runtime-state.json`、`runtime-state.lock`、`runtime-owner.json`、`runtime-live.json`、`runtime-live.lock`、`runtime-reset-intent.json`
+  和 `diagnostics/`。导入失败时保留旧文件、报错，不删。
+- 「重置后台数据」（`reset_runtime_data`）：取消全部任务并等它们的进程组清理完，删除 `tasks.json`、`automations.json` 和 `tmp/`，
+  再以空状态重新打开。会话、`config/`、用户智能体和 skill 不动。
+- 删除 App 的「滞留执行」闸门和 `stranded_executions`、`clear_stranded_executions`、`fault_files` 请求（所有者 2026-12-09 同意），
+  诊断导出里的 `fault_files` 一并去掉。daemon 非空闲退出只由 supervisor 在自己的日志里记一行（已实现）。
+- `context.status`：App 只用它判断后台是否可用（`RuntimeSnapshot` 的字段都没有读者）。改为返回
+  `{"version": <模块 versionCode>, "sdk_int": <int>, "host_generation": <int>}`，App 的 `RuntimeSnapshot` 同步缩成这三项，
+  同一个提交里两端一致。`context.catalog` 没有调用方，删除。`context` 仍不提供给模型。
+- 命令看护：命令由 `harnessgeekd guard` 启动并独占一个进程组；daemon 退出时看护杀掉整组；任务记录进程组号和组长启动时间，
+  daemon 启动时把未结束的任务记为 `interrupted` 并清掉仍在的同一进程组（已实现）。
+
+### 13.7 屏幕占用（§4.5 的实现）
+
+- 屏幕只有一个持有者，归 `tools::visual`：一个先进先出的等待队列（`tokio::sync::Mutex<()>`，它按请求顺序交出锁），
+  持有凭证是 `OwnedMutexGuard` 加一个 UUID；凭证释放即放开，没有超时和续期。
+- 智能体一轮在第一次屏幕操作前排队取得凭证，本轮结束或进入「等待回答」时释放；轮次被停止时排队随之取消。
+- 自动化执行在第一次屏幕步骤前排队取得凭证，执行结束释放；执行被取消时排队随之取消（任务的取消信号要能唤醒异步等待）。
+- `visual.interact` 只放行当前持有者：带了不匹配的 `lease_id` 返回 `PERMISSION_DENIED`，带了已释放或不存在的返回 `STALE_REFERENCE`，
+  不带且没人持有时照常执行（App 直接调用的情形）。
+- 现在的 100ms 轮询（`try_hold`）不是先进先出，按本节替换。
+
+### 13.8 施工顺序（每步测试全绿、可单独提交）
+
+1. 计数脚本和 `invalid-arguments.json` 基准。
+2. `context` 迁到 `tools::context`（13.6），旧 runtime 不再被构造；屏幕占用改为 13.7。
+3. 智能体直接调用 `Tools::call`，去掉信封往返。
+4. `schema.json` 与 `tools::schema` 代替 schemars 和 `contract::validate`；contract 的类型迁入 daemon；删除 `contract`。
+5. 删除 `runtime`、`domain`、`persistence`、`app_native`；0.1.x 旧文件清理（13.6）；App 删滞留执行闸门、`fault_files`，`RuntimeSnapshot` 缩小；
+   模块打包去掉 exec-guard；`check-architecture.ps1` 按 13.3 重写。
+6. `agent` 并入 `daemon/src/agent/`；daemon 按 13.4 整理，合并重复实现。
+7. `tz.rs` + `rrule.rs` 代替 chrono-tz 和 rrule（13.9）。
+8. 精简 skill、工具说明和系统提示词（改 `model-tools.json`，diff 交所有者审）。
+9. App、`ui-common`、对话页、framework 辅助进程（Java）精简到 13.10 的预算。
+10. 结算：行数、体积、真机全量回归、§2.1 的生命周期验收。
+
+### 13.9 时区与 RRULE
+
+- chrono-tz 约 1.2MB，rrule 连同它带进的 regex 约 1.0MB（用同版本最小程序对比测得）；rrule 硬依赖 chrono-tz，所以两者一起换掉。
+- 时区：读 `/apex/com.android.tzdata/etc/tz/tzdata`（没有时 `/system/usr/share/zoneinfo/tzdata`），按 Android tzdata 的索引找到时区，
+  解析其中的 TZif（v2 及以上用 64 位段和末尾的 POSIX TZ 规则）。只读一次、按时区缓存；文件读不到时报错，不退回 UTC。
+- RRULE：接受的写法、`DTSTART` 的要求（本地时间，落在夏令时缺口里报错）、`RRULE_SEARCH_LIMIT`、出错信息都与 0.1.1 一致；
+  展开结果（含夏令时缺口和重叠里的时刻）与 rrule 0.14 相同。
+  rrule 和 chrono-tz 留作开发依赖：测试用它们对照展开结果和时区换算，覆盖 RFC 5545 的每个 `BY*` 部分、`COUNT`、`UNTIL`、`INTERVAL`、`WKST`，
+  以及至少两个有夏令时的时区跨越切换的情形。
+
+### 13.10 行数预算（施工中超出某一项可以由其他项补，合计不得超过目标）
+
+| 部分 | 现在（2026-12-09） | 预算 |
+|---|---:|---:|
+| `common` | 110 | 300 |
+| `supervisor` | 1,303 | 1,000 |
+| `daemon` 的 `host/` | 约 5,350 | 3,000 |
+| `daemon` 的 `tools/` + `platform/`（含 schema 诊断、tz、rrule） | 约 10,900 | 9,600 |
+| `daemon` 的 `agent/` | 9,499 | 6,600 |
+| `contract`、`domain`、`runtime`、`persistence`、`app_native` | 28,760 | 0 |
+| App 与 `ui-common` 的 Kotlin | 9,026 | 6,500 |
+| 对话页 `web/` | 4,655 | 3,600 |
+| framework 辅助进程（Java） | 2,986 | 2,200 |
+| `.kts` 与 `.sh` | 753 | 700 |
+| **合计** | **74,931** | **33,500** |
+
+### 13.11 体积（2026-12-09 实测，arm64 发布构建）
+
 - `harnessgeekd` 13.45MB：按符号归属，Rust 核心库泛型 1.5MB、`contract` 1.0MB、`runtime` 0.8MB、`agent` 0.6MB、
   serde 0.4MB、`daemon` 0.4MB、rustls 0.3MB、`persistence` 0.2MB、schemars 0.2MB。另有 `.eh_frame` 0.8MB
   和 `.gcc_except_table` 0.5MB，它们是 panic 展开所需，保留：前端请求的处理函数出 panic 时，仍要回应一个内部错误。
-- chrono-tz 约 1.2MB，rrule 连同它带进的 regex 约 1.0MB（用同版本最小程序对比测得）。rrule 硬依赖 chrono-tz，
-  所以「时区改读系统库」需要同时换掉 rrule。做法：读 Android 的 `/apex/com.android.tzdata/etc/tz/tzdata`
-  （没有时用 `/system/usr/share/zoneinfo/tzdata`），解析其中的 TZif；RRULE 由 daemon 自己展开。
-  RRULE 的语法范围、`DTSTART` 的要求、夏令时缺口和重叠的处理都与 0.1.1 一致；rrule 留作开发依赖，测试中用它对照展开结果。
+- 体积不设硬目标；结算时报告 `harnessgeekd`、模块 zip、`frontend.apk` 与 0.1.1 的对比。
