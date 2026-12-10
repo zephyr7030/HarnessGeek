@@ -34,7 +34,7 @@ const ACTIONS_MAX: usize = 32;
 
 pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, DomainError> {
     match call {
-        AndroidCall::Package(input) => package(tools, input),
+        AndroidCall::Package(input) => package(input),
         AndroidCall::Launch(input) => launch(tools, input),
         AndroidCall::Intent(input) => intent(tools, input),
         AndroidCall::Clipboard(input) => clipboard(tools, input),
@@ -42,7 +42,7 @@ pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, DomainErr
     }
 }
 
-fn package(tools: &Tools, input: &AndroidPackageInput) -> Result<Value, DomainError> {
+fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
     match input {
         AndroidPackageInput::Inspect { package_name } => {
             package_name_valid(package_name)?;
@@ -88,7 +88,7 @@ fn package(tools: &Tools, input: &AndroidPackageInput) -> Result<Value, DomainEr
         }
         AndroidPackageInput::ForceStop { package_name } => {
             package_name_valid(package_name)?;
-            if package_name == tools.own_package {
+            if package_name == crate::build_identity().frontend_package {
                 return Err(DomainError::invalid(
                     "force-stop cannot target the running HarnessGeek package",
                 ));

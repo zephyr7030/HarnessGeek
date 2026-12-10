@@ -30,11 +30,22 @@ pub(crate) struct Control {
     tail: Mutex<[VecDeque<u8>; 2]>,
     /// Wakes a sleeping task when it is cancelled.
     wake: (Mutex<()>, Condvar),
+    cancelled_async: tokio::sync::Notify,
 }
 
 impl Control {
     pub(crate) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn wait_cancelled(&self) {
+        loop {
+            let wake = self.cancelled_async.notified();
+            if self.cancelled() {
+                return;
+            }
+            wake.await;
+        }
     }
 
     pub(crate) fn stopping(&self) -> bool {
@@ -62,6 +73,7 @@ impl Control {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        self.cancelled_async.notify_waiters();
         let _guard = lock(&self.wake.0);
         self.wake.1.notify_all();
     }

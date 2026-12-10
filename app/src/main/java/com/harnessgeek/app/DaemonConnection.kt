@@ -414,7 +414,7 @@ class DaemonConnection(
                     put("payload", buildJsonObject {
                         put("tool", "context")
                         put("action", "status")
-                        put("input", buildJsonObject { put("detail", "full") })
+                        put("input", buildJsonObject {})
                     })
                 }.toString().encodeToByteArray(),
             )

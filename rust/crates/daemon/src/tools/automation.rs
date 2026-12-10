@@ -33,7 +33,6 @@ const CHILD_TASK_POLL: Duration = Duration::from_millis(100);
 const ELEMENT_POLL: Duration = Duration::from_secs(1);
 const ELEMENT_MAX_NODES: u32 = 5_000;
 const FOCUS_SETTLE: Duration = Duration::from_millis(300);
-const SCREEN_POLL: Duration = Duration::from_millis(100);
 pub(crate) const NETWORK_EVENT: &str = "network.default_changed";
 const READY_EVENT: &str = "runtime.ready";
 
@@ -92,6 +91,8 @@ struct Admitted {
 pub(crate) struct Automations {
     path: PathBuf,
     store: Mutex<Store>,
+    reactor: tokio::runtime::Handle,
+    closing: Mutex<bool>,
     /// Wakes the scheduler after a change it must act on.
     pub(crate) changed: tokio::sync::Notify,
     /// Whether this is the first start in this boot, which publishes `runtime.ready`.
@@ -101,7 +102,7 @@ pub(crate) struct Automations {
 impl Automations {
     /// The table in `base`, imported once from 0.1's `runtime-state.json`; runs the previous
     /// daemon left unfinished are interrupted.
-    pub(crate) fn open(base: &Path) -> Self {
+    pub(crate) fn open(base: &Path, reactor: tokio::runtime::Handle) -> Self {
         let path = base.join("automations.json");
         let read = |path: &Path| -> Option<Store> {
             serde_json::from_slice(&std::fs::read(path).ok()?).ok()
@@ -144,6 +145,8 @@ impl Automations {
         let automations = Self {
             path,
             store: Mutex::new(store),
+            reactor,
+            closing: Mutex::new(false),
             changed: tokio::sync::Notify::new(),
             first_in_boot,
         };
@@ -173,6 +176,16 @@ impl Automations {
             .automations
             .iter()
             .any(|record| record.run_requested_at.is_some())
+    }
+
+    /// Serializes the last idle check with admission of runs from alarms and network events.
+    pub(crate) fn close_if_idle(&self, confirm: impl FnOnce() -> bool) -> Option<bool> {
+        let mut closing = lock(&self.closing);
+        if *closing || self.run_requested() || !confirm() {
+            return None;
+        }
+        *closing = true;
+        Some(self.requires_network())
     }
 
     pub(super) fn call(&self, call: AutomationCall) -> Result<Value, DomainError> {
@@ -440,6 +453,10 @@ impl Automations {
 
     /// Records one observation of the default network and admits the automations a change runs.
     pub(crate) fn observe_network(&self, tools: &Arc<Tools>, observed: DefaultNetwork) {
+        let closing = lock(&self.closing);
+        if *closing {
+            return;
+        }
         let changed = {
             let mut store = lock(&self.store);
             let previous = store.last_default_network.clone();
@@ -678,9 +695,11 @@ fn start(tools: &Arc<Tools>, run: Admitted) {
             automation_id: &run.automation_id,
             execution_id: &run.execution_id,
             started: Instant::now(),
+            screen: None,
         };
         let mut result = BTreeMap::new();
         let outcome = execution.visit(&run.action, &mut state, &run.facts, &mut result);
+        drop(execution);
         runner.automations.finished(&run.execution_id, &outcome);
         outcome.map(|()| json!({"automation_id": run.automation_id, "execution_id": run.execution_id, "completed": true}))
     });
@@ -693,6 +712,11 @@ struct Run<'a> {
     automation_id: &'a str,
     execution_id: &'a str,
     started: Instant,
+    screen: Option<Arc<crate::screen::ScreenPermit>>,
+}
+
+fn cancelled() -> DomainError {
+    DomainError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")
 }
 
 impl Run<'_> {
@@ -703,10 +727,7 @@ impl Run<'_> {
     /// Ends the run on cancellation or once its budget is spent.
     fn checkpoint(&self) -> Result<(), DomainError> {
         if self.control.cancelled() {
-            return Err(DomainError::new(
-                ErrorCode::Cancelled,
-                "AutomationExecution was cancelled",
-            ));
+            return Err(cancelled());
         }
         if self.remaining().is_zero() {
             return Err(DomainError::new(
@@ -719,10 +740,7 @@ impl Run<'_> {
 
     fn sleep(&self, duration: Duration) -> Result<(), DomainError> {
         if self.control.sleep(duration.min(self.remaining())) {
-            return Err(DomainError::new(
-                ErrorCode::Cancelled,
-                "AutomationExecution was cancelled",
-            ));
+            return Err(cancelled());
         }
         self.checkpoint()
     }
@@ -826,12 +844,14 @@ impl Run<'_> {
         &mut self,
         call: &AutomationCompatibleCall,
     ) -> Result<(Option<ErrorCode>, Option<i32>), DomainError> {
-        let screen = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
-            Some(self.hold_screen()?)
+        let lease_id = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
+            if self.screen.is_none() {
+                self.screen = Some(self.hold_screen()?);
+            }
+            self.screen.as_ref().map(|screen| json!(screen.id()))
         } else {
             None
         };
-        let lease_id = screen.as_ref().map(|screen| json!(screen.id()));
         if let AutomationCompatibleCall::Visual {
             call: AutomationVisualCall::Element(input),
         } = call
@@ -890,8 +910,8 @@ impl Run<'_> {
             .tools
             .call(request.request_id.clone(), &operation, &request.payload)
         {
-            Some(contract::PublicResponse::Success { result, .. }) => Ok(result),
-            Some(contract::PublicResponse::Error { error, .. }) => Err(DomainError {
+            contract::PublicResponse::Success { result, .. } => Ok(result),
+            contract::PublicResponse::Error { error, .. } => Err(DomainError {
                 peer_reason: error.details.as_ref().and_then(|details| {
                     match details.get("reason") {
                         Some(contract::ErrorDetailValue::String(reason)) => Some(reason.clone()),
@@ -900,10 +920,6 @@ impl Run<'_> {
                 }),
                 ..DomainError::new(error.code, "Automation Call failed")
             }),
-            None => Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "Automation Call has no tool",
-            )),
         }
     }
 
@@ -937,19 +953,20 @@ impl Run<'_> {
     }
 
     /// Waits for the screen until the run is cancelled or out of budget.
-    fn hold_screen(&self) -> Result<super::visual::ScreenPermit, DomainError> {
-        loop {
-            if let Some(permit) = super::visual::try_hold(self.tools)? {
-                return Ok(permit);
+    fn hold_screen(&self) -> Result<Arc<crate::screen::ScreenPermit>, DomainError> {
+        let permit = self.tools.automations.reactor.block_on(async {
+            tokio::select! {
+                biased;
+                () = self.control.wait_cancelled() => Err(cancelled()),
+                held = tokio::time::timeout(self.remaining(), self.tools.screen.input.hold()) => {
+                    held.map_err(|_| DomainError::new(
+                        ErrorCode::Timeout, "automation timed out waiting for the screen",
+                    ))?
+                }
             }
-            self.sleep(SCREEN_POLL).map_err(|error| match error.code {
-                ErrorCode::Timeout => DomainError::new(
-                    ErrorCode::Timeout,
-                    "automation timed out waiting for the screen",
-                ),
-                _ => error,
-            })?;
-        }
+        })?;
+        self.checkpoint()?;
+        Ok(permit)
     }
 
     /// Observes until a node matches, then acts on it through that same observation.
@@ -1335,6 +1352,10 @@ impl Scheduler {
 
     /// One pass: admits what is due, arms the next due and keeps the network watch as needed.
     pub(crate) fn pass(&mut self) {
+        let closing = lock(&self.tools.automations.closing);
+        if *closing {
+            return;
+        }
         let next = self
             .tools
             .automations
@@ -1354,6 +1375,7 @@ impl Scheduler {
                 }
             };
         }
+        drop(closing);
         let required = self.tools.automations.requires_network();
         self.watch_failed = false;
         if !required {

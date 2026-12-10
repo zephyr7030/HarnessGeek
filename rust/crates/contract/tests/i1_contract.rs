@@ -77,6 +77,12 @@ fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
         .unwrap()
         .insert("result".into(), json!({}));
     assert!(serde_json::from_value::<PublicResponse<Value>>(invalid_error).is_err());
+    assert!(
+        serde_json::from_value::<PublicRequest>(request(json!({
+            "tool": "context", "action": "catalog", "input": {}
+        })))
+        .is_err()
+    );
 }
 
 #[test]
@@ -90,7 +96,7 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
         16
     );
     assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 29);
+    assert_eq!(metadata["actions"].as_array().unwrap().len(), 28);
     assert_eq!(
         metadata["result_schema_bindings"]
             .as_object()
@@ -115,7 +121,19 @@ fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable()
     let encoded = serde_json::to_string(&schema).unwrap();
     assert!(encoded.contains("maximum"));
     assert!(encoded.contains("default"));
-    assert!(encoded.contains("filesystem.privileged_path"));
+    assert!(
+        metadata["effective_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("filesystem.privileged_path"))
+    );
+    let status = schema["schemas"]["result.context.status"]["properties"]
+        .as_object()
+        .unwrap();
+    assert_eq!(
+        status.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["version", "sdk_int", "host_generation"])
+    );
     assert!(
         schema["schemas"]
             .get("result.network.packet.decode")

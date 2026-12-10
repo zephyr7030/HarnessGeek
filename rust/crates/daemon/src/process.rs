@@ -3,7 +3,7 @@
 //! changes this daemon's state.
 
 use crate::{
-    ModuleIdentity, ModuleObservation,
+    ModuleIdentity, ModuleObservation, build_identity,
     device_facts::AndroidDevice,
     frontend::{self, Handler, Pusher, error_payload},
     magisk_guard_recovery::{ProcFacts, read_boot_id},
@@ -314,11 +314,11 @@ impl Daemon {
                 last_lifecycle = Some(lifecycle);
             }
             let now = Duration::from_millis(BoottimeClock.boot_millis()?);
-            if let Some((front, runtime)) = idle.observe(now, revision, grace) {
-                if let Some(next_due) = self.try_idle_exit(front, runtime, &mut app_wake)? {
+            if let Some(frontend) = idle.observe(now, revision, grace) {
+                if let Some(next_due) = self.try_idle_exit(frontend, &mut app_wake)? {
                     return Ok(next_due);
                 }
-                idle.restart(now, (front, runtime));
+                idle.restart(now, frontend);
             }
             let idle_remaining = idle.remaining(now, grace);
             let next_maintenance_due = crate::maintenance_due_ms(expiry, alarm_available);
@@ -349,7 +349,7 @@ impl Daemon {
         }
     }
 
-    fn lifecycle_activity(&self) -> (Option<(u64, u64)>, LifecycleSnapshot, Duration) {
+    fn lifecycle_activity(&self) -> (Option<u64>, LifecycleSnapshot, Duration) {
         let frontend = self.pusher.activity_snapshot();
         let mut reasons = Vec::new();
         if frontend.requests != 0 {
@@ -368,7 +368,7 @@ impl Daemon {
             frontend.visible,
             frontend.revision,
             reasons,
-            self.slot().host.as_ref().map(MagiskHost::idle_activity),
+            self.slot().host.as_ref().map(MagiskHost::activity),
         );
         let grace = if frontend.app_used {
             APP_IDLE_PERIOD
@@ -436,51 +436,48 @@ impl Daemon {
     fn try_idle_exit(
         &self,
         frontend: u64,
-        runtime: u64,
         app_wake: &mut Option<ActiveWakeSocket>,
     ) -> Result<Option<IdleHandoff>, DomainError> {
         let mut slot = self.slot();
         let Some(host) = slot.host.as_ref() else {
             return Ok(None);
         };
-        let (idle, watch_network) = match host.lock_idle(runtime) {
-            Ok(Some(idle)) => idle,
-            Ok(None) => return Ok(None),
-            Err(error) => {
-                eprintln!("harnessgeekd: cannot confirm idle exit: {}", error.reason);
-                return Ok(None);
+        let mut reopened = false;
+        let Some(watch_network) = host.close_if_idle(|| {
+            if self.agent.get().is_some_and(|agent| agent.keeps_daemon_active()) {
+                return false;
             }
-        };
-        if self
-            .agent
-            .get()
-            .is_some_and(|agent| agent.keeps_daemon_active())
-        {
-            return Ok(None);
-        }
-        // Close the wake socket before checking frontend revision so any concurrent App wake
-        // either bumps revision here or gets NotFound in the supervisor and triggers immediate restart.
-        let _ = app_wake.take();
-        if !self.pusher.begin_idle_shutdown(frontend) {
+            // A concurrent App wake either changes the frontend revision or reaches the
+            // supervisor after this socket has closed and causes an immediate restart.
+            let _ = app_wake.take();
+            if self.pusher.begin_idle_shutdown(frontend) {
+                return true;
+            }
             match self.bind_wake_socket() {
                 Ok(socket) => {
-                    drop(idle);
-                    drop(slot);
                     *app_wake = Some(socket);
-                    // The supervisor may have failed to forward an App wake while the socket
-                    // was closed: say the socket is live again, and act on that wake here.
-                    write_startup_line(DAEMON_READY_LINE)?;
-                    self.pusher.app_woke();
-                    return Ok(None);
+                    reopened = true;
+                    false
                 }
                 // Without a wake socket nothing could reach this daemon: exit idle instead of
                 // failing, so the supervisor takes wakes again without crash backoff.
-                Err(error) => eprintln!(
-                    "harnessgeekd: cannot reopen the wake socket, exiting idle: {}",
-                    error.reason
-                ),
+                Err(error) => {
+                    eprintln!(
+                        "harnessgeekd: cannot reopen the wake socket, exiting idle: {}",
+                        error.reason
+                    );
+                    true
+                }
             }
-        }
+        }) else {
+            drop(slot);
+            if reopened {
+                // The supervisor may have tried to forward a wake while the socket was closed.
+                write_startup_line(DAEMON_READY_LINE)?;
+                self.pusher.app_woke();
+            }
+            return Ok(None);
+        };
         let host = slot.host.take().expect("idle host is present");
         drop(slot);
         let expiry = self
@@ -503,7 +500,6 @@ impl Daemon {
             .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
-        drop(idle);
         Ok(Some(IdleHandoff {
             next_due,
             watch_network,
@@ -542,14 +538,8 @@ impl Daemon {
         slot.observation_retry_at = None;
         let module_ready = observation.presence(&self.identity).is_ok();
         slot.observation = Some(observation);
-        if let Some(host) = slot.host.as_mut()
-            && let Err(error) = host.refresh_runtime_facts(module_ready)
-        {
-            slot.observation_retry_at = Some(now + MODULE_OBSERVATION_RETRY);
-            eprintln!(
-                "harnessgeekd: runtime fact refresh failed: {:?} {}",
-                error.code, error.reason
-            );
+        if let Some(host) = slot.host.as_mut() {
+            host.refresh_runtime_facts(module_ready);
         }
     }
 
@@ -575,7 +565,6 @@ impl Daemon {
             }
             MagiskHost::activate(
                 Arc::clone(&self.store),
-                &self.identity,
                 &self.module_root,
                 &self.base,
                 self.sdk_int,
@@ -712,23 +701,15 @@ impl Daemon {
             .map_err(|_| io_error("Magisk Runtime response is invalid"))
     }
 
-    /// The Runtime session plus a full status read, as the frontend's diagnostics show them.
+    /// The Runtime session and the current host status for diagnostics.
     fn diagnostics_snapshot(&self) -> Value {
-        let status = self.submit(&json!({"envelope": {
-            "protocol_version": 1,
-            "request_id": uuid::Uuid::new_v4().hyphenated().to_string(),
-            "payload": {"tool": "context", "action": "status", "input": {"detail": "full"}},
-        }}));
-        let started = self.slot().host.is_some();
+        let slot = self.slot();
         let mut snapshot = json!({
             "schema_version": 1,
-            "session": {"started": started, "host": "magisk_backend"},
+            "session": {"started": slot.host.is_some(), "host": "magisk_backend"},
         });
-        if let Ok(response) = status
-            && response.get("outcome").and_then(Value::as_str) == Some("success")
-            && let Some(result) = response.get("result")
-        {
-            snapshot["status"] = result.clone();
+        if let Some(host) = &slot.host {
+            snapshot["status"] = json!(host.status());
         }
         snapshot
     }
@@ -1053,28 +1034,28 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
 }
 
 #[derive(Default)]
-struct IdlePeriod(Option<((u64, u64), Duration)>);
+struct IdlePeriod(Option<(u64, Duration)>);
 
 impl IdlePeriod {
     fn observe(
         &mut self,
         now: Duration,
-        revisions: Option<(u64, u64)>,
+        revision: Option<u64>,
         grace: Duration,
-    ) -> Option<(u64, u64)> {
-        let Some(revisions) = revisions else {
+    ) -> Option<u64> {
+        let Some(revision) = revision else {
             self.0 = None;
             return None;
         };
-        let (observed, since) = self.0.get_or_insert((revisions, now));
-        if *observed != revisions {
-            (*observed, *since) = (revisions, now);
+        let (observed, since) = self.0.get_or_insert((revision, now));
+        if *observed != revision {
+            (*observed, *since) = (revision, now);
         }
-        (now.saturating_sub(*since) >= grace).then_some(revisions)
+        (now.saturating_sub(*since) >= grace).then_some(revision)
     }
 
-    fn restart(&mut self, now: Duration, revisions: (u64, u64)) {
-        self.0 = Some((revisions, now));
+    fn restart(&mut self, now: Duration, revision: u64) {
+        self.0 = Some((revision, now));
     }
 
     fn remaining(&self, now: Duration, grace: Duration) -> Option<Duration> {
@@ -1098,7 +1079,7 @@ impl DaemonRuntime {
     }
 }
 
-struct AgentScreenLease(crate::tools::visual::ScreenPermit);
+struct AgentScreenLease(Arc<crate::screen::ScreenPermit>);
 
 impl agent::tools::ScreenLease for AgentScreenLease {
     fn id(&self) -> &UuidV4 {
@@ -1249,42 +1230,16 @@ const fn io_error(reason: &'static str) -> DomainError {
     DomainError::new(ErrorCode::IoError, reason)
 }
 
-#[cfg(feature = "debug-module")]
-pub(crate) const fn build_identity() -> ModuleIdentity {
-    ModuleIdentity::debug()
-}
-
-#[cfg(not(feature = "debug-module"))]
-pub(crate) const fn build_identity() -> ModuleIdentity {
-    ModuleIdentity::stable()
-}
-
-type RuntimeIdleActivity = Result<(Option<u64>, Vec<&'static str>), DomainError>;
-
 fn resolve_lifecycle_activity(
     app_visible: bool,
     frontend_revision: u64,
     mut reasons: Vec<&'static str>,
-    runtime: Option<RuntimeIdleActivity>,
-) -> (Option<(u64, u64)>, LifecycleSnapshot) {
-    let runtime_revision = match runtime {
-        None => None,
-        Some(Ok((revision, runtime_reasons))) => {
-            reasons.extend(runtime_reasons);
-            revision
-        }
-        Some(Err(error)) => {
-            eprintln!(
-                "harnessgeekd: cannot check background activity: {}",
-                error.reason
-            );
-            None
-        }
-    };
+    tools: Option<Vec<&'static str>>,
+) -> (Option<u64>, LifecycleSnapshot) {
+    let started = tools.is_some();
+    reasons.extend(tools.into_iter().flatten());
     let working = !reasons.is_empty();
-    let revision = runtime_revision
-        .filter(|_| !working && !app_visible)
-        .map(|runtime_revision| (frontend_revision, runtime_revision));
+    let revision = (started && !working && !app_visible).then_some(frontend_revision);
     let snapshot = LifecycleSnapshot {
         state: if working { "working" } else { "standby" },
         reasons,
@@ -1334,17 +1289,16 @@ mod idle_tests {
     #[test]
     fn idle_requires_sixty_seconds_without_new_frontend_or_runtime_activity() {
         let mut idle = IdlePeriod::default();
-        let mut observe = |seconds, revisions| {
-            idle.observe(Duration::from_secs(seconds), revisions, APP_IDLE_PERIOD)
+        let mut observe = |seconds, revision| {
+            idle.observe(Duration::from_secs(seconds), revision, APP_IDLE_PERIOD)
         };
-        assert_eq!(observe(10, Some((0, 1))), None);
-        assert_eq!(observe(69, Some((0, 1))), None);
-        assert_eq!(observe(70, Some((1, 1))), None);
-        assert_eq!(observe(130, Some((1, 2))), None);
-        assert_eq!(observe(189, Some((1, 2))), None);
-        assert_eq!(observe(190, Some((1, 2))), Some((1, 2)));
-        assert_eq!(observe(191, None), None);
-        assert_eq!(observe(260, Some((1, 2))), None);
+        assert_eq!(observe(10, Some(0)), None);
+        assert_eq!(observe(69, Some(0)), None);
+        assert_eq!(observe(70, Some(1)), None);
+        assert_eq!(observe(130, None), None);
+        assert_eq!(observe(131, Some(1)), None);
+        assert_eq!(observe(190, Some(1)), None);
+        assert_eq!(observe(191, Some(1)), Some(1));
     }
 
     #[test]
@@ -1363,7 +1317,7 @@ mod idle_tests {
     #[test]
     fn visibility_prevents_exit_without_requiring_a_wake_lock() {
         let (revision, snapshot) =
-            resolve_lifecycle_activity(true, 7, Vec::new(), Some(Ok((Some(9), Vec::new()))));
+            resolve_lifecycle_activity(true, 7, Vec::new(), Some(Vec::new()));
         assert_eq!(revision, None);
         assert_eq!(snapshot.state, "standby");
         assert!(snapshot.reasons.is_empty());
@@ -1372,22 +1326,22 @@ mod idle_tests {
             true,
             7,
             vec!["frontend_request"],
-            Some(Ok((None, vec!["runtime_tasks"]))),
+            Some(vec!["runtime_tasks"]),
         );
         assert_eq!(revision, None);
         assert_eq!(snapshot.state, "working");
         assert_eq!(snapshot.reasons, vec!["frontend_request", "runtime_tasks"]);
 
         let (revision, snapshot) =
-            resolve_lifecycle_activity(false, 7, Vec::new(), Some(Ok((Some(9), Vec::new()))));
-        assert_eq!(revision, Some((7, 9)));
+            resolve_lifecycle_activity(false, 7, Vec::new(), Some(Vec::new()));
+        assert_eq!(revision, Some(7));
         assert_eq!(snapshot.state, "standby");
     }
 
     #[test]
     fn background_grace_and_screenshot_wake_rounding() {
         let mut idle = IdlePeriod::default();
-        let revision = Some((1, 2));
+        let revision = Some(1);
         assert_eq!(
             idle.observe(Duration::from_secs(100), revision, BACKGROUND_IDLE_PERIOD),
             None

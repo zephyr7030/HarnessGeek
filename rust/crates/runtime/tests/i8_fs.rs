@@ -315,44 +315,6 @@ async fn i8_fs_g01_canonical_ingress_preserves_path_mutation_and_pages_large_rea
     assert_eq!(default_response["result"]["truncated"], true);
 }
 
-#[test]
-fn i8_fs_g03_i5_proof_only_filesystem_vertical_is_absent() {
-    let vertical = runtime::RuntimeVertical::new(runtime::VerticalEnvironment {
-        sdk_int: 35,
-        abi: "arm64-v8a".to_owned(),
-        timezone: "UTC".to_owned(),
-        name: "fixture".to_owned(),
-        manufacturer: "fixture".to_owned(),
-        model: "fixture".to_owned(),
-        device: "fixture".to_owned(),
-        build_fingerprint: "fixture".to_owned(),
-        version_name: "0.1.0".to_owned(),
-        version_code: 1_000,
-        runtime_epoch: uuid(31),
-        host_generation: 1,
-    })
-    .unwrap();
-    let request: contract::PublicRequest = serde_json::from_value(serde_json::json!({
-        "protocol_version": 1,
-        "request_id": "10000000-0000-4000-8000-000000000032",
-        "payload": {
-            "tool": "filesystem",
-            "action": "inspect",
-            "input": {
-                "target": {"type": "path", "value": "/data/local/tmp"},
-                "recursive": false,
-                "max_depth": 1,
-                "max_entries": 10
-            }
-        }
-    }))
-    .unwrap();
-    assert_eq!(
-        vertical.dispatch_installed(request).unwrap_err().code,
-        contract::ErrorCode::Unsupported
-    );
-}
-
 #[tokio::test]
 async fn i8_fs_g04_magisk_host_executes_one_filesystem_semantics_without_fallback() {
     let fixture = Fixture::new("single-magisk-handler");

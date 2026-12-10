@@ -10,13 +10,10 @@ use crate::tools::spawn;
 use contract::{ErrorCode, FileEntry, FileTarget, FileTargetType, FileType};
 use contract::{FilesystemInspectInput, FilesystemInspectResult};
 use domain::DomainError;
-use runtime::{
-    AdmittedExecution, FilesystemFrameworkPort, FilesystemFrameworkSource, LocalExecutionClaim,
-};
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
@@ -182,60 +179,6 @@ pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, DomainError
     )?;
     provider_verdict(&ran.stderr)?;
     Ok(reader)
-}
-
-/// The Runtime's filesystem and visual surfaces reach content URIs through this until they go.
-#[derive(Clone)]
-pub(crate) struct RootContentPort {
-    canonical_base: PathBuf,
-}
-
-impl RootContentPort {
-    pub(crate) fn new(canonical_base: PathBuf) -> Self {
-        Self { canonical_base }
-    }
-}
-
-impl FilesystemFrameworkPort for RootContentPort {
-    fn inspect(
-        &self,
-        _: &AdmittedExecution,
-        input: FilesystemInspectInput,
-        _: &LocalExecutionClaim,
-    ) -> Result<FilesystemInspectResult, DomainError> {
-        inspect(input)
-    }
-
-    fn open_read(
-        &self,
-        _: &AdmittedExecution,
-        target: &FileTarget,
-        _: &LocalExecutionClaim,
-    ) -> Result<FilesystemFrameworkSource, DomainError> {
-        let file = open(target, &self.canonical_base)?;
-        let total_size = file
-            .metadata()
-            .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot stat content", &error))?
-            .len();
-        Ok(FilesystemFrameworkSource {
-            file,
-            total_size: Some(total_size),
-        })
-    }
-}
-
-/// Opens [source] for the visual transform, which reads it through its own path.
-pub(crate) fn open_content_image(
-    port: &RootContentPort,
-    value: String,
-) -> Result<File, DomainError> {
-    open(
-        &FileTarget {
-            target_type: FileTargetType::ContentUri,
-            value,
-        },
-        &port.canonical_base,
-    )
 }
 
 /// The provider's verdict from the command's standard error, which is empty on success.

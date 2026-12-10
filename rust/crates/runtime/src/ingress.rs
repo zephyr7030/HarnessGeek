@@ -51,16 +51,6 @@ where
             .handle_task_control(call, ended_at, now_ms)
             .await
             .map_err(ToolFailure::from),
-        // The static ToolCatalog is read-only and stays served behind the admission barrier.
-        contract::PublicPayload::Context {
-            call: contract::ContextCall::Catalog(input),
-        } => crate::context_catalog(&input)
-            .and_then(|result| {
-                serde_json::to_value(result).map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "catalog serialization failed")
-                })
-            })
-            .map_err(ToolFailure::from),
         contract::PublicPayload::Filesystem { call } if business_admission_open => {
             crate::handle_filesystem_public(
                 core,

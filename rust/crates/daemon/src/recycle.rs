@@ -1,10 +1,8 @@
 use crate::{magisk_guard_recovery::ProcFacts, magisk_host::new_uuid};
 use contract::UuidV4;
-use domain::DomainError;
 use persistence::{
     GuardProofDirectory, GuardRecoveryPlan, LifetimeLease, StateStore, build_guard_recovery_plan,
 };
-use runtime::RuntimeCapabilityPort;
 use std::{
     path::PathBuf,
     sync::{
@@ -119,7 +117,6 @@ pub(crate) struct CleanupWatch {
     lease: Arc<LifetimeLease>,
     canonical_base: PathBuf,
     boot_id: UuidV4,
-    capabilities: RuntimeCapabilityPort,
     recycle: Arc<Recycle>,
     watching: Arc<AtomicBool>,
 }
@@ -130,26 +127,21 @@ impl CleanupWatch {
         lease: Arc<LifetimeLease>,
         canonical_base: PathBuf,
         boot_id: UuidV4,
-        capabilities: RuntimeCapabilityPort,
-        recycle: Arc<Recycle>,
+            recycle: Arc<Recycle>,
     ) -> Self {
         Self {
             store,
             lease,
             canonical_base,
             boot_id,
-            capabilities,
             recycle,
             watching: Arc::default(),
         }
     }
 
-    /// Withdraws readiness under the reason the proofs support now and keeps reading them.
-    pub(crate) fn start(&self) -> Result<(), DomainError> {
-        self.capabilities
-            .withdraw_readiness_as(reason(self.fresh_plan().as_ref()))?;
+    pub(crate) fn start(&self) {
         if self.watching.swap(true, Ordering::AcqRel) {
-            return Ok(());
+            return;
         }
         let watch = self.clone();
         thread::spawn(move || {
@@ -165,23 +157,14 @@ impl CleanupWatch {
                     watch.recycle.request();
                     return;
                 }
-                let _ = watch
-                    .capabilities
-                    .withdraw_readiness_as(reason(plan.as_ref()));
                 thread::sleep(WATCH_POLL);
             }
         });
-        Ok(())
     }
 
     /// Ends the watch thread at its next poll, releasing its hold on the lease.
     pub(crate) fn stop(&self) {
         self.watching.store(false, Ordering::Release);
-    }
-
-    /// Whether the readiness of this instance now follows the guard proofs.
-    pub(crate) fn active(&self) -> bool {
-        self.watching.load(Ordering::Acquire)
     }
 
     /// The startup recovery plan of an instance that does not exist yet, so every proof is read
@@ -218,14 +201,6 @@ impl Drop for StopWatchOnFailure {
         if let Some(watch) = &self.0 {
             watch.stop();
         }
-    }
-}
-
-fn reason(plan: Option<&GuardRecoveryPlan>) -> &'static str {
-    if plan.is_some_and(GuardRecoveryPlan::may_settle) {
-        "EXECUTOR_RECOVERING"
-    } else {
-        "CLEANUP_UNVERIFIED"
     }
 }
 

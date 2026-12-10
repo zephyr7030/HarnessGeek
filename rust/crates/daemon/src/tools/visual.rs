@@ -4,8 +4,8 @@
 
 use super::{Tools, artifacts, run, spawn};
 use contract::{
-    DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualNode, VisualObserveInput,
-    VisualSource, VisualViewInput,
+    DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualNode,
+    VisualObserveInput, VisualSource, VisualViewInput,
 };
 use domain::DomainError;
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use crate::screen::ScreenQueue;
 
 const TTL_MS: u64 = 300_000;
 const OBSERVATION_LIMIT: usize = 32;
@@ -44,63 +45,12 @@ struct Observation {
 }
 
 #[derive(Default)]
-pub(super) struct Screen {
+pub(crate) struct Screen {
     observations: Mutex<BTreeMap<String, Observation>>,
     last_input: Mutex<Option<Instant>>,
     /// One paste at a time: two pastes sharing the clipboard would paste each other's text.
     paste: Mutex<()>,
-    /// The lease of whoever holds screen input, if anyone.
-    lease: Mutex<Option<String>>,
-}
-
-/// The screen held by an agent turn or an automation run until this is dropped: meanwhile only
-/// interactions that carry its id are admitted.
-pub(crate) struct ScreenPermit {
-    tools: std::sync::Arc<Tools>,
-    id: contract::UuidV4,
-}
-
-impl ScreenPermit {
-    pub(crate) fn id(&self) -> &contract::UuidV4 {
-        &self.id
-    }
-}
-
-impl Drop for ScreenPermit {
-    fn drop(&mut self) {
-        let mut lease = lock(&self.tools.screen.lease);
-        if lease.as_deref() == Some(self.id.as_str()) {
-            *lease = None;
-        }
-    }
-}
-
-/// The screen for whoever asked, if no one holds it now.
-pub(crate) fn try_hold(tools: &std::sync::Arc<Tools>) -> Result<Option<ScreenPermit>, DomainError> {
-    let mut lease = lock(&tools.screen.lease);
-    if lease.is_some() {
-        return Ok(None);
-    }
-    let id = contract::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))?;
-    *lease = Some(id.as_str().to_owned());
-    Ok(Some(ScreenPermit {
-        tools: std::sync::Arc::clone(tools),
-        id,
-    }))
-}
-
-/// Admits an interaction: while the screen is held only its holder may interact.
-fn admit(tools: &Tools, presented: Option<&contract::UuidV4>) -> Result<(), DomainError> {
-    match (lock(&tools.screen.lease).as_deref(), presented) {
-        (None, None) => Ok(()),
-        (None, Some(_)) => Err(stale("visual lease expired or was not issued")),
-        (Some(held), Some(presented)) if held == presented.as_str() => Ok(()),
-        (Some(_), _) => Err(DomainError::new(
-            ErrorCode::PermissionDenied,
-            "screen input is leased to another caller",
-        )),
-    }
+    pub(crate) input: ScreenQueue,
 }
 
 /// The UI tree as `uiautomator dump` writes it.
@@ -234,7 +184,7 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Doma
 }
 
 pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Value, DomainError> {
-    admit(tools, input.lease_id())?;
+    let _input = tools.screen.input.admit(input.lease_id())?;
     let focused = |operation: &str| json!({"delivered": true, "operation": operation, "target": "focused", "execution_class": "magisk"});
     let result = match input {
         VisualInteractInput::Tap {
@@ -896,7 +846,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn a_tree_is_read_whole_or_refused() {
         let xml = br#"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="A &amp; B" package="p" bounds="[0,0][10,20]" clickable="true"><node text="" package="p" bounds="[1,1][2,2]" /></node></hierarchy>"#;

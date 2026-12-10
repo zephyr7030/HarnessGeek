@@ -1,37 +1,23 @@
 use crate::{
     HelperFamily, HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration,
-    android::{HelperConnection, HelperPort, MagiskAndroidPort, run_clipboard_child},
+    android::{HelperConnection, HelperPort, run_clipboard_child},
     automation_wake::{AlarmDelivery, SupervisorAlarmWake},
-    command::{CommandQuarantine, MagiskCommandProcessPort, RootCommandGuard},
-    content::RootContentPort,
-    helper_family_facts,
     magisk_guard_recovery::{
         FilesystemMagiskGuardRecovery, ProcFacts, execute_guard_recovery, probe_root_guard,
         read_boot_id, read_start_ticks,
     },
-    network::{
-        MagiskCaptureBackend, MagiskNetworkSource, NativeNetworkDefaultEventSource,
-        NativeNetworkPort,
-    },
     recycle::{CleanupWatch, Recycle},
     unix_transport::{peer_uid, receive_json},
-    visual::MagiskVisualPort,
 };
 use chrono::{SecondsFormat, Utc};
 use common::SUPERVISOR_ALARM_ENV;
 use contract::{
-    Availability, CapabilityState, ContextCall, ErrorCode, PublicPayload, RunAs, UuidV4,
+    ContextStatus, ErrorCode, UuidV4,
 };
 use domain::DomainError;
 use persistence::{
-    JsonPersistencePort, LifetimeLease, RuntimeArtifactPort, RuntimeLive, RuntimeOwner, StateStore,
+    JsonPersistencePort, LifetimeLease, RuntimeLive, RuntimeOwner, StateStore,
     await_guard_recovery_plan,
-};
-use runtime::{
-    CapabilityPort, CompositeExecutionSurface, HostControlPort, NativeAndroidExecutionSurface,
-    NativeCommandExecutionSurface, NativeFilesystemExecutionSurface, NativeNetworkExecutionSurface,
-    NativeVisualExecutionSurface, ProviderToken, RecoveryProof, RuntimeCapabilityPort, RuntimeCore,
-    RuntimeVertical, VerticalEnvironment,
 };
 use std::{
     fs, io,
@@ -43,7 +29,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicI64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -56,18 +42,11 @@ pub(crate) struct MagiskHost {
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     instance_id: UuidV4,
-    vertical: RuntimeVertical,
     helper: Arc<FrameworkProvider>,
     framework_configured: bool,
     guard_ready: bool,
     module_ready: bool,
     wake_alarm_ready: bool,
-    capability_generation: SourceGeneration,
-    command_quarantine: Arc<CommandQuarantine>,
-    cleanup_watch: CleanupWatch,
-    /// The fault that ended this instance's resident Automation scheduler, published as explicit
-    /// capability loss by the next runtime fact refresh.
-    automation_fault: Arc<StdMutex<Option<DomainError>>>,
     next_due: Arc<AtomicI64>,
     async_runtime: tokio::runtime::Runtime,
 }
@@ -75,9 +54,6 @@ pub(crate) struct MagiskHost {
 /// The one path from a public request to this host's Core.
 #[derive(Clone)]
 pub(crate) struct HostSubmitter {
-    core: MagiskCore,
-    vertical: RuntimeVertical,
-    admission_open: Arc<AtomicBool>,
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
     handle: tokio::runtime::Handle,
@@ -87,65 +63,29 @@ pub(crate) struct HostSubmitter {
 impl HostSubmitter {
     async fn submit(&self, encoded: Vec<u8>) -> Result<Vec<u8>, DomainError> {
         self.store.validate_lease(&self.lease)?;
-        let now = Utc::now();
-        let now_ms = u64::try_from(now.timestamp_millis())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-        let admission_open = self.admission_open.load(Ordering::SeqCst);
-        if let Ok((request, operation)) = runtime::decode_public(&encoded) {
-            let tools = Arc::clone(&self.tools);
-            let response = tokio::task::spawn_blocking(move || {
-                tools.call(request.request_id.clone(), &operation, &request.payload)
-            })
-            .await
-            .map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "a tool call ended unexpectedly")
-            })?;
-            if let Some(response) = response {
-                return serde_json::to_vec(&response).map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
-                });
+        let response = match runtime::decode_public(&encoded) {
+            Ok((request, operation)) => {
+                let tools = Arc::clone(&self.tools);
+                tokio::task::spawn_blocking(move || {
+                    tools.call(request.request_id, &operation, &request.payload)
+                })
+                .await
+                .map_err(|_| {
+                    DomainError::new(ErrorCode::InternalError, "a tool call ended unexpectedly")
+                })?
             }
-        }
-        let vertical = &self.vertical;
-        Ok(runtime::submit_public(
-            &self.core,
-            &encoded,
-            now.to_rfc3339_opts(SecondsFormat::Millis, true),
-            now_ms,
-            admission_open,
-            |request| {
-                std::future::ready(
-                    if admission_open
-                        || matches!(
-                            &request.payload,
-                            PublicPayload::Context {
-                                call: ContextCall::Status(_)
-                            }
-                        )
-                    {
-                        vertical.dispatch_installed(request)
-                    } else {
-                        Err(DomainError::new(
-                            ErrorCode::HostTransitionPending,
-                            "Runtime maintenance is in progress",
-                        ))
-                    },
-                )
-            },
-        )
-        .await)
+            Err(error) => *error,
+        };
+        serde_json::to_vec(&response).map_err(|_| {
+            DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
+        })
     }
 
     /// Waits until the screen is free and holds it for an agent turn.
     pub(crate) async fn acquire_screen(
         &self,
-    ) -> Result<crate::tools::visual::ScreenPermit, DomainError> {
-        loop {
-            if let Some(permit) = crate::tools::visual::try_hold(&self.tools)? {
-                return Ok(permit);
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    ) -> Result<Arc<crate::screen::ScreenPermit>, DomainError> {
+        self.tools.screen.input.hold().await
     }
 
     /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
@@ -176,42 +116,7 @@ impl HostSubmitter {
     }
 }
 
-type MagiskCore = RuntimeCore<
-    JsonPersistencePort,
-    RuntimeArtifactPort,
-    MagiskExecutionSurface,
-    RuntimeCapabilityPort,
-    MagiskHostControl,
->;
-
-type MagiskFilesystemSurface =
-    NativeFilesystemExecutionSurface<RuntimeCapabilityPort, RootContentPort>;
-
-/// The root edition runs commands as root only.
-const COMMAND_IDENTITIES: &[RunAs] = &[RunAs::Root];
 const HELPER_IDLE_PERIOD: Duration = Duration::from_secs(30);
-
-/// The Magisk host's own capture backend and observation source, so this host owns every
-/// `network.inspect` field family and the raw capture/injection primitive (S-NET-001, S-NET-005).
-type MagiskNetworkPort = NativeNetworkPort<MagiskNetworkSource, MagiskCaptureBackend>;
-
-type MagiskNetworkSurface = NativeNetworkExecutionSurface<RuntimeCapabilityPort, MagiskNetworkPort>;
-
-type MagiskVisualSurface = NativeVisualExecutionSurface<
-    RuntimeArtifactPort,
-    RuntimeCapabilityPort,
-    MagiskVisualPort<RuntimeCapabilityPort>,
->;
-
-type MagiskAndroidSurface = NativeAndroidExecutionSurface<RuntimeCapabilityPort, MagiskAndroidPort>;
-
-type MagiskExecutionSurface = CompositeExecutionSurface<
-    MagiskFilesystemSurface,
-    NativeCommandExecutionSurface<RuntimeCapabilityPort, MagiskCommandProcessPort>,
-    MagiskNetworkSurface,
-    MagiskVisualSurface,
-    MagiskAndroidSurface,
->;
 
 pub(crate) struct HostServices {
     pub recycle: Arc<crate::recycle::Recycle>,
@@ -222,7 +127,6 @@ pub(crate) struct HostServices {
 impl MagiskHost {
     pub(crate) fn activate(
         store: Arc<StateStore>,
-        identity: &ModuleIdentity,
         module_root: &Path,
         canonical_base: &Path,
         sdk_int: u32,
@@ -254,22 +158,6 @@ impl MagiskHost {
         } else {
             recovery
         };
-        let model = fixed_property("ro.product.model")?;
-        let environment = VerticalEnvironment {
-            sdk_int,
-            abi: fixed_property("ro.product.cpu.abi")?,
-            timezone: fixed_property("persist.sys.timezone")?,
-            name: model.clone(),
-            manufacturer: fixed_property("ro.product.manufacturer")?,
-            model,
-            device: fixed_property("ro.product.device")?,
-            build_fingerprint: fixed_property("ro.build.fingerprint")?,
-            version_name: env!("CARGO_PKG_VERSION").to_owned(),
-            version_code: VERSION_CODE,
-            runtime_epoch: owner.runtime_epoch.clone(),
-            host_generation: owner.host_generation,
-        };
-        let vertical = RuntimeVertical::new(environment)?;
         let mut guard_ready = recovery.guards_are_clean()
             && probe_root_guard(
                 canonical_base,
@@ -277,171 +165,32 @@ impl MagiskHost {
                 lease.live(),
             )
             .unwrap_or(false);
-        let mut capability_generation = SourceGeneration::initial();
         let wake_alarm_ready =
             std::env::var_os(SUPERVISOR_ALARM_ENV).is_some_and(|value| value == "1");
-        register(
-            &vertical,
-            "magisk.module",
-            CapabilityState::Available,
-            None,
-            false,
-            capability_generation.current(),
-        )?;
-        register(
-            &vertical,
-            "magisk.root",
-            capability_state(guard_ready),
-            (!guard_ready).then_some("CLEANUP_UNVERIFIED"),
-            guard_ready,
-            capability_generation.current(),
-        )?;
-        register(
-            &vertical,
-            "execution.root_guard",
-            capability_state(guard_ready),
-            (!guard_ready).then_some("CLEANUP_UNVERIFIED"),
-            guard_ready,
-            capability_generation.current(),
-        )?;
-        register(
-            &vertical,
-            "magisk.wake_alarm",
-            capability_state(wake_alarm_ready),
-            (!wake_alarm_ready).then_some("WAKE_ALARM_UNAVAILABLE"),
-            wake_alarm_ready,
-            capability_generation.current(),
-        )?;
         let framework_configured = crate::framework_jar(module_root, sdk_int).is_file();
         let helper = Arc::new(FrameworkProvider {
             module_root: module_root.to_path_buf(),
             sdk_int,
             recycle: Arc::clone(&services.recycle),
-            vertical: vertical.clone(),
             state: StdMutex::new(FrameworkSlot {
                 permitted: framework_configured && guard_ready,
                 generation: SourceGeneration::initial(),
                 active: None,
             }),
         });
-        let helper_port = HelperPort::new(Arc::clone(&helper));
-        register(
-            &vertical,
-            "magisk.framework",
-            capability_state(framework_configured),
-            (!framework_configured).then_some("HELPER_UNAVAILABLE"),
-            framework_configured,
-            capability_generation.current(),
-        )?;
-        for fact in helper_family_facts(framework_configured, |_| true) {
-            register(
-                &vertical,
-                fact.family.key(),
-                fact.state,
-                fact.reason,
-                fact.state == CapabilityState::Available,
-                capability_generation.current(),
-            )?;
-        }
-        if !guard_ready {
-            vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
-        }
-        let capabilities = vertical.capability_port(instance_id.clone());
         let cleanup_watch = CleanupWatch::new(
             Arc::clone(&store),
             Arc::clone(&lease),
             canonical_base.to_path_buf(),
             boot_id.clone(),
-            capabilities.clone(),
             Arc::clone(&services.recycle),
         );
         // Guards this start found unsettled may still write their verdicts.
         if !recovery.guards_are_clean() {
-            cleanup_watch.start()?;
+            cleanup_watch.start();
         }
         // A start that fails past here must not leave the watch holding this instance's lease.
         let stop_watch = crate::recycle::StopWatchOnFailure::new(cleanup_watch.clone());
-        let command_output = Arc::new(crate::command::CommandOutputs::default());
-        let agent = services.agent.clone();
-        let host_control = MagiskHostControl {
-            agent: services.agent,
-            recycle: Arc::clone(&services.recycle),
-            command_output: Arc::clone(&command_output),
-            store: Arc::clone(&store),
-            lease: Arc::clone(&lease),
-            cleanup_watch: cleanup_watch.clone(),
-            capabilities: capabilities.clone(),
-            recovery_proof: if recovery.guards_are_clean() {
-                RecoveryProof::Clean
-            } else {
-                RecoveryProof::CleanupUnverified
-            },
-        };
-        host_control.prepare()?;
-        host_control.activate(&capabilities.current()?.fence)?;
-        let artifacts = RuntimeArtifactPort::new(Arc::clone(&store), Arc::clone(&lease));
-        let outputs = runtime::OutputFiles::new(canonical_base);
-        let command_quarantine = Arc::new(CommandQuarantine::default());
-        let command_root = Arc::new(RootCommandGuard::new(
-            canonical_base.to_path_buf(),
-            crate::command::guard_path(module_root),
-            owner.runtime_epoch.clone(),
-            instance_id.clone(),
-            boot_id.clone(),
-            Arc::clone(&command_quarantine),
-            command_output,
-        ));
-        let content = RootContentPort::new(canonical_base.to_path_buf());
-        let visual = NativeVisualExecutionSurface::new(artifacts.clone(), capabilities.clone())
-            .with_primitives(MagiskVisualPort::new(
-                canonical_base.to_path_buf(),
-                capabilities.clone(),
-                command_root.clone(),
-                content.clone(),
-                helper_port.clone(),
-                crate::framework_jar(module_root, sdk_int),
-            ));
-        let executions = CompositeExecutionSurface::new(
-            NativeFilesystemExecutionSurface::new(
-                canonical_base.to_path_buf(),
-                capabilities.clone(),
-                ProviderToken::MagiskNative,
-            )
-            .with_framework(content.clone()),
-        )
-        .with_command(NativeCommandExecutionSurface::new(
-            outputs.clone(),
-            capabilities.clone(),
-            COMMAND_IDENTITIES,
-            MagiskCommandProcessPort::new(command_root.clone()),
-        ))
-        .with_network(NativeNetworkExecutionSurface::new(
-            outputs.clone(),
-            capabilities.clone(),
-            NativeNetworkPort::new(
-                MagiskNetworkSource::new(helper_port.clone()),
-                MagiskCaptureBackend,
-                outputs,
-            ),
-        ))
-        .with_android(
-            NativeAndroidExecutionSurface::new(capabilities.clone(), identity.frontend_package)
-                .with_primitives(MagiskAndroidPort::new(
-                    command_root.clone(),
-                    helper_port.clone(),
-                )),
-        )
-        .with_visual(visual);
-        let core = RuntimeCore::new(
-            JsonPersistencePort::new(Arc::clone(&store), Arc::clone(&lease)),
-            artifacts.clone(),
-            executions,
-            capabilities,
-            host_control,
-        )
-        .with_network_default_event_source(Arc::new(NativeNetworkDefaultEventSource::new(
-            helper_port,
-        )));
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -450,52 +199,33 @@ impl MagiskHost {
         let now = Utc::now();
         let terminal_at_ms = u64::try_from(now.timestamp_millis())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-        if !recovery.prior_instances().is_empty() {
-            let ended_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
-            for old_instance_id in recovery.prior_instances() {
-                async_runtime.block_on(core.recover_old_instance(
-                    old_instance_id,
-                    ended_at.clone(),
-                    terminal_at_ms,
-                ))?;
-            }
+        if !recovery.prior_instances().is_empty() && !recovery.guards_are_clean() {
+            return Err(DomainError::new(ErrorCode::IoError, "prior execution cleanup is unverified"));
         }
-        async_runtime.block_on(core.prune_history_at(terminal_at_ms))?;
+        runtime::settle_legacy_work(
+            &JsonPersistencePort::new(Arc::clone(&store), Arc::clone(&lease)),
+            recovery.prior_instances(),
+            &now.to_rfc3339_opts(SecondsFormat::Millis, true),
+            terminal_at_ms,
+        )?;
         let mut mechanics = FilesystemMagiskGuardRecovery::new(canonical_base, &store, &lease);
-        if execute_guard_recovery(&recovery, &mut mechanics).is_err() {
+        if let Err(error) = execute_guard_recovery(&recovery, &mut mechanics) {
             guard_ready = false;
-            let generation = capability_generation.advance()?;
-            register(
-                &vertical,
-                "magisk.root",
-                CapabilityState::Unavailable,
-                Some("CLEANUP_UNVERIFIED"),
-                false,
-                generation,
-            )?;
-            register(
-                &vertical,
-                "execution.root_guard",
-                CapabilityState::Unavailable,
-                Some("CLEANUP_UNVERIFIED"),
-                false,
-                generation,
-            )?;
-            vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
+            helper.maintain(false);
+            eprintln!("harnessgeekd: legacy guard recovery failed: {}", error.reason);
         }
-        let automation_fault = Arc::new(StdMutex::new(None));
-        async_runtime.block_on(core.initialize_activity_reasons())?;
         let next_due = Arc::new(AtomicI64::new(0));
         let tools = Arc::new(crate::tools::Tools::new(
             canonical_base.to_path_buf(),
             HelperPort::new(Arc::clone(&helper)),
             crate::framework_jar(module_root, sdk_int),
-            identity.frontend_package,
+            crate::tools::context::status(sdk_int, owner.host_generation),
             {
                 let recycle = Arc::clone(&services.recycle);
                 Box::new(move || recycle.changed())
             },
-            start_agent(agent),
+            start_agent(services.agent),
+            async_runtime.handle().clone(),
         ));
         // Startup work is admitted before the daemon releases the supervisor's wake source.
         let mut scheduler = crate::tools::automation::Scheduler::new(
@@ -510,9 +240,6 @@ impl MagiskHost {
         async_runtime.spawn(scheduler.run());
         stop_watch.disarm();
         let submitter = HostSubmitter {
-            core,
-            vertical: vertical.clone(),
-            admission_open: Arc::new(AtomicBool::new(true)),
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
             handle: async_runtime.handle().clone(),
@@ -523,16 +250,11 @@ impl MagiskHost {
             store,
             lease,
             instance_id,
-            vertical,
             helper,
             framework_configured,
             guard_ready,
             module_ready: true,
             wake_alarm_ready,
-            capability_generation,
-            command_quarantine,
-            cleanup_watch,
-            automation_fault,
             next_due,
             async_runtime,
         })
@@ -546,29 +268,16 @@ impl MagiskHost {
         self.submitter.clone()
     }
 
-    pub(crate) fn idle_activity(&self) -> Result<(Option<u64>, Vec<&'static str>), DomainError> {
-        let (revision, mut reasons) = self
-            .submitter
-            .handle
-            .block_on(self.submitter.core.idle_activity())?;
-        for reason in self.submitter.tools.activity() {
-            if !reasons.contains(&reason) {
-                reasons.push(reason);
-            }
-        }
-        Ok((revision.filter(|_| reasons.is_empty()), reasons))
+    pub(crate) fn status(&self) -> &ContextStatus {
+        self.submitter.tools.status()
     }
 
-    pub(crate) fn lock_idle(
-        &self,
-        revision: u64,
-    ) -> Result<Option<(tokio::sync::OwnedMutexGuard<()>, bool)>, DomainError> {
-        let network = self.submitter.tools.automations.requires_network();
-        Ok(self
-            .submitter
-            .handle
-            .block_on(self.submitter.core.lock_idle(revision))?
-            .map(|(guard, watch)| (guard, watch || network)))
+    pub(crate) fn activity(&self) -> Vec<&'static str> {
+        self.submitter.tools.activity()
+    }
+
+    pub(crate) fn close_if_idle(&self, confirm: impl FnOnce() -> bool) -> Option<bool> {
+        self.submitter.tools.close_if_idle(confirm)
     }
 
     pub(crate) fn wake_alarm_ready(&self) -> bool {
@@ -593,20 +302,12 @@ impl MagiskHost {
         self.helper.state().active.is_some()
     }
 
-    /// Closes public admission and records the reset intent under this instance's lease, once the
-    /// store holds no live work. A refused reset reopens admission unchanged.
+    /// Records the old store's reset intent under this instance's lease.
     pub(crate) fn record_reset_intent(
         &self,
         intent: &persistence::RuntimeResetIntent,
     ) -> Result<(), DomainError> {
-        self.submitter.admission_open.store(false, Ordering::SeqCst);
-        let recorded = self
-            .store
-            .record_reset_intent(&self.lease, intent, true, self.guard_ready);
-        if recorded.is_err() {
-            self.submitter.admission_open.store(true, Ordering::SeqCst);
-        }
-        recorded
+        self.store.record_reset_intent(&self.lease, intent, true, self.guard_ready)
     }
 
     /// Ends this instance: its reactor stops first so no Task still holds the lease, which is
@@ -629,76 +330,13 @@ impl MagiskHost {
         self.helper.idle_deadline()
     }
 
-    pub(crate) fn refresh_runtime_facts(
-        &mut self,
-        observed_module_ready: bool,
-    ) -> Result<(), DomainError> {
-        let scheduler_faulted = match self.automation_fault.lock() {
-            Ok(fault) => fault.is_some(),
-            Err(poisoned) => poisoned.into_inner().is_some(),
-        };
-        if scheduler_faulted && self.wake_alarm_ready {
-            // Time-trigger admission stopped with the scheduler; persisted dues stay unchanged.
-            self.wake_alarm_ready = false;
-            let generation = self.capability_generation.advance()?;
-            register(
-                &self.vertical,
-                "magisk.wake_alarm",
-                CapabilityState::Unavailable,
-                Some("WAKE_ALARM_UNAVAILABLE"),
-                false,
-                generation,
-            )?;
-        }
-        if self.guard_ready && self.command_quarantine.is_flagged() {
+    pub(crate) fn refresh_runtime_facts(&mut self, module_ready: bool) {
+        self.module_ready = module_ready;
+        if !module_ready {
             self.guard_ready = false;
-            // A replacement already under way keeps reporting that it is recovering.
-            if !self.cleanup_watch.active() {
-                self.vertical.set_unavailable("CLEANUP_UNVERIFIED")?;
-            }
-            let generation = self.capability_generation.advance()?;
-            for key in ["magisk.root", "execution.root_guard"] {
-                register(
-                    &self.vertical,
-                    key,
-                    CapabilityState::Unavailable,
-                    Some("CLEANUP_UNVERIFIED"),
-                    false,
-                    generation,
-                )?;
-            }
         }
-        if self.module_ready != observed_module_ready {
-            self.module_ready = observed_module_ready;
-            if !observed_module_ready {
-                self.guard_ready = false;
-                self.vertical.set_unavailable("MODULE_UNAVAILABLE")?;
-            }
-            let generation = self.capability_generation.advance()?;
-            register(
-                &self.vertical,
-                "magisk.module",
-                capability_state(observed_module_ready),
-                (!observed_module_ready).then_some("MODULE_UNAVAILABLE"),
-                false,
-                generation,
-            )?;
-            for key in ["magisk.root", "execution.root_guard"] {
-                register(
-                    &self.vertical,
-                    key,
-                    capability_state(observed_module_ready && self.guard_ready),
-                    (!(observed_module_ready && self.guard_ready))
-                        .then_some("MODULE_OR_GUARD_UNAVAILABLE"),
-                    observed_module_ready && self.guard_ready,
-                    generation,
-                )?;
-            }
-        }
-
         self.helper
-            .maintain(self.framework_configured && self.module_ready && self.guard_ready);
-        Ok(())
+            .maintain(self.framework_configured && module_ready && self.guard_ready);
     }
 }
 
@@ -721,38 +359,6 @@ pub(crate) fn observe_module(
 /// An actual framework request waits for Android's boot-completed boundary.
 fn framework_boot_completed() -> bool {
     fixed_property("sys.boot_completed").is_ok_and(|value| value == "1")
-}
-
-/// Names the device after its Settings name once the framework answers, which the helper's start
-/// proves; until then, and when it has none, the model stands.
-fn name_device(vertical: &RuntimeVertical) {
-    if let Some(name) = device_name()
-        && let Err(failed) = vertical.set_device_name(name)
-    {
-        eprintln!(
-            "harnessgeekd: cannot set the device name: {:?}",
-            failed.code
-        );
-    }
-}
-
-/// The name the owner gave this phone in Settings, bounded to the status contract's 256 bytes.
-fn device_name() -> Option<String> {
-    let output = Command::new("/system/bin/settings")
-        .args(["get", "global", "device_name"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
-    let mut name = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-    if name.is_empty() || name == "null" {
-        return None;
-    }
-    let mut end = name.len().min(256);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    name.truncate(end);
-    Some(name)
 }
 
 pub(crate) fn fixed_property(name: &str) -> Result<String, DomainError> {
@@ -966,7 +572,6 @@ pub(crate) struct FrameworkProvider {
     module_root: PathBuf,
     sdk_int: u32,
     recycle: Arc<Recycle>,
-    vertical: RuntimeVertical,
     state: StdMutex<FrameworkSlot>,
 }
 
@@ -1054,7 +659,6 @@ impl FrameworkProvider {
                     generation,
                     Arc::clone(&self.recycle),
                 )?;
-                name_device(&self.vertical);
                 state.active = Some(ActiveFramework {
                     helper,
                     uses: FrameworkUses::default(),
@@ -1156,6 +760,23 @@ impl Drop for FrameworkUse {
     }
 }
 
+impl Drop for FrameworkHelper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket_path);
+    }
+}
+
+pub(crate) fn new_uuid() -> Result<UuidV4, DomainError> {
+    UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
+}
+
+const fn io_error(reason: &'static str) -> DomainError {
+    DomainError::new(ErrorCode::IoError, reason)
+}
+
 #[cfg(test)]
 mod framework_lifecycle_tests {
     use super::*;
@@ -1173,150 +794,4 @@ mod framework_lifecycle_tests {
         uses.begin();
         assert_eq!(uses.deadline(), None);
     }
-}
-
-impl Drop for FrameworkHelper {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = fs::remove_file(&self.socket_path);
-    }
-}
-
-#[derive(Clone)]
-struct MagiskHostControl {
-    recycle: Arc<Recycle>,
-    agent: std::sync::Weak<agent::host::AgentHost>,
-    command_output: Arc<crate::command::CommandOutputs>,
-    store: Arc<StateStore>,
-    lease: Arc<LifetimeLease>,
-    recovery_proof: RecoveryProof,
-    cleanup_watch: CleanupWatch,
-    capabilities: RuntimeCapabilityPort,
-}
-
-impl HostControlPort for MagiskHostControl {
-    fn task_activity_changed(&self, _active_tasks: usize, _canonical_revision: u64) {
-        self.recycle.changed();
-    }
-
-    fn running_command_output(
-        &self,
-        execution_id: &UuidV4,
-    ) -> Option<contract::RunningCommandOutput> {
-        self.command_output.get(execution_id)
-    }
-
-    fn start_automation_agent(&self, agent: &str, prompt: &str) -> Result<(), DomainError> {
-        self.agent
-            .upgrade()
-            .ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "the agent host is unavailable",
-                )
-            })?
-            .start_automation(agent, prompt)
-            .map(|_| ())
-    }
-
-    fn cleanup_unverified(
-        &self,
-        fence: &domain::AdmissionFence,
-        _execution_id: &UuidV4,
-    ) -> Result<(), DomainError> {
-        self.activate(fence)?;
-        self.cleanup_watch.start()
-    }
-
-    fn prepare(&self) -> Result<(), DomainError> {
-        self.store.validate_lease(&self.lease)
-    }
-
-    fn activate(&self, fence: &domain::AdmissionFence) -> Result<(), DomainError> {
-        self.store.validate_lease(&self.lease)?;
-        let live = self.lease.live();
-        if live.runtime_epoch != fence.runtime_epoch
-            || live.host_generation != fence.host_generation
-            || live.runtime_instance_id != fence.runtime_instance_id
-        {
-            return Err(DomainError::new(
-                ErrorCode::StaleAuthority,
-                "Magisk Runtime activation fence is stale",
-            ));
-        }
-        Ok(())
-    }
-
-    fn recover(&self, _: &UuidV4) -> Result<RecoveryProof, DomainError> {
-        self.store.validate_lease(&self.lease)?;
-        if self.recovery_proof == RecoveryProof::CleanupUnverified {
-            self.cleanup_watch.start()?;
-        }
-        Ok(self.recovery_proof)
-    }
-
-    fn store_write_failed(&self, error: &DomainError) {
-        eprintln!(
-            "harnessgeekd: canonical commit failed: {:?} {} errno={:?}",
-            error.code, error.reason, error.os_error
-        );
-        if let Err(failed) = self.capabilities.withdraw_readiness_as("STORE_UNAVAILABLE") {
-            eprintln!("harnessgeekd: cannot withdraw readiness: {:?}", failed.code);
-        }
-        if let Err(failed) = self.store.record_store_write_fault(&self.lease) {
-            eprintln!(
-                "harnessgeekd: cannot record the store fault: {:?}",
-                failed.code
-            );
-        }
-        self.recycle.changed();
-    }
-
-    fn store_write_recovered(&self) {
-        eprintln!("harnessgeekd: canonical store takes writes again");
-        if let Err(failed) = self
-            .capabilities
-            .restore_readiness_from("STORE_UNAVAILABLE")
-        {
-            eprintln!("harnessgeekd: cannot restore readiness: {:?}", failed.code);
-        }
-    }
-}
-
-fn register(
-    vertical: &RuntimeVertical,
-    key: &str,
-    state: CapabilityState,
-    reason: Option<&str>,
-    has_executor: bool,
-    source_generation: u64,
-) -> Result<(), DomainError> {
-    vertical.register_capability(
-        key,
-        Availability {
-            state,
-            reason: reason.map(str::to_owned),
-        },
-        source_generation,
-        has_executor,
-    )?;
-    Ok(())
-}
-
-pub(crate) fn new_uuid() -> Result<UuidV4, DomainError> {
-    UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
-}
-
-const fn capability_state(available: bool) -> CapabilityState {
-    if available {
-        CapabilityState::Available
-    } else {
-        CapabilityState::Unavailable
-    }
-}
-
-const fn io_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::IoError, reason)
 }

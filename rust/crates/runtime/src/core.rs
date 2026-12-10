@@ -1030,69 +1030,7 @@ where
         }
         let _guard = self.mutation.lock().await;
         let mut state = self.persistence.load()?;
-        // Old-instance AutomationExecutions settle with their container Tasks and tombstones first;
-        // the generic Task pass then skips those terminal Tasks.
-        let mut interrupted = crate::interrupt_old_instance_automation_executions(
-            &mut state,
-            old_instance_id,
-            &ended_at,
-        )?;
-        for task in &mut state.tasks {
-            if !task.lifecycle.is_terminal() && &task.fence().runtime_instance_id == old_instance_id
-            {
-                task.lifecycle.apply(TaskEvent::HostLost)?;
-                task.ended_at = Some(ended_at.clone());
-                task.error = Some(public_error(
-                    ErrorCode::IoError,
-                    &format!("{}.{}", tool_token(task.tool), task.action),
-                    false,
-                ));
-                state.reserved_bytes = state
-                    .reserved_bytes
-                    .checked_sub(task.reserved_bytes)
-                    .ok_or_else(|| {
-                        DomainError::new(ErrorCode::InternalError, "reservation underflow")
-                    })?;
-                state.used_bytes = state
-                    .used_bytes
-                    .checked_add(RESERVE_FLOOR_BYTES.min(task.reserved_bytes))
-                    .ok_or_else(|| {
-                        DomainError::new(ErrorCode::ResourceLimit, "store size overflow")
-                    })?;
-                if let Some(request_id) = task.request_id() {
-                    state.dedup.settle(request_id, terminal_at_ms)?;
-                }
-                interrupted += 1;
-            }
-        }
-        for execution in &mut state.synchronous_executions {
-            if !execution.state.is_terminal()
-                && &execution.executor.fence.runtime_instance_id == old_instance_id
-            {
-                execution.state = SynchronousExecutionState::Interrupted;
-                execution.ended_at = Some(ended_at.clone());
-                execution.error = Some(public_error(
-                    ErrorCode::IoError,
-                    &execution.operation,
-                    false,
-                ));
-                execution.terminal_bytes = RESERVE_FLOOR_BYTES.min(execution.reserved_bytes);
-                state.reserved_bytes = state
-                    .reserved_bytes
-                    .checked_sub(execution.reserved_bytes)
-                    .ok_or_else(|| {
-                    DomainError::new(ErrorCode::InternalError, "reservation underflow")
-                })?;
-                state.used_bytes = state
-                    .used_bytes
-                    .checked_add(execution.terminal_bytes)
-                    .ok_or_else(|| {
-                        DomainError::new(ErrorCode::ResourceLimit, "store size overflow")
-                    })?;
-                state.dedup.settle(&execution.request_id, terminal_at_ms)?;
-                interrupted += 1;
-            }
-        }
+        let interrupted = interrupt_lost_instance(&mut state, old_instance_id, &ended_at, terminal_at_ms)?;
         self.commit(state, terminal_at_ms)?;
         Ok(interrupted)
     }
@@ -1724,6 +1662,101 @@ fn require_ready(readiness: RuntimeReadiness) -> Result<(), DomainError> {
             "Runtime is not ready for execution",
         ))
     }
+}
+
+/// Settles legacy work after guard recovery while 0.1.x maintenance still reads this store.
+pub fn settle_legacy_work(
+    store: &impl PersistencePort,
+    prior_instances: &[UuidV4],
+    ended_at: &str,
+    now_ms: u64,
+) -> Result<(), DomainError> {
+    let mut state = store.load()?;
+    let mut changed = false;
+    for old_instance_id in prior_instances {
+        changed |= interrupt_lost_instance(&mut state, old_instance_id, ended_at, now_ms)? != 0;
+    }
+    changed |= prune_history(&mut state, now_ms)?;
+    if changed {
+        let revision = state.revision;
+        state.revision = revision.checked_add(1).ok_or_else(|| {
+            DomainError::new(ErrorCode::ResourceLimit, "store revision exhausted")
+        })?;
+        store.compare_and_commit(revision, state)?;
+    }
+    Ok(())
+}
+
+fn interrupt_lost_instance(
+    state: &mut RuntimeState,
+    old_instance_id: &UuidV4,
+    ended_at: &str,
+    terminal_at_ms: u64,
+) -> Result<usize, DomainError> {
+    // Old-instance AutomationExecutions settle with their container Tasks and tombstones first;
+    // the generic Task pass then skips those terminal Tasks.
+    let mut interrupted = crate::interrupt_old_instance_automation_executions(
+        state,
+        old_instance_id,
+        ended_at,
+    )?;
+    for task in &mut state.tasks {
+        if !task.lifecycle.is_terminal() && &task.fence().runtime_instance_id == old_instance_id
+        {
+            task.lifecycle.apply(TaskEvent::HostLost)?;
+            task.ended_at = Some(ended_at.to_owned());
+            task.error = Some(public_error(
+                ErrorCode::IoError,
+                &format!("{}.{}", tool_token(task.tool), task.action),
+                false,
+            ));
+            state.reserved_bytes = state
+                .reserved_bytes
+                .checked_sub(task.reserved_bytes)
+                .ok_or_else(|| {
+                    DomainError::new(ErrorCode::InternalError, "reservation underflow")
+                })?;
+            state.used_bytes = state
+                .used_bytes
+                .checked_add(RESERVE_FLOOR_BYTES.min(task.reserved_bytes))
+                .ok_or_else(|| {
+                    DomainError::new(ErrorCode::ResourceLimit, "store size overflow")
+                })?;
+            if let Some(request_id) = task.request_id() {
+                state.dedup.settle(request_id, terminal_at_ms)?;
+            }
+            interrupted += 1;
+        }
+    }
+    for execution in &mut state.synchronous_executions {
+        if !execution.state.is_terminal()
+            && &execution.executor.fence.runtime_instance_id == old_instance_id
+        {
+            execution.state = SynchronousExecutionState::Interrupted;
+            execution.ended_at = Some(ended_at.to_owned());
+            execution.error = Some(public_error(
+                ErrorCode::IoError,
+                &execution.operation,
+                false,
+            ));
+            execution.terminal_bytes = RESERVE_FLOOR_BYTES.min(execution.reserved_bytes);
+            state.reserved_bytes = state
+                .reserved_bytes
+                .checked_sub(execution.reserved_bytes)
+                .ok_or_else(|| {
+                DomainError::new(ErrorCode::InternalError, "reservation underflow")
+            })?;
+            state.used_bytes = state
+                .used_bytes
+                .checked_add(execution.terminal_bytes)
+                .ok_or_else(|| {
+                    DomainError::new(ErrorCode::ResourceLimit, "store size overflow")
+                })?;
+            state.dedup.settle(&execution.request_id, terminal_at_ms)?;
+            interrupted += 1;
+        }
+    }
+    Ok(interrupted)
 }
 
 fn prune_history(state: &mut RuntimeState, now_ms: u64) -> Result<bool, DomainError> {

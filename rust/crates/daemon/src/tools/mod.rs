@@ -1,11 +1,11 @@
-//! Tool calls, run directly on this root host (architecture.md §13). A tool not served here yet
-//! still goes through the Runtime.
+//! Tool calls, run directly on this root host (architecture.md §13).
 
 mod android;
 pub(crate) mod artifacts;
 pub(crate) mod automation;
 mod capture;
 mod command;
+pub(crate) mod context;
 mod filesystem;
 mod network;
 pub(crate) mod tasks;
@@ -13,9 +13,9 @@ pub(crate) mod visual;
 
 use crate::android::HelperPort;
 use contract::{
-    CommandCall, ErrorCode, ErrorDetailValue, FilesystemCall, NetworkCall, NetworkCaptureInput,
-    NetworkPacketInput, PublicError, PublicPayload, PublicResponse, RequestId, TaskControlCall,
-    VisualCall,
+    CommandCall, ContextCall, ContextStatus, ErrorCode, ErrorDetailValue, FilesystemCall,
+    NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload, PublicResponse,
+    RequestId, TaskControlCall, VisualCall,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -35,8 +35,8 @@ pub(crate) struct Tools {
     helper: HelperPort,
     /// The jar whose hierarchy child reads the screen.
     framework_jar: std::path::PathBuf,
-    screen: visual::Screen,
-    own_package: &'static str,
+    pub(crate) screen: visual::Screen,
+    status: ContextStatus,
     notifications: android::Notifications,
     tasks: std::sync::Arc<tasks::Tasks>,
     /// Set once a command's cleanup could not be verified: no further command starts.
@@ -53,20 +53,21 @@ impl Tools {
         base: std::path::PathBuf,
         helper: HelperPort,
         framework_jar: std::path::PathBuf,
-        own_package: &'static str,
+        status: ContextStatus,
         changed: Box<dyn Fn() + Send + Sync>,
         start_agent: Box<StartAgent>,
+        reactor: tokio::runtime::Handle,
     ) -> Self {
         Self {
             tasks: std::sync::Arc::new(tasks::Tasks::open(&base, changed)),
             unclean: std::sync::atomic::AtomicBool::new(false),
-            automations: automation::Automations::open(&base),
+            automations: automation::Automations::open(&base, reactor),
             start_agent,
             base,
             framework_jar,
             screen: visual::Screen::default(),
             helper,
-            own_package,
+            status,
             notifications: android::Notifications::default(),
         }
     }
@@ -88,14 +89,26 @@ impl Tools {
         .collect()
     }
 
-    /// The response to one decoded request, or `None` for a tool the Runtime still serves.
+    pub(crate) fn close_if_idle(&self, confirm: impl FnOnce() -> bool) -> Option<bool> {
+        self.automations.close_if_idle(|| !self.tasks.running() && confirm())
+    }
+
+    pub(crate) fn status(&self) -> &ContextStatus {
+        &self.status
+    }
+
+    /// The response to one decoded request.
     pub(crate) fn call(
         self: &std::sync::Arc<Self>,
         request_id: RequestId,
         operation: &str,
         payload: &PublicPayload,
-    ) -> Option<PublicResponse<Value>> {
+    ) -> PublicResponse<Value> {
+        let task_not_found = || DomainError::new(ErrorCode::NotFound, "Task not found");
         let result = match payload {
+            PublicPayload::Context {
+                call: ContextCall::Status(_),
+            } => Ok(serde_json::json!(self.status())),
             PublicPayload::Android { call } => android::call(self, call),
             PublicPayload::Automation { call } => self.automations.call(call.clone()),
             PublicPayload::Command {
@@ -105,8 +118,8 @@ impl Tools {
                 TaskControlCall::List(input) => {
                     self.tasks.list(input.states.as_deref(), input.limit)
                 }
-                TaskControlCall::Get(input) => Ok(self.tasks.get(input.task_id.as_str())?),
-                TaskControlCall::Cancel(input) => Ok(self.tasks.cancel(input.task_id.as_str())?),
+                TaskControlCall::Get(input) => self.tasks.get(input.task_id.as_str()).ok_or_else(task_not_found),
+                TaskControlCall::Cancel(input) => self.tasks.cancel(input.task_id.as_str()).ok_or_else(task_not_found),
             },
             PublicPayload::Filesystem { call } => match call.clone() {
                 FilesystemCall::Inspect(input) => filesystem::inspect(input),
@@ -174,12 +187,11 @@ impl Tools {
                 VisualCall::View(input) => visual::view(self, input),
                 VisualCall::Interact(input) => visual::interact(self, input),
             },
-            _ => return None,
         };
-        Some(match result {
+        match result {
             Ok(result) => PublicResponse::success(request_id, result),
             Err(error) => PublicResponse::error(Some(request_id), public_error(&error, operation)),
-        })
+        }
     }
 }
 

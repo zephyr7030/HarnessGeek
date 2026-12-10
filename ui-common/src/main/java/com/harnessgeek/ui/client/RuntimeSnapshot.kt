@@ -1,38 +1,20 @@
 package com.harnessgeek.ui.client
 
-import org.json.JSONObject
-
-enum class AvailabilityState {
-    Available,
-    Unavailable,
-    Unknown,
-}
-
-data class AvailabilityFact(
-    val state: AvailabilityState,
-    val reason: String? = null,
-)
-
-enum class RuntimeReadiness {
-    Initializing,
-    Ready,
-    Unavailable,
-}
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 data class RuntimeSnapshot(
+    val version: Long,
     val sdkInt: Int,
-    val host: String,
     val hostGeneration: Long,
-    val readiness: RuntimeReadiness,
-    val runtimeReason: String?,
-    val grants: Map<String, AvailabilityFact>,
-    val capabilities: Map<String, AvailabilityFact>,
-    /** Full-status `compatibility` values; empty when the refresh returned no such object. */
-    val compatibility: Map<String, String> = emptyMap(),
 ) {
     companion object {
         fun failureReason(envelope: ByteArray): String? = runCatching {
-            when (JSONObject(envelope.toString(Charsets.UTF_8)).getJSONObject("error").getString("code")) {
+            val error = Json.parseToJsonElement(envelope.decodeToString()).jsonObject.getValue("error").jsonObject
+            when (error.getValue("code").jsonPrimitive.content) {
                 "IO_ERROR" -> "STORE_UNAVAILABLE"
                 "PROTOCOL_INCOMPATIBLE" -> "PROTOCOL_MISMATCH"
                 else -> "RUNTIME_UNAVAILABLE"
@@ -40,43 +22,14 @@ data class RuntimeSnapshot(
         }.getOrNull()
 
         fun fromResponse(envelope: ByteArray): RuntimeSnapshot {
-            val root = JSONObject(envelope.toString(Charsets.UTF_8))
-            require(root.getString("outcome") == "success")
-            val result = root.getJSONObject("result")
-            val runtime = result.getJSONObject("runtime")
+            val root = Json.parseToJsonElement(envelope.decodeToString()).jsonObject
+            require(root.getValue("outcome").jsonPrimitive.content == "success")
+            val result = root.getValue("result").jsonObject
             return RuntimeSnapshot(
-                sdkInt = result.getJSONObject("device").getInt("sdk_int"),
-                host = runtime.getString("host"),
-                hostGeneration = runtime.getLong("host_generation"),
-                readiness = when (runtime.getString("readiness")) {
-                    "ready" -> RuntimeReadiness.Ready
-                    "unavailable" -> RuntimeReadiness.Unavailable
-                    else -> RuntimeReadiness.Initializing
-                },
-                runtimeReason = runtime.optString("reason").takeIf(String::isNotEmpty),
-                grants = facts(result.getJSONObject("grants")),
-                capabilities = facts(result.getJSONObject("capabilities")),
-                compatibility = result.optJSONObject("compatibility")?.let { value ->
-                    buildMap { value.keys().forEach { key -> put(key, value.getString(key)) } }
-                }.orEmpty(),
+                version = result.getValue("version").jsonPrimitive.long,
+                sdkInt = result.getValue("sdk_int").jsonPrimitive.int,
+                hostGeneration = result.getValue("host_generation").jsonPrimitive.long,
             )
-        }
-
-        private fun facts(value: JSONObject): Map<String, AvailabilityFact> = buildMap {
-            value.keys().forEach { key ->
-                val fact = value.getJSONObject(key)
-                put(
-                    key,
-                    AvailabilityFact(
-                        state = when (fact.getString("state")) {
-                            "available" -> AvailabilityState.Available
-                            "unavailable" -> AvailabilityState.Unavailable
-                            else -> AvailabilityState.Unknown
-                        },
-                        reason = fact.optString("reason").takeIf(String::isNotEmpty),
-                    ),
-                )
-            }
         }
     }
 }
@@ -91,18 +44,14 @@ sealed interface ClientState {
     data class Unavailable(val reason: String) : ClientState
 }
 
-/** The client state one `context.status` reply establishes; no reply means the Runtime is unavailable. */
-fun resolveContextRefresh(
-    response: ByteArray?,
-    decode: (ByteArray) -> RuntimeSnapshot = RuntimeSnapshot::fromResponse,
-    failureReason: (ByteArray) -> String? = RuntimeSnapshot::failureReason,
-): ClientState = response?.let { envelope ->
-    runCatching { decode(envelope) }
+/** The client state established by one context.status reply. */
+fun resolveContextRefresh(response: ByteArray?): ClientState = response?.let { envelope ->
+    runCatching { RuntimeSnapshot.fromResponse(envelope) }
         .fold(
             onSuccess = { ClientState.Available(it) },
             onFailure = {
                 ClientState.Unavailable(
-                    failureReason(envelope) ?: "PROTOCOL_MISMATCH",
+                    RuntimeSnapshot.failureReason(envelope) ?: "PROTOCOL_MISMATCH",
                 )
             },
         )

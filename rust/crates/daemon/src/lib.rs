@@ -10,8 +10,9 @@ mod android;
 mod guard;
 #[cfg(unix)]
 mod tools;
-#[cfg(unix)]
-mod visual;
+#[cfg(any(unix, test))]
+#[path = "tools/visual/screen.rs"]
+mod screen;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -21,6 +22,15 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const VERSION_CODE: u64 = parse_version_part(env!("CARGO_PKG_VERSION_MAJOR")) * 1_000_000
     + parse_version_part(env!("CARGO_PKG_VERSION_MINOR")) * 1_000
     + parse_version_part(env!("CARGO_PKG_VERSION_PATCH"));
+
+#[cfg(unix)]
+const fn build_identity() -> ModuleIdentity {
+    if cfg!(feature = "debug-module") {
+        ModuleIdentity::debug()
+    } else {
+        ModuleIdentity::stable()
+    }
+}
 
 /// The answer to one frontend request, made by `answer`. A request whose handler panics is still
 /// answered, with an internal error: the App waits on every request it sends while the link
@@ -531,9 +541,6 @@ pub mod frontend;
 
 #[cfg(unix)]
 mod content;
-
-#[cfg(unix)]
-mod command;
 
 #[cfg(unix)]
 mod magisk_guard_recovery;

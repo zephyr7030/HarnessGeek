@@ -7,12 +7,6 @@
       "tool": "context"
     },
     {
-      "action": "catalog",
-      "automation_compatible": false,
-      "capability_requirement": "none",
-      "tool": "context"
-    },
-    {
       "action": "inspect",
       "automation_compatible": false,
       "capability_requirement": "dynamic",
@@ -276,12 +270,8 @@
       "result.command.run",
       "result.command.run.accepted"
     ],
-    "context.catalog": [
-      "result.context.catalog"
-    ],
     "context.status": [
-      "result.context.status.compact",
-      "result.context.status.full"
+      "result.context.status"
     ],
     "filesystem.download": [
       "result.filesystem.download.accepted",

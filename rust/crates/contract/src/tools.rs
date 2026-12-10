@@ -154,129 +154,20 @@ impl Default for ContextDetail {
 pub enum ContextCall {
     #[serde(rename = "status")]
     Status(ContextStatusInput),
-    #[serde(rename = "catalog")]
-    Catalog(ContextCatalogInput),
 }
 #[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextStatusInput {
-    /// compact returns device, runtime and capabilities. full also includes grants, components and compatibility. Use full when checking component versions.
-    #[serde(default)]
-    pub detail: ContextDetail,
-}
-#[derive(Clone, Debug, Default, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextCatalogInput {
-    #[serde(default)]
-    pub namespace: String,
+    /// Both detail levels return the same status.
     #[serde(default)]
     pub detail: ContextDetail,
 }
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DeviceCompact {
+pub struct ContextStatus {
+    pub version: u64,
     pub sdk_int: u32,
-    pub abi: String,
-    pub timezone: String,
-    /// The name the owner gave the phone in Settings, else its model, as of Runtime start; it
-    /// tells apart several phones connected to the same client.
-    pub name: String,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeviceFull {
-    pub sdk_int: u32,
-    pub abi: String,
-    pub timezone: String,
-    /// The name the owner gave the phone in Settings, else its model, as of Runtime start; it
-    /// tells apart several phones connected to the same client.
-    pub name: String,
-    pub manufacturer: String,
-    pub model: String,
-    pub device: String,
-    pub build_fingerprint: String,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeStatus {
-    pub host: RuntimeHost,
     pub host_generation: u64,
-    pub readiness: RuntimeReadiness,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextStatusCompact {
-    pub device: DeviceCompact,
-    pub runtime: RuntimeStatus,
-    pub capabilities: EffectiveCapabilities,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextStatusFull {
-    pub device: DeviceFull,
-    pub runtime: RuntimeStatus,
-    pub capabilities: EffectiveCapabilities,
-    pub grants: GrantFacts,
-    pub components: ComponentStatus,
-    pub compatibility: Compatibility,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VersionFact {
-    pub version_name: String,
-    pub version_code: u64,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeComponent {
-    pub host: RuntimeHost,
-    pub component_version: String,
-    pub protocol_version: u32,
-    pub store_schema_version: u32,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MagiskComponent {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub module_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub daemon_version: Option<String>,
-    pub state: CapabilityState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComponentStatus {
-    pub apk: VersionFact,
-    pub runtime_host: RuntimeComponent,
-    pub magisk: MagiskComponent,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Compatibility {
-    pub protocol: CompatibilityState,
-    pub store_schema: CompatibilityState,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogAction {
-    pub name: String,
-    pub automation_compatible: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capability_requirement: Option<String>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ContextCatalogResult {
-    pub current_namespace: String,
-    pub root_tools: Vec<MotherTool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent: Option<String>,
-    pub siblings: Vec<MotherTool>,
-    pub actions: Vec<CatalogAction>,
 }
 
 string_enum!(FileType{File=>"file",Directory=>"directory",Symlink=>"symlink",Other=>"other"});
@@ -1249,16 +1140,10 @@ pub struct ActionSpec {
     pub capability_requirement: &'static str,
 }
 
-pub const ACTION_SPECS: [ActionSpec; 29] = [
+pub const ACTION_SPECS: [ActionSpec; 28] = [
     ActionSpec {
         tool: "context",
         action: "status",
-        automation_compatible: false,
-        capability_requirement: "none",
-    },
-    ActionSpec {
-        tool: "context",
-        action: "catalog",
         automation_compatible: false,
         capability_requirement: "none",
     },

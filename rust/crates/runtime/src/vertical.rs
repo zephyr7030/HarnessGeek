@@ -1,15 +1,6 @@
-use contract::{
-    Availability, CapabilityState, Compatibility, CompatibilityState, ComponentStatus, ContextCall,
-    ContextDetail, ContextStatusCompact, ContextStatusFull, DeviceCompact, DeviceFull, ErrorCode,
-    GrantFacts, MagiskComponent, PublicPayload, PublicRequest, RuntimeComponent, RuntimeHost,
-    RuntimeReadiness, RuntimeStatus, UuidV4, VersionFact,
-};
-use domain::{
-    AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts,
-    derive_capabilities,
-};
+use contract::{Availability, CapabilityState, ErrorCode, GrantFacts, RuntimeHost, RuntimeReadiness, UuidV4};
+use domain::{AdmissionFence, CapabilityContext, DomainError, ProviderGenerations, ResolverFacts};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -46,8 +37,6 @@ pub struct RuntimeVertical {
     environment: VerticalEnvironment,
     registrations: Arc<Mutex<BTreeMap<String, Registration>>>,
     condition: Arc<Mutex<(RuntimeReadiness, Option<String>)>>,
-    /// Seeded from the environment; a host that can read the Settings name only later sets it.
-    device_name: Arc<Mutex<String>>,
 }
 
 impl RuntimeVertical {
@@ -71,7 +60,6 @@ impl RuntimeVertical {
             );
         }
         Ok(Self {
-            device_name: Arc::new(Mutex::new(environment.name.clone())),
             environment,
             registrations: Arc::new(Mutex::new(registrations)),
             condition: Arc::new(Mutex::new((RuntimeReadiness::Ready, None))),
@@ -151,34 +139,6 @@ impl RuntimeVertical {
         Ok(())
     }
 
-    pub fn dispatch_installed(&self, request: PublicRequest) -> Result<Value, DomainError> {
-        match request.payload {
-            PublicPayload::Context {
-                call: ContextCall::Status(input),
-            } => self.context_status(input.detail),
-            _ => Err(DomainError::new(
-                ErrorCode::Unsupported,
-                "the runtime vertical does not own this action",
-            )),
-        }
-    }
-
-    pub fn set_device_name(&self, name: String) -> Result<(), DomainError> {
-        *self.device_name.lock().map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "Runtime device name lock failed")
-        })? = name;
-        Ok(())
-    }
-
-    fn device_name(&self) -> Result<String, DomainError> {
-        self.device_name
-            .lock()
-            .map(|name| name.clone())
-            .map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "Runtime device name lock failed")
-            })
-    }
-
     pub fn capability_port(&self, runtime_instance_id: UuidV4) -> RuntimeCapabilityPort {
         RuntimeCapabilityPort {
             environment: self.environment.clone(),
@@ -188,89 +148,7 @@ impl RuntimeVertical {
         }
     }
 
-    fn context_status(&self, detail: ContextDetail) -> Result<Value, DomainError> {
-        let grants = self.grants()?;
-        let (readiness, reason) = self
-            .condition
-            .lock()
-            .map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "Runtime condition lock failed")
-            })?
-            .clone();
-        let capabilities = derive_capabilities(
-            &grants,
-            CapabilityContext {
-                sdk_int: self.environment.sdk_int,
-                host: RuntimeHost::MagiskBackend,
-                readiness,
-            },
-        )?;
-        let runtime = RuntimeStatus {
-            host: RuntimeHost::MagiskBackend,
-            host_generation: self.environment.host_generation,
-            readiness,
-            reason,
-        };
-        let value = match detail {
-            ContextDetail::Compact => serde_json::to_value(ContextStatusCompact {
-                device: DeviceCompact {
-                    sdk_int: self.environment.sdk_int,
-                    abi: self.environment.abi.clone(),
-                    timezone: self.environment.timezone.clone(),
-                    name: self.device_name()?,
-                },
-                runtime,
-                capabilities,
-            }),
-            ContextDetail::Full => {
-                // Component state is the observed integration fact the owning adapter registered;
-                // an unobserved optional version is omitted rather than guessed (S-CONTEXT-001).
-                let components = ComponentStatus {
-                    apk: VersionFact {
-                        version_name: self.environment.version_name.clone(),
-                        version_code: self.environment.version_code,
-                    },
-                    runtime_host: RuntimeComponent {
-                        host: RuntimeHost::MagiskBackend,
-                        component_version: self.environment.version_name.clone(),
-                        protocol_version: contract::PROTOCOL_VERSION,
-                        store_schema_version: contract::STORE_SCHEMA_VERSION,
-                    },
-                    magisk: MagiskComponent {
-                        module_version: None,
-                        daemon_version: Some(self.environment.version_name.clone()),
-                        state: grants.magisk_module.state,
-                        reason: grants.magisk_module.reason.clone(),
-                    },
-                };
-                serde_json::to_value(ContextStatusFull {
-                    device: DeviceFull {
-                        sdk_int: self.environment.sdk_int,
-                        abi: self.environment.abi.clone(),
-                        timezone: self.environment.timezone.clone(),
-                        name: self.device_name()?,
-                        manufacturer: self.environment.manufacturer.clone(),
-                        model: self.environment.model.clone(),
-                        device: self.environment.device.clone(),
-                        build_fingerprint: self.environment.build_fingerprint.clone(),
-                    },
-                    runtime,
-                    capabilities,
-                    grants,
-                    components,
-                    // Directly established by the answering host: it decoded this request at
-                    // protocol v1 and serves it from a store it loaded at the current schema.
-                    compatibility: Compatibility {
-                        protocol: CompatibilityState::Compatible,
-                        store_schema: CompatibilityState::Compatible,
-                    },
-                })
-            }
-        }
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "context serialization failed"))?;
-        Ok(value)
-    }
-
+    #[cfg(test)]
     fn grants(&self) -> Result<GrantFacts, DomainError> {
         let values = self
             .registrations
@@ -503,18 +381,16 @@ mod tests {
     }
 
     #[test]
-    fn i5_g07_quarantine_remains_queryable_but_blocks_operations() {
+    fn quarantine_withdraws_readiness_until_the_matching_reason_is_resolved() {
         let runtime = RuntimeVertical::new(environment()).unwrap();
+        let capabilities = runtime.capability_port(
+            UuidV4::parse("123e4567-e89b-42d3-a456-426614174003".to_owned()).unwrap(),
+        );
         runtime.set_unavailable("CLEANUP_UNVERIFIED").unwrap();
-        let context = serde_json::json!({
-            "protocol_version": 1,
-            "request_id": "123e4567-e89b-42d3-a456-426614174003",
-            "payload": {"tool": "context", "action": "status", "input": {"detail": "full"}}
-        });
-        let request: PublicRequest = serde_json::from_value(context).unwrap();
-        let response = runtime.dispatch_installed(request).unwrap();
-
-        assert_eq!(response["runtime"]["readiness"], "unavailable");
-        assert_eq!(response["runtime"]["reason"], "CLEANUP_UNVERIFIED");
+        assert_eq!(capabilities.current().unwrap().context.readiness, RuntimeReadiness::Unavailable);
+        capabilities.restore_readiness_from("OTHER_REASON").unwrap();
+        assert_eq!(capabilities.current().unwrap().context.readiness, RuntimeReadiness::Unavailable);
+        capabilities.restore_readiness_from("CLEANUP_UNVERIFIED").unwrap();
+        assert_eq!(capabilities.current().unwrap().context.readiness, RuntimeReadiness::Ready);
     }
 }

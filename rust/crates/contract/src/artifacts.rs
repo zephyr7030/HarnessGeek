@@ -57,12 +57,7 @@ fn schema_bundle() -> SchemaBundle {
     schemas.insert("result.automation.run", schema_for!(AutomationRunResult));
     schemas.insert("result.command.run", schema_for!(CommandResult));
     schemas.insert("result.command.run.accepted", schema_for!(TaskAccepted));
-    schemas.insert("result.context.catalog", schema_for!(ContextCatalogResult));
-    schemas.insert(
-        "result.context.status.compact",
-        schema_for!(ContextStatusCompact),
-    );
-    schemas.insert("result.context.status.full", schema_for!(ContextStatusFull));
+    schemas.insert("result.context.status", schema_for!(ContextStatus));
     schemas.insert(
         "result.filesystem.download.accepted",
         schema_for!(TaskAccepted),
@@ -142,14 +137,7 @@ pub fn action_registry() -> Value {
 
 pub fn result_schema_bindings() -> Value {
     let bindings: BTreeMap<&str, Vec<&str>> = [
-        (
-            "context.status",
-            vec![
-                "result.context.status.compact",
-                "result.context.status.full",
-            ],
-        ),
-        ("context.catalog", vec!["result.context.catalog"]),
+        ("context.status", vec!["result.context.status"]),
         ("filesystem.inspect", vec!["result.filesystem.inspect"]),
         ("filesystem.read", vec!["result.filesystem.read"]),
         ("filesystem.write", vec!["result.filesystem.write"]),

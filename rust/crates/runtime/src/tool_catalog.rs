@@ -35,11 +35,7 @@ const fn presentation(name: &str) -> ToolPresentation {
     {
         b"context" => (
             "Device context",
-            concat!(
-                "- Check device, Runtime readiness and capabilities with status.\n",
-                "- Use detail=\"full\" for versions, grants and compatibility.\n",
-                "- Use catalog for capability details."
-            ),
+            "- Read the module version, Android SDK and host generation.",
             true,
             false,
             true,

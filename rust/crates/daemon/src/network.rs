@@ -19,8 +19,7 @@ use contract::{
 use domain::DomainError;
 use runtime::{
     AdmittedExecution, CaptureSettlement, Established, ExecutionFailure, LocalExecutionClaim,
-    NETWORK_MAX_CAPTURE_BYTES, NetworkDefaultChangedEvent, NetworkDefaultEventIngress,
-    NetworkDefaultEventSource, NetworkDefaultSourceRegistration, NetworkFamily, NetworkFamilyPlan,
+    NETWORK_MAX_CAPTURE_BYTES, NetworkDefaultChangedEvent, NetworkFamily, NetworkFamilyPlan,
     NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
     NetworkPrimitiveRequest, NetworkPrimitiveSettlement, NetworkSourcePlan, OutputFiles,
     OutputKind, PCAP_FILE_HEADER_BYTES, PCAP_LINKTYPE_ETHERNET, PCAP_RECORD_HEADER_BYTES,
@@ -1588,120 +1587,6 @@ impl Drop for RouteWatch {
         if let Some(mut observer) = self.0.take() {
             let _ = observer.stop.write_all(&[1]);
             let _ = observer.thread.join();
-        }
-    }
-}
-
-/// Netlink signals when to recheck the default route. The root framework helper classifies the
-/// transport when Android identifies the same interface.
-pub struct NativeNetworkDefaultEventSource {
-    #[cfg(unix)]
-    observer: Mutex<Option<(NetworkDefaultSourceRegistration, NativeRouteObserver)>>,
-    #[cfg(unix)]
-    helper: crate::android::HelperPort,
-}
-
-#[cfg(unix)]
-impl NativeNetworkDefaultEventSource {
-    pub(crate) fn new(helper: crate::android::HelperPort) -> Self {
-        Self {
-            observer: Mutex::new(None),
-            helper,
-        }
-    }
-}
-
-impl NetworkDefaultEventSource for NativeNetworkDefaultEventSource {
-    fn start(
-        &self,
-        registration: &NetworkDefaultSourceRegistration,
-        ingress: NetworkDefaultEventIngress,
-    ) -> Result<(), DomainError> {
-        #[cfg(not(unix))]
-        {
-            let _ = (registration, ingress);
-            Err(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "native route observer is unavailable",
-            ))
-        }
-        #[cfg(unix)]
-        {
-            let mut observer = self
-                .observer
-                .lock()
-                .map_err(|_| io_error("native route observer state is unavailable"))?;
-            if observer.is_some() {
-                return Err(DomainError::new(
-                    ErrorCode::AlreadyExists,
-                    "native route observer already exists",
-                ));
-            }
-            let socket = open_route_observer()?;
-            let (observed, transport_error) = observe_native_default(&self.helper)?;
-            if let Some(error) = transport_error {
-                eprintln!(
-                    "harnessgeekd: cannot classify default network transport: {}",
-                    error.reason
-                );
-            }
-            ingress.observe(observed)?;
-            let (stop_owner, stop_thread) = UnixStream::pair()
-                .map_err(|_| io_error("native route observer stop channel is unavailable"))?;
-            let helper = self.helper.clone();
-            let thread = std::thread::Builder::new()
-                .name("harnessgeek-network-default".to_owned())
-                .spawn(move || {
-                    run_route_observer(
-                        socket,
-                        stop_thread,
-                        |observed| ingress.observe(observed).map(|_| ()),
-                        helper,
-                    )
-                })
-                .map_err(|_| io_error("native route observer thread is unavailable"))?;
-            *observer = Some((
-                registration.clone(),
-                NativeRouteObserver {
-                    stop: stop_owner,
-                    thread,
-                },
-            ));
-            Ok(())
-        }
-    }
-
-    fn stop(&self, registration: &NetworkDefaultSourceRegistration) -> Result<(), DomainError> {
-        #[cfg(not(unix))]
-        {
-            let _ = registration;
-            Ok(())
-        }
-        #[cfg(unix)]
-        {
-            let owned = {
-                let mut observer = self
-                    .observer
-                    .lock()
-                    .map_err(|_| io_error("native route observer state is unavailable"))?;
-                match observer.as_ref() {
-                    None => return Ok(()),
-                    Some((active, _)) if active != registration => {
-                        return Err(DomainError::new(
-                            ErrorCode::StaleAuthority,
-                            "native route observer generation is stale",
-                        ));
-                    }
-                    Some(_) => observer.take().expect("checked native route observer"),
-                }
-            };
-            let (_, mut owned) = owned;
-            let _ = owned.stop.write_all(&[1]);
-            owned
-                .thread
-                .join()
-                .map_err(|_| io_error("native route observer cleanup failed"))?;
-            Ok(())
         }
     }
 }
