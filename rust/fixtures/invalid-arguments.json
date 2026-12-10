@@ -1,0 +1,1521 @@
+[
+  {
+    "arguments": {
+      "action": "clipboard",
+      "input": {
+        "operation": "write",
+        "text": false
+      }
+    },
+    "case": "android.clipboard/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.text\",\"reason\":\"expected string, got boolean\"},\"operation\":\"android.clipboard\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "clipboard",
+      "operation": "write",
+      "text": false
+    },
+    "case": "android.clipboard/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.text\",\"reason\":\"expected string, got boolean\"},\"operation\":\"android.clipboard\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "clipboard",
+      "input": "{\"operation\":\"write\",\"text\":false}"
+    },
+    "case": "android.clipboard/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.text\",\"reason\":\"expected string, got boolean\"},\"operation\":\"android.clipboard\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "clipboard",
+      "input": false
+    },
+    "case": "android.clipboard/boolean",
+    "error": "input must be a JSON object",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "intent",
+      "input": {
+        "operation": "view",
+        "package_name": "example.app"
+      }
+    },
+    "case": "android.intent/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.data_uri\",\"reason\":\"missing required field `data_uri`\"},\"operation\":\"android.intent\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "intent",
+      "operation": "view",
+      "package_name": "example.app"
+    },
+    "case": "android.intent/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.data_uri\",\"reason\":\"missing required field `data_uri`\"},\"operation\":\"android.intent\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "intent",
+      "input": "{\"operation\":\"view\",\"package_name\":\"example.app\"}"
+    },
+    "case": "android.intent/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.data_uri\",\"reason\":\"missing required field `data_uri`\"},\"operation\":\"android.intent\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "intent",
+      "input": false
+    },
+    "case": "android.intent/boolean",
+    "error": "input must be a JSON object",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "launch",
+      "input": {
+        "operation": "component",
+        "package_name": "example.app"
+      }
+    },
+    "case": "android.launch/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.class_name\",\"reason\":\"missing required field `class_name`\"},\"operation\":\"android.launch\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "launch",
+      "operation": "component",
+      "package_name": "example.app"
+    },
+    "case": "android.launch/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.class_name\",\"reason\":\"missing required field `class_name`\"},\"operation\":\"android.launch\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "launch",
+      "input": "{\"operation\":\"component\",\"package_name\":\"example.app\"}"
+    },
+    "case": "android.launch/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.class_name\",\"reason\":\"missing required field `class_name`\"},\"operation\":\"android.launch\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "launch",
+      "input": false
+    },
+    "case": "android.launch/boolean",
+    "error": "input must be a JSON object",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "notification",
+      "input": {
+        "action_index": 256,
+        "notification_ref": "test",
+        "operation": "invoke_action"
+      }
+    },
+    "case": "android.notification/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action_index\",\"reason\":\"must be at most 31\"},\"operation\":\"android.notification\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "notification",
+      "action_index": 256,
+      "notification_ref": "test",
+      "operation": "invoke_action"
+    },
+    "case": "android.notification/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action_index\",\"reason\":\"must be at most 31\"},\"operation\":\"android.notification\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "notification",
+      "input": "{\"action_index\":256,\"notification_ref\":\"test\",\"operation\":\"invoke_action\"}"
+    },
+    "case": "android.notification/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action_index\",\"reason\":\"must be at most 31\"},\"operation\":\"android.notification\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "notification",
+      "input": false
+    },
+    "case": "android.notification/boolean",
+    "error": "input must be a JSON object",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "package",
+      "input": {
+        "operation": "all"
+      }
+    },
+    "case": "android.package/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.operation\",\"reason\":\"invalid `operation` value \\\"all\\\"; expected one of \\\"inspect\\\", \\\"list\\\", \\\"force_stop\\\"\"},\"operation\":\"android.package\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "package",
+      "operation": "all"
+    },
+    "case": "android.package/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.operation\",\"reason\":\"invalid `operation` value \\\"all\\\"; expected one of \\\"inspect\\\", \\\"list\\\", \\\"force_stop\\\"\"},\"operation\":\"android.package\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "package",
+      "input": "{\"operation\":\"all\"}"
+    },
+    "case": "android.package/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.operation\",\"reason\":\"invalid `operation` value \\\"all\\\"; expected one of \\\"inspect\\\", \\\"list\\\", \\\"force_stop\\\"\"},\"operation\":\"android.package\",\"retryable\":false}",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "package",
+      "input": false
+    },
+    "case": "android.package/boolean",
+    "error": "input must be a JSON object",
+    "tool": "android"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": {
+        "automation_id": "invalid",
+        "expected_revision": 1
+      }
+    },
+    "case": "automation.delete/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"automation.delete\",\"retryable\":false}\nautomation.delete input: {\"action\": \"delete\", \"input\": {automation_id: UuidV4 (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "automation_id": "invalid",
+      "expected_revision": 1
+    },
+    "case": "automation.delete/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"automation.delete\",\"retryable\":false}\nautomation.delete input: {\"action\": \"delete\", \"input\": {automation_id: UuidV4 (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": "{\"automation_id\":\"invalid\",\"expected_revision\":1}"
+    },
+    "case": "automation.delete/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"automation.delete\",\"retryable\":false}\nautomation.delete input: {\"action\": \"delete\", \"input\": {automation_id: UuidV4 (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": false
+    },
+    "case": "automation.delete/boolean",
+    "error": "input must be a JSON object; automation.delete input: {\"action\": \"delete\", \"input\": {automation_id: UuidV4 (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": {
+        "history_limit": 10
+      }
+    },
+    "case": "automation.get/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"missing required field `automation_id`\"},\"operation\":\"automation.get\",\"retryable\":false}\nautomation.get input: {\"action\": \"get\", \"input\": {automation_id: UuidV4 (required), history_limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "history_limit": 10
+    },
+    "case": "automation.get/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"missing required field `automation_id`\"},\"operation\":\"automation.get\",\"retryable\":false}\nautomation.get input: {\"action\": \"get\", \"input\": {automation_id: UuidV4 (required), history_limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": "{\"history_limit\":10}"
+    },
+    "case": "automation.get/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"missing required field `automation_id`\"},\"operation\":\"automation.get\",\"retryable\":false}\nautomation.get input: {\"action\": \"get\", \"input\": {automation_id: UuidV4 (required), history_limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": false
+    },
+    "case": "automation.get/boolean",
+    "error": "input must be a JSON object; automation.get input: {\"action\": \"get\", \"input\": {automation_id: UuidV4 (required), history_limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": {
+        "limit": -1
+      }
+    },
+    "case": "automation.list/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.limit\",\"reason\":\"must be at least 1\"},\"operation\":\"automation.list\",\"retryable\":false}\nautomation.list input: {\"action\": \"list\", \"input\": {limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "limit": -1
+    },
+    "case": "automation.list/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.limit\",\"reason\":\"must be at least 1\"},\"operation\":\"automation.list\",\"retryable\":false}\nautomation.list input: {\"action\": \"list\", \"input\": {limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": "{\"limit\":-1}"
+    },
+    "case": "automation.list/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.limit\",\"reason\":\"must be at least 1\"},\"operation\":\"automation.list\",\"retryable\":false}\nautomation.list input: {\"action\": \"list\", \"input\": {limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": false
+    },
+    "case": "automation.list/boolean",
+    "error": "input must be a JSON object; automation.list input: {\"action\": \"list\", \"input\": {limit: integer}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": {
+        "automation_id": false
+      }
+    },
+    "case": "automation.run/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"automation.run\",\"retryable\":false}\nautomation.run input: {\"action\": \"run\", \"input\": {automation_id: UuidV4 (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "automation_id": false
+    },
+    "case": "automation.run/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"automation.run\",\"retryable\":false}\nautomation.run input: {\"action\": \"run\", \"input\": {automation_id: UuidV4 (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": "{\"automation_id\":false}"
+    },
+    "case": "automation.run/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.automation_id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"automation.run\",\"retryable\":false}\nautomation.run input: {\"action\": \"run\", \"input\": {automation_id: UuidV4 (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": false
+    },
+    "case": "automation.run/boolean",
+    "error": "input must be a JSON object; automation.run input: {\"action\": \"run\", \"input\": {automation_id: UuidV4 (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "save",
+      "input": {
+        "enabled": true,
+        "name": "Example",
+        "trigger": {
+          "type": "missing"
+        }
+      }
+    },
+    "case": "automation.save/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action\",\"reason\":\"missing required field `action`\"},\"operation\":\"automation.save\",\"retryable\":false}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "save",
+      "enabled": true,
+      "name": "Example",
+      "trigger": {
+        "type": "missing"
+      }
+    },
+    "case": "automation.save/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action\",\"reason\":\"missing required field `action`\"},\"operation\":\"automation.save\",\"retryable\":false}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "save",
+      "input": "{\"enabled\":true,\"name\":\"Example\",\"trigger\":{\"type\":\"missing\"}}"
+    },
+    "case": "automation.save/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.action\",\"reason\":\"missing required field `action`\"},\"operation\":\"automation.save\",\"retryable\":false}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "save",
+      "input": false
+    },
+    "case": "automation.save/boolean",
+    "error": "input must be a JSON object",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "set_enabled",
+      "input": {
+        "automation_id": "00000000-0000-4000-8000-000000000001",
+        "enabled": [],
+        "expected_revision": 1
+      }
+    },
+    "case": "automation.set_enabled/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.enabled\",\"reason\":\"expected boolean, got array\"},\"operation\":\"automation.set_enabled\",\"retryable\":false}\nautomation.set_enabled input: {\"action\": \"set_enabled\", \"input\": {automation_id: UuidV4 (required), enabled: boolean (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "set_enabled",
+      "automation_id": "00000000-0000-4000-8000-000000000001",
+      "enabled": [],
+      "expected_revision": 1
+    },
+    "case": "automation.set_enabled/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.enabled\",\"reason\":\"expected boolean, got array\"},\"operation\":\"automation.set_enabled\",\"retryable\":false}\nautomation.set_enabled input: {\"action\": \"set_enabled\", \"input\": {automation_id: UuidV4 (required), enabled: boolean (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "set_enabled",
+      "input": "{\"automation_id\":\"00000000-0000-4000-8000-000000000001\",\"enabled\":[],\"expected_revision\":1}"
+    },
+    "case": "automation.set_enabled/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.enabled\",\"reason\":\"expected boolean, got array\"},\"operation\":\"automation.set_enabled\",\"retryable\":false}\nautomation.set_enabled input: {\"action\": \"set_enabled\", \"input\": {automation_id: UuidV4 (required), enabled: boolean (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "set_enabled",
+      "input": false
+    },
+    "case": "automation.set_enabled/boolean",
+    "error": "input must be a JSON object; automation.set_enabled input: {\"action\": \"set_enabled\", \"input\": {automation_id: UuidV4 (required), enabled: boolean (required), expected_revision: integer (required)}}",
+    "tool": "automation"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": {
+        "timeout_ms": "25"
+      }
+    },
+    "case": "command.run/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "tool": "command"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "timeout_ms": "25"
+    },
+    "case": "command.run/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "tool": "command"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": "{\"timeout_ms\":\"25\"}"
+    },
+    "case": "command.run/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "tool": "command"
+  },
+  {
+    "arguments": {
+      "action": "run",
+      "input": false
+    },
+    "case": "command.run/boolean",
+    "error": "input must be a JSON object; command.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "tool": "command"
+  },
+  {
+    "arguments": {
+      "action": "download",
+      "input": {
+        "destination": "/test/file"
+      }
+    },
+    "case": "filesystem.download/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.url\",\"reason\":\"missing required field `url`\"},\"operation\":\"filesystem.download\",\"retryable\":false}\nfilesystem.download input: {\"action\": \"download\", \"input\": {destination: FileTarget (required), overwrite: boolean, timeout_ms: integer, url: string (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "download",
+      "destination": "/test/file"
+    },
+    "case": "filesystem.download/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.url\",\"reason\":\"missing required field `url`\"},\"operation\":\"filesystem.download\",\"retryable\":false}\nfilesystem.download input: {\"action\": \"download\", \"input\": {destination: FileTarget (required), overwrite: boolean, timeout_ms: integer, url: string (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "download",
+      "input": "{\"destination\":\"/test/file\"}"
+    },
+    "case": "filesystem.download/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.url\",\"reason\":\"missing required field `url`\"},\"operation\":\"filesystem.download\",\"retryable\":false}\nfilesystem.download input: {\"action\": \"download\", \"input\": {destination: FileTarget (required), overwrite: boolean, timeout_ms: integer, url: string (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "download",
+      "input": false
+    },
+    "case": "filesystem.download/boolean",
+    "error": "input must be a JSON object; filesystem.download input: {\"action\": \"download\", \"input\": {destination: FileTarget (required), overwrite: boolean, timeout_ms: integer, url: string (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": {
+        "target": "/test/file",
+        "unexpected": true
+      }
+    },
+    "case": "filesystem.inspect/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"filesystem.inspect\",\"retryable\":false}\nfilesystem.inspect input: {\"action\": \"inspect\", \"input\": {max_depth: integer, max_entries: integer, recursive: boolean, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "target": "/test/file",
+      "unexpected": true
+    },
+    "case": "filesystem.inspect/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"filesystem.inspect\",\"retryable\":false}\nfilesystem.inspect input: {\"action\": \"inspect\", \"input\": {max_depth: integer, max_entries: integer, recursive: boolean, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": "{\"target\":\"/test/file\",\"unexpected\":true}"
+    },
+    "case": "filesystem.inspect/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"filesystem.inspect\",\"retryable\":false}\nfilesystem.inspect input: {\"action\": \"inspect\", \"input\": {max_depth: integer, max_entries: integer, recursive: boolean, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": false
+    },
+    "case": "filesystem.inspect/boolean",
+    "error": "input must be a JSON object; filesystem.inspect input: {\"action\": \"inspect\", \"input\": {max_depth: integer, max_entries: integer, recursive: boolean, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "manage",
+      "input": {
+        "operation": "move",
+        "target": "/test/file"
+      }
+    },
+    "case": "filesystem.manage/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.source\",\"reason\":\"missing required field `source`\"},\"operation\":\"filesystem.manage\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "manage",
+      "operation": "move",
+      "target": "/test/file"
+    },
+    "case": "filesystem.manage/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.source\",\"reason\":\"missing required field `source`\"},\"operation\":\"filesystem.manage\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "manage",
+      "input": "{\"operation\":\"move\",\"target\":\"/test/file\"}"
+    },
+    "case": "filesystem.manage/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.source\",\"reason\":\"missing required field `source`\"},\"operation\":\"filesystem.manage\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "manage",
+      "input": false
+    },
+    "case": "filesystem.manage/boolean",
+    "error": "input must be a JSON object",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": {
+        "encoding": "invalid",
+        "target": "/test/file"
+      }
+    },
+    "case": "filesystem.read/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.encoding\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"utf8\\\", \\\"base64\\\"\"},\"operation\":\"filesystem.read\",\"retryable\":false}\nfilesystem.read input: {\"action\": \"read\", \"input\": {encoding: DataEncoding, max_bytes: integer, offset: integer, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "encoding": "invalid",
+      "target": "/test/file"
+    },
+    "case": "filesystem.read/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.encoding\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"utf8\\\", \\\"base64\\\"\"},\"operation\":\"filesystem.read\",\"retryable\":false}\nfilesystem.read input: {\"action\": \"read\", \"input\": {encoding: DataEncoding, max_bytes: integer, offset: integer, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": "{\"encoding\":\"invalid\",\"target\":\"/test/file\"}"
+    },
+    "case": "filesystem.read/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.encoding\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"utf8\\\", \\\"base64\\\"\"},\"operation\":\"filesystem.read\",\"retryable\":false}\nfilesystem.read input: {\"action\": \"read\", \"input\": {encoding: DataEncoding, max_bytes: integer, offset: integer, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": false
+    },
+    "case": "filesystem.read/boolean",
+    "error": "input must be a JSON object; filesystem.read input: {\"action\": \"read\", \"input\": {encoding: DataEncoding, max_bytes: integer, offset: integer, target: FileTarget (required)}}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "write",
+      "input": {
+        "content": "example",
+        "mode": "edit",
+        "target": "/test/file"
+      }
+    },
+    "case": "filesystem.write/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.replacements\",\"reason\":\"missing required field `replacements`\"},\"operation\":\"filesystem.write\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "write",
+      "content": "example",
+      "mode": "edit",
+      "target": "/test/file"
+    },
+    "case": "filesystem.write/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.replacements\",\"reason\":\"missing required field `replacements`\"},\"operation\":\"filesystem.write\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "write",
+      "input": "{\"content\":\"example\",\"mode\":\"edit\",\"target\":\"/test/file\"}"
+    },
+    "case": "filesystem.write/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.replacements\",\"reason\":\"missing required field `replacements`\"},\"operation\":\"filesystem.write\",\"retryable\":false}",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "write",
+      "input": false
+    },
+    "case": "filesystem.write/boolean",
+    "error": "input must be a JSON object",
+    "tool": "filesystem"
+  },
+  {
+    "arguments": {
+      "action": "capture",
+      "input": {
+        "capture_id": "invalid",
+        "operation": "read"
+      }
+    },
+    "case": "network.capture/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.file\",\"reason\":\"missing required field `file`\"},\"operation\":\"network.capture\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "capture",
+      "capture_id": "invalid",
+      "operation": "read"
+    },
+    "case": "network.capture/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.file\",\"reason\":\"missing required field `file`\"},\"operation\":\"network.capture\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "capture",
+      "input": "{\"capture_id\":\"invalid\",\"operation\":\"read\"}"
+    },
+    "case": "network.capture/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.file\",\"reason\":\"missing required field `file`\"},\"operation\":\"network.capture\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "capture",
+      "input": false
+    },
+    "case": "network.capture/boolean",
+    "error": "input must be a JSON object",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "diagnose",
+      "input": {
+        "host": "example.invalid",
+        "port": 65536,
+        "test": "tcp"
+      }
+    },
+    "case": "network.diagnose/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.port\",\"reason\":\"must be at most 65535\"},\"operation\":\"network.diagnose\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "diagnose",
+      "host": "example.invalid",
+      "port": 65536,
+      "test": "tcp"
+    },
+    "case": "network.diagnose/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.port\",\"reason\":\"must be at most 65535\"},\"operation\":\"network.diagnose\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "diagnose",
+      "input": "{\"host\":\"example.invalid\",\"port\":65536,\"test\":\"tcp\"}"
+    },
+    "case": "network.diagnose/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.port\",\"reason\":\"must be at most 65535\"},\"operation\":\"network.diagnose\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "diagnose",
+      "input": false
+    },
+    "case": "network.diagnose/boolean",
+    "error": "input must be a JSON object",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": {
+        "scope": "invalid"
+      }
+    },
+    "case": "network.inspect/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.scope\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"interfaces\\\", \\\"routes\\\", \\\"dns\\\", \\\"sockets\\\", \\\"all\\\"\"},\"operation\":\"network.inspect\",\"retryable\":false}\nnetwork.inspect input: {\"action\": \"inspect\", \"input\": {max_entries: integer, scope: NetworkScope (required)}}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "scope": "invalid"
+    },
+    "case": "network.inspect/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.scope\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"interfaces\\\", \\\"routes\\\", \\\"dns\\\", \\\"sockets\\\", \\\"all\\\"\"},\"operation\":\"network.inspect\",\"retryable\":false}\nnetwork.inspect input: {\"action\": \"inspect\", \"input\": {max_entries: integer, scope: NetworkScope (required)}}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": "{\"scope\":\"invalid\"}"
+    },
+    "case": "network.inspect/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.scope\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"interfaces\\\", \\\"routes\\\", \\\"dns\\\", \\\"sockets\\\", \\\"all\\\"\"},\"operation\":\"network.inspect\",\"retryable\":false}\nnetwork.inspect input: {\"action\": \"inspect\", \"input\": {max_entries: integer, scope: NetworkScope (required)}}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "inspect",
+      "input": false
+    },
+    "case": "network.inspect/boolean",
+    "error": "input must be a JSON object; network.inspect input: {\"action\": \"inspect\", \"input\": {max_entries: integer, scope: NetworkScope (required)}}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "packet",
+      "input": {
+        "operation": "decode",
+        "source": {
+          "index": 2
+        }
+      }
+    },
+    "case": "network.packet/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.raw_base64\",\"reason\":\"missing required field `raw_base64`\"},\"operation\":\"network.packet\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "packet",
+      "operation": "decode",
+      "source": {
+        "index": 2
+      }
+    },
+    "case": "network.packet/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.raw_base64\",\"reason\":\"missing required field `raw_base64`\"},\"operation\":\"network.packet\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "packet",
+      "input": "{\"operation\":\"decode\",\"source\":{\"index\":2}}"
+    },
+    "case": "network.packet/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.raw_base64\",\"reason\":\"missing required field `raw_base64`\"},\"operation\":\"network.packet\",\"retryable\":false}",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "packet",
+      "input": false
+    },
+    "case": "network.packet/boolean",
+    "error": "input must be a JSON object",
+    "tool": "network"
+  },
+  {
+    "arguments": {
+      "action": "cancel",
+      "input": {
+        "task_id": []
+      }
+    },
+    "case": "task_control.cancel/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"expected string, got array\"},\"operation\":\"task_control.cancel\",\"retryable\":false}\ntask_control.cancel input: {\"action\": \"cancel\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "cancel",
+      "task_id": []
+    },
+    "case": "task_control.cancel/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"expected string, got array\"},\"operation\":\"task_control.cancel\",\"retryable\":false}\ntask_control.cancel input: {\"action\": \"cancel\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "cancel",
+      "input": "{\"task_id\":[]}"
+    },
+    "case": "task_control.cancel/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"expected string, got array\"},\"operation\":\"task_control.cancel\",\"retryable\":false}\ntask_control.cancel input: {\"action\": \"cancel\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "cancel",
+      "input": false
+    },
+    "case": "task_control.cancel/boolean",
+    "error": "input must be a JSON object; task_control.cancel input: {\"action\": \"cancel\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": {
+        "task_id": "invalid"
+      }
+    },
+    "case": "task_control.get/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"task_control.get\",\"retryable\":false}\ntask_control.get input: {\"action\": \"get\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "task_id": "invalid"
+    },
+    "case": "task_control.get/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"task_control.get\",\"retryable\":false}\ntask_control.get input: {\"action\": \"get\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": "{\"task_id\":\"invalid\"}"
+    },
+    "case": "task_control.get/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.task_id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"task_control.get\",\"retryable\":false}\ntask_control.get input: {\"action\": \"get\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": false
+    },
+    "case": "task_control.get/boolean",
+    "error": "input must be a JSON object; task_control.get input: {\"action\": \"get\", \"input\": {task_id: UuidV4 (required)}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": {
+        "states": [
+          "invalid"
+        ]
+      }
+    },
+    "case": "task_control.list/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.states[0]\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"created\\\", \\\"queued\\\", \\\"running\\\", \\\"completed\\\", \\\"failed\\\", \\\"cancelled\\\", \\\"interrupted\\\"\"},\"operation\":\"task_control.list\",\"retryable\":false}\ntask_control.list input: {\"action\": \"list\", \"input\": {limit: integer, states: array}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "states": [
+        "invalid"
+      ]
+    },
+    "case": "task_control.list/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.states[0]\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"created\\\", \\\"queued\\\", \\\"running\\\", \\\"completed\\\", \\\"failed\\\", \\\"cancelled\\\", \\\"interrupted\\\"\"},\"operation\":\"task_control.list\",\"retryable\":false}\ntask_control.list input: {\"action\": \"list\", \"input\": {limit: integer, states: array}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": "{\"states\":[\"invalid\"]}"
+    },
+    "case": "task_control.list/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.states[0]\",\"reason\":\"invalid value \\\"invalid\\\"; expected one of \\\"created\\\", \\\"queued\\\", \\\"running\\\", \\\"completed\\\", \\\"failed\\\", \\\"cancelled\\\", \\\"interrupted\\\"\"},\"operation\":\"task_control.list\",\"retryable\":false}\ntask_control.list input: {\"action\": \"list\", \"input\": {limit: integer, states: array}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": false
+    },
+    "case": "task_control.list/boolean",
+    "error": "input must be a JSON object; task_control.list input: {\"action\": \"list\", \"input\": {limit: integer, states: array}}",
+    "tool": "task_control"
+  },
+  {
+    "arguments": {
+      "action": "interact",
+      "input": {
+        "observation_id": "00000000-0000-4000-8000-000000000001",
+        "operation": "tap",
+        "x": -1,
+        "y": 1
+      }
+    },
+    "case": "visual.interact/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.x\",\"reason\":\"must be at least 0\"},\"operation\":\"visual.interact\",\"retryable\":false}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "interact",
+      "observation_id": "00000000-0000-4000-8000-000000000001",
+      "operation": "tap",
+      "x": -1,
+      "y": 1
+    },
+    "case": "visual.interact/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.x\",\"reason\":\"must be at least 0\"},\"operation\":\"visual.interact\",\"retryable\":false}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "interact",
+      "input": "{\"observation_id\":\"00000000-0000-4000-8000-000000000001\",\"operation\":\"tap\",\"x\":-1,\"y\":1}"
+    },
+    "case": "visual.interact/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.x\",\"reason\":\"must be at least 0\"},\"operation\":\"visual.interact\",\"retryable\":false}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "interact",
+      "input": false
+    },
+    "case": "visual.interact/boolean",
+    "error": "input must be a JSON object",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "observe",
+      "input": {
+        "include_image": "maybe"
+      }
+    },
+    "case": "visual.observe/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.include_image\",\"reason\":\"expected boolean, got string\"},\"operation\":\"visual.observe\",\"retryable\":false}\nvisual.observe input: {\"action\": \"observe\", \"input\": {include_image: boolean, include_nodes: boolean, max_nodes: integer}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "observe",
+      "include_image": "maybe"
+    },
+    "case": "visual.observe/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.include_image\",\"reason\":\"expected boolean, got string\"},\"operation\":\"visual.observe\",\"retryable\":false}\nvisual.observe input: {\"action\": \"observe\", \"input\": {include_image: boolean, include_nodes: boolean, max_nodes: integer}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "observe",
+      "input": "{\"include_image\":\"maybe\"}"
+    },
+    "case": "visual.observe/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.include_image\",\"reason\":\"expected boolean, got string\"},\"operation\":\"visual.observe\",\"retryable\":false}\nvisual.observe input: {\"action\": \"observe\", \"input\": {include_image: boolean, include_nodes: boolean, max_nodes: integer}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "observe",
+      "input": false
+    },
+    "case": "visual.observe/boolean",
+    "error": "input must be a JSON object; visual.observe input: {\"action\": \"observe\", \"input\": {include_image: boolean, include_nodes: boolean, max_nodes: integer}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "view",
+      "input": {
+        "source": {
+          "path": false
+        }
+      }
+    },
+    "case": "visual.view/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.path\",\"reason\":\"missing required field `path`\"},\"operation\":\"visual.view\",\"retryable\":false}\nvisual.view input: {\"action\": \"view\", \"input\": {region: object}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "view",
+      "source": {
+        "path": false
+      }
+    },
+    "case": "visual.view/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.path\",\"reason\":\"missing required field `path`\"},\"operation\":\"visual.view\",\"retryable\":false}\nvisual.view input: {\"action\": \"view\", \"input\": {region: object}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "view",
+      "input": "{\"source\":{\"path\":false}}"
+    },
+    "case": "visual.view/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.path\",\"reason\":\"missing required field `path`\"},\"operation\":\"visual.view\",\"retryable\":false}\nvisual.view input: {\"action\": \"view\", \"input\": {region: object}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "view",
+      "input": false
+    },
+    "case": "visual.view/boolean",
+    "error": "input must be a JSON object; visual.view input: {\"action\": \"view\", \"input\": {region: object}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "ask",
+      "input": {
+        "options": [
+          "Yes",
+          "No"
+        ]
+      }
+    },
+    "case": "ask_user.ask/object",
+    "error": "ask_user needs a non-empty question and at most 6 short options; nothing was asked, make the call again",
+    "tool": "ask_user"
+  },
+  {
+    "arguments": {
+      "action": "ask",
+      "options": [
+        "Yes",
+        "No"
+      ]
+    },
+    "case": "ask_user.ask/flat",
+    "error": "ask_user needs a non-empty question and at most 6 short options; nothing was asked, make the call again",
+    "tool": "ask_user"
+  },
+  {
+    "arguments": {
+      "action": "ask",
+      "input": "{\"options\":[\"Yes\",\"No\"]}"
+    },
+    "case": "ask_user.ask/string",
+    "error": "ask_user needs a non-empty question and at most 6 short options; nothing was asked, make the call again",
+    "tool": "ask_user"
+  },
+  {
+    "arguments": {
+      "action": "ask",
+      "input": false
+    },
+    "case": "ask_user.ask/boolean",
+    "error": "ask_user needs a non-empty question and at most 6 short options; nothing was asked, make the call again",
+    "tool": "ask_user"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": {
+        "url": false
+      }
+    },
+    "case": "fetch.get/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.url\",\"reason\":\"expected string, got boolean\"},\"operation\":\"fetch.get\"}\nfetch.get input: {\"action\": \"get\", \"input\": {url: string (required)}}",
+    "tool": "fetch"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "url": false
+    },
+    "case": "fetch.get/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.url\",\"reason\":\"expected string, got boolean\"},\"operation\":\"fetch.get\"}\nfetch.get input: {\"action\": \"get\", \"input\": {url: string (required)}}",
+    "tool": "fetch"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": "{\"url\":false}"
+    },
+    "case": "fetch.get/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.url\",\"reason\":\"expected string, got boolean\"},\"operation\":\"fetch.get\"}\nfetch.get input: {\"action\": \"get\", \"input\": {url: string (required)}}",
+    "tool": "fetch"
+  },
+  {
+    "arguments": {
+      "action": "get",
+      "input": false
+    },
+    "case": "fetch.get/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"fetch.get\"}\nfetch.get input: {\"action\": \"get\", \"input\": {url: string (required)}}",
+    "tool": "fetch"
+  },
+  {
+    "arguments": {
+      "action": "compact",
+      "input": {
+        "id": "invalid"
+      }
+    },
+    "case": "session.compact/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.compact\"}\nsession.compact input: {\"action\": \"compact\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "compact",
+      "id": "invalid"
+    },
+    "case": "session.compact/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.compact\"}\nsession.compact input: {\"action\": \"compact\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "compact",
+      "input": "{\"id\":\"invalid\"}"
+    },
+    "case": "session.compact/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.compact\"}\nsession.compact input: {\"action\": \"compact\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "compact",
+      "input": false
+    },
+    "case": "session.compact/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.compact\"}\nsession.compact input: {\"action\": \"compact\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "create",
+      "input": {
+        "prompt": []
+      }
+    },
+    "case": "session.create/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.prompt\",\"reason\":\"expected string, got array\"},\"operation\":\"session.create\"}\nsession.create input: {\"action\": \"create\", \"input\": {agent: string, prompt: string (required), title: string}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "create",
+      "prompt": []
+    },
+    "case": "session.create/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.prompt\",\"reason\":\"expected string, got array\"},\"operation\":\"session.create\"}\nsession.create input: {\"action\": \"create\", \"input\": {agent: string, prompt: string (required), title: string}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "create",
+      "input": "{\"prompt\":[]}"
+    },
+    "case": "session.create/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.prompt\",\"reason\":\"expected string, got array\"},\"operation\":\"session.create\"}\nsession.create input: {\"action\": \"create\", \"input\": {agent: string, prompt: string (required), title: string}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "create",
+      "input": false
+    },
+    "case": "session.create/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.create\"}\nsession.create input: {\"action\": \"create\", \"input\": {agent: string, prompt: string (required), title: string}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": {
+        "id": "invalid"
+      }
+    },
+    "case": "session.delete/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.delete\"}\nsession.delete input: {\"action\": \"delete\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "id": "invalid"
+    },
+    "case": "session.delete/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.delete\"}\nsession.delete input: {\"action\": \"delete\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": "{\"id\":\"invalid\"}"
+    },
+    "case": "session.delete/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"must be a lowercase UUID v4\"},\"operation\":\"session.delete\"}\nsession.delete input: {\"action\": \"delete\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "delete",
+      "input": false
+    },
+    "case": "session.delete/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.delete\"}\nsession.delete input: {\"action\": \"delete\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": {
+        "unexpected": true
+      }
+    },
+    "case": "session.list/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"session.list\"}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "unexpected": true
+    },
+    "case": "session.list/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"session.list\"}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": "{\"unexpected\":true}"
+    },
+    "case": "session.list/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"session.list\"}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "list",
+      "input": false
+    },
+    "case": "session.list/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.list\"}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": {
+        "wait_ms": -1
+      }
+    },
+    "case": "session.read/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.wait_ms\",\"reason\":\"must be at least 0\"},\"operation\":\"session.read\"}\nsession.read input: {\"action\": \"read\", \"input\": {before_seq: integer, id: object, seq: integer, wait_ms: integer}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "wait_ms": -1
+    },
+    "case": "session.read/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.wait_ms\",\"reason\":\"must be at least 0\"},\"operation\":\"session.read\"}\nsession.read input: {\"action\": \"read\", \"input\": {before_seq: integer, id: object, seq: integer, wait_ms: integer}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": "{\"wait_ms\":-1}"
+    },
+    "case": "session.read/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.wait_ms\",\"reason\":\"must be at least 0\"},\"operation\":\"session.read\"}\nsession.read input: {\"action\": \"read\", \"input\": {before_seq: integer, id: object, seq: integer, wait_ms: integer}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "read",
+      "input": false
+    },
+    "case": "session.read/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.read\"}\nsession.read input: {\"action\": \"read\", \"input\": {before_seq: integer, id: object, seq: integer, wait_ms: integer}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "rename",
+      "input": {
+        "title": "Example"
+      }
+    },
+    "case": "session.rename/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"missing required field `id`\"},\"operation\":\"session.rename\"}\nsession.rename input: {\"action\": \"rename\", \"input\": {id: UuidV4 (required), title: string (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "rename",
+      "title": "Example"
+    },
+    "case": "session.rename/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"missing required field `id`\"},\"operation\":\"session.rename\"}\nsession.rename input: {\"action\": \"rename\", \"input\": {id: UuidV4 (required), title: string (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "rename",
+      "input": "{\"title\":\"Example\"}"
+    },
+    "case": "session.rename/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"missing required field `id`\"},\"operation\":\"session.rename\"}\nsession.rename input: {\"action\": \"rename\", \"input\": {id: UuidV4 (required), title: string (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "rename",
+      "input": false
+    },
+    "case": "session.rename/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.rename\"}\nsession.rename input: {\"action\": \"rename\", \"input\": {id: UuidV4 (required), title: string (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "stop",
+      "input": {
+        "id": false
+      }
+    },
+    "case": "session.stop/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"session.stop\"}\nsession.stop input: {\"action\": \"stop\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "stop",
+      "id": false
+    },
+    "case": "session.stop/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"session.stop\"}\nsession.stop input: {\"action\": \"stop\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "stop",
+      "input": "{\"id\":false}"
+    },
+    "case": "session.stop/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.id\",\"reason\":\"expected string, got boolean\"},\"operation\":\"session.stop\"}\nsession.stop input: {\"action\": \"stop\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "stop",
+      "input": false
+    },
+    "case": "session.stop/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"session.stop\"}\nsession.stop input: {\"action\": \"stop\", \"input\": {id: UuidV4 (required)}}",
+    "tool": "session"
+  },
+  {
+    "arguments": {
+      "action": "load",
+      "input": {
+        "file": "notes.md"
+      }
+    },
+    "case": "skill.load/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.name\",\"reason\":\"missing required field `name`\"},\"operation\":\"skill.load\"}\nskill.load input: {\"action\": \"load\", \"input\": {file: string, name: string (required)}}",
+    "tool": "skill"
+  },
+  {
+    "arguments": {
+      "action": "load",
+      "file": "notes.md"
+    },
+    "case": "skill.load/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.name\",\"reason\":\"missing required field `name`\"},\"operation\":\"skill.load\"}\nskill.load input: {\"action\": \"load\", \"input\": {file: string, name: string (required)}}",
+    "tool": "skill"
+  },
+  {
+    "arguments": {
+      "action": "load",
+      "input": "{\"file\":\"notes.md\"}"
+    },
+    "case": "skill.load/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.name\",\"reason\":\"missing required field `name`\"},\"operation\":\"skill.load\"}\nskill.load input: {\"action\": \"load\", \"input\": {file: string, name: string (required)}}",
+    "tool": "skill"
+  },
+  {
+    "arguments": {
+      "action": "load",
+      "input": false
+    },
+    "case": "skill.load/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"skill.load\"}\nskill.load input: {\"action\": \"load\", \"input\": {file: string, name: string (required)}}",
+    "tool": "skill"
+  },
+  {
+    "arguments": {
+      "action": "query",
+      "input": {
+        "query": []
+      }
+    },
+    "case": "web_search.query/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.query\",\"reason\":\"expected string, got array\"},\"operation\":\"web_search.query\"}\nweb_search.query input: {\"action\": \"query\", \"input\": {query: string (required)}}",
+    "tool": "web_search"
+  },
+  {
+    "arguments": {
+      "action": "query",
+      "query": []
+    },
+    "case": "web_search.query/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.query\",\"reason\":\"expected string, got array\"},\"operation\":\"web_search.query\"}\nweb_search.query input: {\"action\": \"query\", \"input\": {query: string (required)}}",
+    "tool": "web_search"
+  },
+  {
+    "arguments": {
+      "action": "query",
+      "input": "{\"query\":[]}"
+    },
+    "case": "web_search.query/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input.query\",\"reason\":\"expected string, got array\"},\"operation\":\"web_search.query\"}\nweb_search.query input: {\"action\": \"query\", \"input\": {query: string (required)}}",
+    "tool": "web_search"
+  },
+  {
+    "arguments": {
+      "action": "query",
+      "input": false
+    },
+    "case": "web_search.query/boolean",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"input\",\"reason\":\"expected object, got boolean\"},\"operation\":\"web_search.query\"}\nweb_search.query input: {\"action\": \"query\", \"input\": {query: string (required)}}",
+    "tool": "web_search"
+  },
+  {
+    "arguments": {
+      "action": "observe",
+      "input": "not an object"
+    },
+    "case": "visual.observe/raw_string",
+    "error": "input must be a JSON object; visual.observe input: {\"action\": \"observe\", \"input\": {include_image: boolean, include_nodes: boolean, max_nodes: integer}}",
+    "tool": "visual"
+  }
+]

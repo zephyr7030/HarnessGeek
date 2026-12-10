@@ -1390,6 +1390,10 @@ fn not_running() -> DomainError {
 }
 
 #[cfg(test)]
+#[path = "turns/tests/invalid_arguments.rs"]
+mod invalid_arguments_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
