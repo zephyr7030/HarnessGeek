@@ -3,8 +3,8 @@
 
 use crate::agent::records::{RecordBody, TranscriptRecord};
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},

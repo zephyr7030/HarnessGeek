@@ -2,11 +2,12 @@
 //! module's hierarchy child, input through `input`. A coordinate input is checked against a fresh
 //! tree first, so it never lands on a screen other than the one the caller observed.
 
-use super::{Tools, artifacts, run, spawn};
+use super::{Tools, artifacts};
+use crate::platform::subprocess::{run, spawn};
 use crate::platform::visual_types::{DisplayGeometry, NodeBounds, VisualNode};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::visual_types::{VisualInteractInput, VisualObserveInput, VisualSource, VisualViewInput};
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -163,13 +164,7 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Tool
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)
             .map_err(opened)?,
-        VisualSource::ContentUri { content_uri } => crate::content::open(
-            &crate::tools::filesystem_types::FileTarget {
-                target_type: crate::tools::filesystem_types::FileTargetType::ContentUri,
-                value: content_uri.clone(),
-            },
-            &tools.base,
-        )?,
+        VisualSource::ContentUri { content_uri } => crate::platform::content::open(content_uri, &tools.base)?,
     };
     // The helper runs as root, so it reads the open source through this process's descriptor.
     let path = PathBuf::from(format!(

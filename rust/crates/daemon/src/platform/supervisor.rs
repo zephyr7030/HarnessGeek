@@ -1,8 +1,9 @@
 //! The daemon projects automation deadlines onto the supervisor's one wake alarm.
 
-use crate::{process::write_startup_line, recycle::Recycle};
+use crate::error::ErrorCode;
+use std::io::{self, Write};
 use common::DAEMON_ACTIVE_DUE_PREFIX;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI64, Ordering},
@@ -13,23 +14,23 @@ pub(crate) struct AlarmDelivery {
     fired: Notify,
     pending: AtomicBool,
     processed: AtomicBool,
-    recycle: Arc<Recycle>,
+    changed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl AlarmDelivery {
-    pub(crate) fn new(recycle: Arc<Recycle>) -> Self {
+    pub(crate) fn new(changed: Box<dyn Fn() + Send + Sync>) -> Self {
         Self {
             fired: Notify::new(),
             pending: AtomicBool::new(false),
             processed: AtomicBool::new(false),
-            recycle,
+            changed,
         }
     }
 
     pub(crate) fn wake(&self) {
         self.pending.store(true, Ordering::Release);
         self.fired.notify_one();
-        self.recycle.changed();
+        (self.changed)();
     }
 
     pub(crate) fn take_processed(&self) -> bool {
@@ -67,7 +68,7 @@ impl SupervisorAlarmWake {
             .store(due.unwrap_or_default(), Ordering::Release);
         if self.acknowledge.swap(false, Ordering::AcqRel) {
             self.delivery.processed.store(true, Ordering::Release);
-            self.delivery.recycle.changed();
+            (self.delivery.changed)();
         }
         Ok(())
     }
@@ -78,4 +79,17 @@ impl SupervisorAlarmWake {
         self.delivery.pending.store(false, Ordering::Release);
         self.acknowledge.store(true, Ordering::Release);
     }
+}
+
+pub(crate) fn write_startup_line(line: &str) -> Result<(), ToolError> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| {
+            ToolError::os(
+                ErrorCode::IoError,
+                "cannot report daemon lifecycle to supervisor",
+                &error,
+            )
+        })
 }

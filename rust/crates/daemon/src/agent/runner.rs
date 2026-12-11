@@ -10,8 +10,8 @@ use crate::agent::settings::{Endpoint, ModelSpec, Protocol};
 use crate::agent::store::{Transcript, effective};
 use crate::agent::{compact, context};
 use crate::agent::records::{RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     future::Future,

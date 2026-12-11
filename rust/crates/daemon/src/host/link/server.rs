@@ -11,12 +11,12 @@
 
 use crate::{
     ModuleIdentity,
-    unix_transport::{peer_uid, receive_json, send_json},
+    platform::socket::{peer_uid, receive_json, send_json},
 };
 use crate::host::link::{DAEMON_ROLE, DaemonHello, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello, FrontendVisibility, LINK_PROTOCOL_VERSION, LinkFrame};
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -55,7 +55,7 @@ pub struct Pusher {
 }
 
 impl Pusher {
-    pub(crate) fn with_lifecycle(lifecycle: Arc<crate::recycle::Recycle>) -> Self {
+    pub(crate) fn with_lifecycle(lifecycle: Arc<crate::host::recycle::Recycle>) -> Self {
         Self {
             activity: Arc::new(Mutex::new(FrontendActivity {
                 lifecycle: Some(lifecycle),
@@ -241,7 +241,7 @@ struct FrontendActivity {
     app_used: bool,
     revision: u64,
     closing: bool,
-    lifecycle: Option<Arc<crate::recycle::Recycle>>,
+    lifecycle: Option<Arc<crate::host::recycle::Recycle>>,
 }
 
 impl FrontendActivity {

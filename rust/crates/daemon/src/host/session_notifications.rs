@@ -1,10 +1,11 @@
 use crate::{
-    frontend::FrontendRequest,
-    reverse_frontend::{ReverseFrontend, run_frontend_command},
+    host::link::server::FrontendRequest,
+    host::reverse::{ReverseFrontend, run_frontend_command},
 };
-use crate::host::notifications::{SESSION_NOTIFICATION, SessionNotification, SessionNotificationResult};
+use crate::agent::message::SessionNotification;
+use crate::host::notifications::{SESSION_NOTIFICATION, SessionNotificationResult};
 use common::ModuleIdentity;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use std::{
     sync::{Arc, mpsc},
     thread,
@@ -107,8 +108,8 @@ fn grant_permission_args(identity: ModuleIdentity) -> [&'static str; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frontend::Pusher;
-    use crate::host::notifications::SessionNotificationKind;
+    use crate::host::link::server::Pusher;
+    use crate::agent::message::SessionNotificationKind;
     use crate::id::UuidV4;
 
     #[test]

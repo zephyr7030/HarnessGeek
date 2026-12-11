@@ -2,12 +2,12 @@
 //! `read` (like `packet.decode` of a capture) reads such a file back.
 
 use super::{Tools, network::decode_packet, tasks::Control};
-use crate::network::{CaptureActivation, CaptureBackend, CaptureStep, MagiskCaptureBackend, PCAP_SNAPLEN};
+use crate::platform::pcap::{CaptureActivation, CaptureBackend, CaptureStep, MagiskCaptureBackend, PCAP_SNAPLEN};
 use crate::platform::net_types::{PacketProtocol, PacketSummary};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::filesystem_types::{FileTarget, FileTargetType};
 use crate::tools::task_types::MotherTool;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     io::Read,

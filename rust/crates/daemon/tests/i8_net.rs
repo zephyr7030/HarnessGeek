@@ -1,16 +1,16 @@
 //! Device-independent tests of the daemon's network observations.
 
 use daemon::platform::helper_types::FrameworkDefaultNetwork;
-use daemon::tools::error::ErrorCode;
+use daemon::error::ErrorCode;
 #[cfg(not(target_os = "android"))]
-use daemon::network::CaptureBackend;
-use daemon::network::{
+use daemon::platform::pcap::CaptureBackend;
+use daemon::platform::netlink::{
     DEFAULT_NETWORK_PROBES, LinkFacts, RouteChoice, SOCKET_TABLES, complete_prefix,
     enrich_native_default_transport, interface_entries, link_facts, looked_up_route,
     native_default_event_from_lookups, parse_sockets, reply_is_complete, route_entries,
     route_prefix, socket_protocol_for_table,
 };
-use daemon::tools::error::ToolError;
+use daemon::error::ToolError;
 
 fn padded(mut message: Vec<u8>) -> Vec<u8> {
     while !message.len().is_multiple_of(4) {
@@ -509,7 +509,7 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
 fn i8_net_host_build_capture_backend_refuses_every_open() {
     for interface in ["wlan0", "eth0", "any", "lo"] {
         for filter in [None, Some("tcp")] {
-            let refused = daemon::network::MagiskCaptureBackend
+            let refused = daemon::platform::pcap::MagiskCaptureBackend
                 .open(interface, filter)
                 .err()
                 .expect("a host build has no capture device");

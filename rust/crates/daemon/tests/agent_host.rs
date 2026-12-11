@@ -1,10 +1,10 @@
 use daemon::agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use daemon::agent::tools::{RuntimePort, ToolCallError};
 use daemon::agent::tool_inputs::{WebSearchInput, WebSearchResult};
-use daemon::host::notifications::{SessionNotification, SessionNotificationKind};
+use daemon::agent::message::{SessionNotification, SessionNotificationKind};
 use daemon::id::UuidV4;
-use daemon::tools::error::ErrorCode;
-use daemon::tools::error::ToolError;
+use daemon::error::ErrorCode;
+use daemon::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,

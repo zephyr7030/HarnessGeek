@@ -4,8 +4,8 @@
 use crate::agent::provider::{Message, Part, ToolCall, ToolResult};
 use crate::agent::store::effective;
 use crate::agent::records::{RecordBody, ToolOutcome, TranscriptRecord, UserSource};
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::Value;
 
 const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";

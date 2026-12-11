@@ -3,8 +3,8 @@
 //! release, verifies it, and once nothing else runs hands it to the module's `update.sh`, which has
 //! the root manager install it and brings it live without a reboot.
 
-use crate::apk_cert;
-use crate::tools::error::ToolError;
+use super::apk_cert;
+use crate::error::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

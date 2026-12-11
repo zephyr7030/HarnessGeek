@@ -9,9 +9,10 @@ use crate::agent::runner::{BoxFuture, Control, ToolOutput, Tools};
 use crate::agent::records::ToolOutcome;
 use crate::agent::tool_inputs::{WebSearchInput, WebSearchResult};
 use crate::id::UuidV4;
-use crate::tools::error::{ErrorCode, PublicError};
+use crate::error::ErrorCode;
+use crate::tools::error::PublicError;
 use crate::tools::schema as tool_schema;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use crate::tools::{FRAME_LIMIT, PUBLIC_REQUEST_OVERHEAD};
 use serde_json::{Map, Value, json};
 use std::{
@@ -1042,7 +1043,7 @@ pub fn load_skill(
     name: &str,
     file: Option<&str>,
 ) -> Result<String, Value> {
-    let skill_error = |code: crate::tools::error::ErrorCode, field: Option<&str>, reason: String| {
+    let skill_error = |code: crate::error::ErrorCode, field: Option<&str>, reason: String| {
         let mut details = Map::from_iter([("reason".to_owned(), json!(reason))]);
         if let Some(field) = field {
             details.insert("field".to_owned(), json!(field));
@@ -1056,7 +1057,7 @@ pub fn load_skill(
     };
     let skill = skills.iter().find(|skill| skill.name == name).ok_or_else(|| {
         skill_error(
-            crate::tools::error::ErrorCode::NotFound,
+            crate::error::ErrorCode::NotFound,
             None,
             format!("no available skill is named {name:?}"),
         )
@@ -1064,7 +1065,7 @@ pub fn load_skill(
     let relative = file.unwrap_or(crate::agent::catalog::SKILL_FILE);
     if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
         return Err(skill_error(
-            crate::tools::error::ErrorCode::InvalidArgument,
+            crate::error::ErrorCode::InvalidArgument,
             Some("file"),
             "file must be a path inside the skill".to_owned(),
         ));
@@ -1073,9 +1074,9 @@ pub fn load_skill(
         .map(|text| cut(text, TEXT_LIMIT_BYTES))
         .map_err(|error| {
             let code = if error.kind() == std::io::ErrorKind::NotFound {
-                crate::tools::error::ErrorCode::NotFound
+                crate::error::ErrorCode::NotFound
             } else {
-                crate::tools::error::ErrorCode::IoError
+                crate::error::ErrorCode::IoError
             };
             skill_error(code, None, format!("cannot read {relative}: {error}"))
         })
@@ -1493,7 +1494,7 @@ mod tests {
             workspace: None,
         };
         let old_request = |input: &Value| json!({
-            "protocol_version": crate::host::envelope::PUBLIC_PROTOCOL_VERSION,
+            "protocol_version": 1,
             "request_id": "00000000-0000-4000-8000-000000000001",
             "payload": {"tool": "command", "action": "run", "input": input},
         });

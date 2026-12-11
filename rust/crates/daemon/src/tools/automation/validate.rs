@@ -1,4 +1,4 @@
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use crate::tools::android_types::{AndroidClipboardInput, AndroidLaunchInput};
 use crate::tools::automation_types::{Automation, AutomationAction, AutomationAndroidCall, AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput, AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger, AutomationVisualCall, ConditionOperator, ElementOperation, ScalarValue};
 use crate::tools::command_types::{CommandRunInput, RunAs};
@@ -36,7 +36,7 @@ fn scalar(value: &ScalarValue) -> Result<(), ToolError> {
 fn state(state: &BTreeMap<String, ScalarValue>) -> Result<(), ToolError> {
     if state.len() > 64 {
         return Err(ToolError::new(
-            crate::tools::error::ErrorCode::ResourceLimit,
+            crate::error::ErrorCode::ResourceLimit,
             "Automation state contains more than 64 keys",
         ));
     }
@@ -278,7 +278,7 @@ const LEGACY_VISUAL_AUTOMATION_REASON: &str =
 pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), ToolError> {
     if matches!(action, AutomationAction::LegacyVisual { .. }) {
         return Err(ToolError::new(
-            crate::tools::error::ErrorCode::Unsupported,
+            crate::error::ErrorCode::Unsupported,
             LEGACY_VISUAL_AUTOMATION_REASON,
         ));
     }

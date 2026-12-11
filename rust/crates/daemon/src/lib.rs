@@ -1,6 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use tools::error::{ErrorCode, ToolError};
+use error::{ErrorCode, ToolError};
 
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
@@ -12,15 +12,11 @@ macro_rules! string_enum {
 use serde::{Deserialize, Serialize};
 
 pub mod agent;
+pub mod error;
 pub mod host;
 pub mod id;
 pub mod platform;
 
-#[cfg(unix)]
-mod android;
-#[cfg(unix)]
-mod guard;
-#[path = "platform/tls.rs"]
 mod tls;
 pub mod tools;
 #[cfg(any(unix, test))]
@@ -311,46 +307,6 @@ impl HelperRegistry {
     }
 }
 
-pub mod network;
-
-#[cfg(unix)]
-pub mod unix_transport;
-
-#[cfg(unix)]
-pub mod frontend;
-
-#[cfg(unix)]
-mod content;
-
-#[cfg(unix)]
-mod magisk_host;
-
-#[cfg(unix)]
-mod recycle;
-
-#[cfg(any(unix, test))]
-mod apk_cert;
-
-#[cfg(unix)]
-mod update;
-
-#[cfg(unix)]
-mod device_facts;
-
-#[cfg(unix)]
-mod automation_wake;
-
-mod wake_lock;
-
-#[cfg(unix)]
-mod session_notifications;
-
-#[cfg(unix)]
-mod reverse_frontend;
-
-#[cfg(unix)]
-pub mod process;
-
 /// Checks `cwd` before starting the command guard, so a missing or non-directory working
 /// directory does not surface as a guard launch failure.
 pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), ToolError> {
@@ -385,7 +341,7 @@ pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), ToolError
 #[cfg(test)]
 mod b7_tests {
     use super::validate_working_directory;
-    use crate::tools::error::ErrorCode;
+    use crate::error::ErrorCode;
     use std::path::PathBuf;
 
     #[test]
@@ -492,8 +448,8 @@ mod v4_tests {
 mod b8_tests {
     use super::explain_launch_error;
     use crate::tools::android_types::AndroidLaunchInput;
-    use crate::tools::error::ErrorCode;
-    use crate::tools::error::ToolError;
+    use crate::error::ErrorCode;
+    use crate::error::ToolError;
 
     #[test]
     fn b8_missing_package_launch_reports_uninstalled_and_package_name() {

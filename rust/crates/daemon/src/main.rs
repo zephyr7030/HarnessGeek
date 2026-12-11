@@ -1,6 +1,6 @@
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
-    daemon::process::main()
+    daemon::host::lifecycle::main()
 }
 
 #[cfg(not(unix))]

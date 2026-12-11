@@ -1,9 +1,10 @@
 //! Tasks: tool calls that outlive their request. The table is held in memory and written whole to
 //! `tasks.json` on every change; a task that was running when the daemon ended is interrupted.
 
-use crate::tools::error::{ErrorCode, PublicError};
+use crate::error::ErrorCode;
+use crate::tools::error::PublicError;
 use crate::tools::task_types::{MotherTool, TaskState};
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -178,7 +179,7 @@ impl Tasks {
         let now = timestamp(SystemTime::now());
         for task in table.values_mut().filter(|task| !task.terminal()) {
             if let Some((group, ticks)) = task.group
-                && crate::guard::start_ticks(group) == Some(ticks)
+                && crate::platform::guard::start_ticks(group) == Some(ticks)
             {
                 // SAFETY: the recorded leader is still the process the command started.
                 unsafe { libc::kill(-group, libc::SIGKILL) };

@@ -1,6 +1,6 @@
 //! What the agent's prompt says about this device (agent.md §2.1), read as root.
 
-use crate::magisk_host::fixed_property;
+use crate::platform::helper::fixed_property;
 use crate::agent::host::{DeviceFacts, DevicePort, TurnDeviceFacts};
 use std::{fs, path::Path, process::Command};
 

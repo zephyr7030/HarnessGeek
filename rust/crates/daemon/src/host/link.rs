@@ -66,3 +66,6 @@ pub enum LinkFrame {
     /// App → daemon, answering the reverse request with the same id.
     ReverseResponse { id: u64, payload: Value },
 }
+
+#[cfg(unix)]
+pub(crate) mod server;

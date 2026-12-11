@@ -7,8 +7,8 @@ use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
 use crate::agent::message::SESSION_BLOBS_CHANGED;
 use crate::agent::records::{self, TranscriptRecord, UserSource};
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::Path,

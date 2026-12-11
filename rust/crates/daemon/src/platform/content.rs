@@ -6,11 +6,9 @@
 //! text, so a row is split only at the exact `, <next column>=` boundary of the requested
 //! projection, and a row in which that boundary is ambiguous is refused instead of guessed.
 
-use crate::tools::spawn;
-use crate::tools::error::ErrorCode;
-use crate::tools::filesystem_types::{FileEntry, FileTarget, FileTargetType, FileType};
-use crate::tools::filesystem_types::{FilesystemInspectInput, FilesystemInspectResult};
-use crate::tools::error::ToolError;
+use crate::platform::subprocess::spawn;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
@@ -50,7 +48,7 @@ fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolEr
     parse_rows(&ran.stdout, columns)
 }
 
-fn metadata(uri: &ContentUri) -> Result<ContentMetadata, ToolError> {
+pub(crate) fn metadata(uri: &ContentUri) -> Result<ContentMetadata, ToolError> {
     if uri.is_tree() || uri.is_document() {
         let target = if uri.is_tree() {
             uri.tree_document_uri()?
@@ -76,84 +74,8 @@ fn metadata(uri: &ContentUri) -> Result<ContentMetadata, ToolError> {
     })
 }
 
-/// `filesystem.inspect` of a content URI; only a document tree has entries.
-pub(crate) fn inspect(
-    input: FilesystemInspectInput,
-) -> Result<FilesystemInspectResult, ToolError> {
-    let uri = ContentUri::parse(&input.target)?;
-    let metadata = metadata(&uri)?;
-    if !metadata.directory {
-        return Ok(FilesystemInspectResult {
-            target: input.target,
-            target_type: FileType::File,
-            size: metadata.size,
-            modified_at: metadata.modified_at,
-            entries: None,
-            truncated: None,
-        });
-    }
-    if !uri.is_tree() {
-        return Err(ToolError::new(
-            ErrorCode::Unsupported,
-            "only a document tree URI can be listed",
-        ));
-    }
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    let mut pending = vec![(uri.tree_document_id()?, String::new(), 1_u32)];
-    while let Some((document_id, prefix, depth)) = pending.pop() {
-        let mut nested = Vec::new();
-        for row in query(&uri.children_uri(&document_id)?, &DOCUMENT_COLUMNS)? {
-            if entries.len() == input.max_entries as usize {
-                truncated = true;
-                break;
-            }
-            let child = document_metadata(row)?;
-            let name = safe_document_name(&child.name)?;
-            let name = if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if input.recursive && child.directory && depth < input.max_depth {
-                nested.push((
-                    child
-                        .document_id
-                        .clone()
-                        .ok_or_else(|| io_error("content child has no document id"))?,
-                    name.clone(),
-                    depth + 1,
-                ));
-            }
-            entries.push(FileEntry {
-                name,
-                entry_type: if child.directory {
-                    FileType::Directory
-                } else {
-                    FileType::File
-                },
-                size: child.size,
-                modified_at: child.modified_at,
-            });
-        }
-        if truncated {
-            break;
-        }
-        // Children are listed before the next sibling's subtree, in provider order.
-        pending.extend(nested.into_iter().rev());
-    }
-    Ok(FilesystemInspectResult {
-        target: input.target,
-        target_type: FileType::Directory,
-        size: metadata.size,
-        modified_at: metadata.modified_at,
-        entries: Some(entries),
-        truncated: Some(truncated),
-    })
-}
-
 /// The whole content stream of `target`, in an unlinked file under the data root's `tmp/`.
-pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, ToolError> {
+pub(crate) fn open(target: &str, base: &Path) -> Result<File, ToolError> {
     let uri = ContentUri::parse(target)?;
     let directory = base.join("tmp");
     std::fs::create_dir_all(&directory)
@@ -278,12 +200,12 @@ fn value(text: &str) -> Option<String> {
     (text != "NULL").then(|| text.to_owned())
 }
 
-struct ContentMetadata {
-    document_id: Option<String>,
-    name: String,
-    directory: bool,
-    size: Option<u64>,
-    modified_at: Option<String>,
+pub(crate) struct ContentMetadata {
+    pub(crate) document_id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) directory: bool,
+    pub(crate) size: Option<u64>,
+    pub(crate) modified_at: Option<String>,
 }
 
 fn document_metadata(mut row: Vec<Option<String>>) -> Result<ContentMetadata, ToolError> {
@@ -314,7 +236,7 @@ fn size(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn safe_document_name(value: &str) -> Result<&str, ToolError> {
+pub(crate) fn safe_document_name(value: &str) -> Result<&str, ToolError> {
     if value.is_empty()
         || value == "."
         || value == ".."
@@ -329,18 +251,16 @@ fn safe_document_name(value: &str) -> Result<&str, ToolError> {
 
 /// A `content://` URI in the shape `DocumentsContract` gives it: authority plus decoded path
 /// segments.
-struct ContentUri {
+pub(crate) struct ContentUri {
     value: String,
     authority: String,
     segments: Vec<String>,
 }
 
 impl ContentUri {
-    fn parse(target: &FileTarget) -> Result<Self, ToolError> {
-        let value = &target.value;
+    pub(crate) fn parse(value: &str) -> Result<Self, ToolError> {
         let rest = value
             .strip_prefix("content://")
-            .filter(|_| target.target_type == FileTargetType::ContentUri)
             .filter(|_| value.len() <= MAX_URI_BYTES && !value.contains('\0'))
             .ok_or_else(|| ToolError::invalid("target is not a bounded content URI"))?;
         let rest = rest.split(['?', '#']).next().unwrap_or_default();
@@ -354,13 +274,13 @@ impl ContentUri {
             .map(percent_decode)
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            value: value.clone(),
+            value: value.to_owned(),
             authority: authority.to_owned(),
             segments,
         })
     }
 
-    fn is_tree(&self) -> bool {
+    pub(crate) fn is_tree(&self) -> bool {
         self.segments.len() >= 2 && self.segments[0] == "tree"
     }
 
@@ -369,7 +289,7 @@ impl ContentUri {
     }
 
     /// `DocumentsContract.getDocumentId`, falling back to the tree's own document.
-    fn tree_document_id(&self) -> Result<String, ToolError> {
+    pub(crate) fn tree_document_id(&self) -> Result<String, ToolError> {
         match self.segments.as_slice() {
             [tree, _, document, id, ..] if tree == "tree" && document == "document" => {
                 Ok(id.clone())
@@ -386,6 +306,15 @@ impl ContentUri {
             percent_encode(&self.segments[1]),
             percent_encode(&self.tree_document_id()?)
         ))
+    }
+
+    pub(crate) fn children(
+        &self,
+        document_id: &str,
+    ) -> Result<impl Iterator<Item = Result<ContentMetadata, ToolError>>, ToolError> {
+        Ok(query(&self.children_uri(document_id)?, &DOCUMENT_COLUMNS)?
+            .into_iter()
+            .map(document_metadata))
     }
 
     fn children_uri(&self, document_id: &str) -> Result<String, ToolError> {
@@ -446,15 +375,10 @@ const fn io_error(reason: &'static str) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::{ContentUri, DOCUMENT_COLUMNS, parse_rows, percent_encode, provider_verdict};
-    use crate::tools::error::ErrorCode;
-    use crate::tools::filesystem_types::{FileTarget, FileTargetType};
+    use crate::error::ErrorCode;
 
     fn uri(value: &str) -> ContentUri {
-        ContentUri::parse(&FileTarget {
-            target_type: FileTargetType::ContentUri,
-            value: value.to_owned(),
-        })
-        .unwrap()
+        ContentUri::parse(value).unwrap()
     }
 
     #[test]

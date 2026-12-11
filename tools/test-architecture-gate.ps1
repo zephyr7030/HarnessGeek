@@ -40,6 +40,9 @@ members = ["crates/*"]
         Write-Fixture "rust/crates/$crate/Cargo.toml" $rootManifest[$crate]
         Write-Fixture "rust/crates/$crate/src/lib.rs" ''
     }
+    foreach ($module in @('host', 'agent', 'tools', 'platform')) {
+        Write-Fixture "rust/crates/daemon/src/$module/mod.rs" "// $module"
+    }
     Write-Fixture 'ui-common/src/main/java/Shared.kt' 'import com.harnessgeek.ui.client.RuntimeConnection'
 
     & $checker -RepositoryRoot $fixture | Out-Null
@@ -59,16 +62,27 @@ members = ["crates/*"]
     } 'common third-party dependency: serde'
 
     Assert-Rejected {
-        Write-Fixture 'rust/crates/runtime/Cargo.toml' $rootManifest['common']
-    } {
-        Remove-Item -LiteralPath (Join-Path $fixture 'rust/crates/runtime/Cargo.toml')
-    } 'unexpected Rust product crate: runtime'
-
-    Assert-Rejected {
         Write-Fixture 'ui-common/src/main/java/Shared.kt' 'import com.harnessgeek.app.DaemonConnection'
     } {
         Write-Fixture 'ui-common/src/main/java/Shared.kt' 'import com.harnessgeek.ui.client.RuntimeConnection'
     } 'illegal Kotlin dependency'
+
+    Assert-Rejected {
+        Write-Fixture 'rust/crates/daemon/src/agent/mod.rs' 'fn call() { crate::host::start() }'
+    } {
+        Write-Fixture 'rust/crates/daemon/src/agent/mod.rs' '// agent'
+    } 'illegal daemon module edge: agent -> host'
+
+    Assert-Rejected {
+        Write-Fixture 'rust/crates/daemon/src/platform/mod.rs' 'use crate::{error::{ErrorCode, ToolError}, tools::{self, schema}};'
+    } {
+        Write-Fixture 'rust/crates/daemon/src/platform/mod.rs' '// platform'
+    } 'illegal daemon module edge: platform -> tools'
+    Assert-Rejected {
+        Write-Fixture 'rust/crates/runtime/Cargo.toml' $rootManifest['common']
+    } {
+        Remove-Item -LiteralPath (Join-Path $fixture 'rust/crates/runtime/Cargo.toml')
+    } 'unexpected Rust product crate: runtime'
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
     if ($resolved.StartsWith($tmpParent + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $resolved)) {

@@ -2,10 +2,11 @@
 //! through the platform `content` command.
 
 use super::Tools;
+use crate::platform::content;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::filesystem_types::{DataEncoding, FileEntry, FileTarget, FileTargetType, FileType, FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult, FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult, ManageOperation, Replacement, True};
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use rustix::{
     fs::{CWD, RenameFlags, XattrFlags, fchmod, fchown, fsetxattr, getxattr, renameat_with},
     io::Errno,
@@ -25,6 +26,82 @@ const READ_BUDGET: usize = crate::tools::FRAME_LIMIT - 1_024;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+/// `filesystem.inspect` of a content URI; only a document tree has entries.
+fn inspect_content(
+    input: FilesystemInspectInput,
+) -> Result<FilesystemInspectResult, ToolError> {
+    let uri = content::ContentUri::parse(&input.target.value)?;
+    let metadata = content::metadata(&uri)?;
+    if !metadata.directory {
+        return Ok(FilesystemInspectResult {
+            target: input.target,
+            target_type: FileType::File,
+            size: metadata.size,
+            modified_at: metadata.modified_at,
+            entries: None,
+            truncated: None,
+        });
+    }
+    if !uri.is_tree() {
+        return Err(ToolError::new(
+            ErrorCode::Unsupported,
+            "only a document tree URI can be listed",
+        ));
+    }
+    let mut entries = Vec::new();
+    let mut truncated = false;
+    let mut pending = vec![(uri.tree_document_id()?, String::new(), 1_u32)];
+    while let Some((document_id, prefix, depth)) = pending.pop() {
+        let mut nested = Vec::new();
+        for child in uri.children(&document_id)? {
+            if entries.len() == input.max_entries as usize {
+                truncated = true;
+                break;
+            }
+            let child = child?;
+            let name = content::safe_document_name(&child.name)?;
+            let name = if prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if input.recursive && child.directory && depth < input.max_depth {
+                nested.push((
+                    child
+                        .document_id
+                        .clone()
+                        .ok_or_else(|| ToolError::new(ErrorCode::IoError, "content child has no document id"))?,
+                    name.clone(),
+                    depth + 1,
+                ));
+            }
+            entries.push(FileEntry {
+                name,
+                entry_type: if child.directory {
+                    FileType::Directory
+                } else {
+                    FileType::File
+                },
+                size: child.size,
+                modified_at: child.modified_at,
+            });
+        }
+        if truncated {
+            break;
+        }
+        // Children are listed before the next sibling's subtree, in provider order.
+        pending.extend(nested.into_iter().rev());
+    }
+    Ok(FilesystemInspectResult {
+        target: input.target,
+        target_type: FileType::Directory,
+        size: metadata.size,
+        modified_at: metadata.modified_at,
+        entries: Some(entries),
+        truncated: Some(truncated),
+    })
+}
+
 pub(super) fn inspect(input: FilesystemInspectInput) -> Result<Value, ToolError> {
     if !(1..=5_000).contains(&input.max_entries)
         || !(1..=16).contains(&input.max_depth)
@@ -35,7 +112,7 @@ pub(super) fn inspect(input: FilesystemInspectInput) -> Result<Value, ToolError>
         ));
     }
     let result = if input.target.target_type == FileTargetType::ContentUri {
-        crate::content::inspect(input)?
+        inspect_content(input)?
     } else {
         let path = absolute(&input.target)?;
         let metadata = fs::symlink_metadata(&path).map_err(fs_error)?;
@@ -113,7 +190,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, T
         ));
     }
     let (mut file, total_size) = if input.target.target_type == FileTargetType::ContentUri {
-        let file = crate::content::open(&input.target, &tools.base)?;
+        let file = content::open(&input.target.value, &tools.base)?;
         let size = file.metadata().map_err(fs_error)?.len();
         (file, Some(size))
     } else {

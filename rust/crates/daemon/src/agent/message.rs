@@ -80,3 +80,18 @@ pub struct SessionImageChunk {
     pub total_bytes: u64,
     pub data: String,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionNotificationKind {
+    Question,
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionNotification {
+    pub session_id: UuidV4,
+    pub kind: SessionNotificationKind,
+}

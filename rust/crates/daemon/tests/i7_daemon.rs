@@ -1,5 +1,5 @@
 use daemon::CapabilityState;
-use daemon::tools::error::ErrorCode;
+use daemon::error::ErrorCode;
 use daemon::{HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration};
 
 fn observation() -> ModuleObservation {

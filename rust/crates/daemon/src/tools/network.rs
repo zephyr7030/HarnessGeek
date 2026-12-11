@@ -3,17 +3,18 @@
 //! libpcap.
 
 use super::Tools;
-use crate::network::{
-    CaptureActivation, CaptureBackend, LinkFacts, MagiskCaptureBackend, MagiskNetworkSource,
-    PCAP_LINKTYPE_ETHERNET, SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot,
+use crate::platform::pcap::{CaptureActivation, CaptureBackend, MagiskCaptureBackend, PCAP_LINKTYPE_ETHERNET};
+use crate::platform::netlink::{
+    LinkFacts, MagiskNetworkSource,
+    SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot,
     interface_entries, link_facts, looked_up_route, parse_sockets, route_entries, route_prefix,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use crate::platform::net_types::{EthernetHeader, IcmpHeader, Ipv4Header, Ipv6Header, PacketDecodeResult, TcpHeader, UdpHeader};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::filesystem_types::{FileTarget, FileTargetType};
 use crate::tools::network_types::{DiagnosticOutcome, DnsRecordType, EthernetBuild, NetworkBuild, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, PacketDecodeSource, PacketSource, TransportBuild};
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

@@ -2,13 +2,13 @@
 //! their runs are held in memory and written whole to `automations.json`; each run is a task.
 
 use super::{Tools, tasks::Control};
-use crate::network::DefaultNetwork;
+use crate::platform::netlink::DefaultNetwork;
 use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 use crate::platform::visual_types::VisualNode;
 use crate::tools::automation_types::{Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput, AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger, AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ScalarValue};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::task_types::MotherTool;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -1322,18 +1322,18 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// enabled automation waits for one.
 pub(crate) struct Scheduler {
     tools: Arc<Tools>,
-    wake: Option<crate::automation_wake::SupervisorAlarmWake>,
-    helper: crate::android::HelperPort,
+    wake: Option<crate::platform::supervisor::SupervisorAlarmWake>,
+    helper: std::sync::Arc<crate::platform::helper::FrameworkProvider>,
     armed: Option<Option<i64>>,
-    watch: Option<crate::network::RouteWatch>,
+    watch: Option<crate::platform::netlink::RouteWatch>,
     watch_failed: bool,
 }
 
 impl Scheduler {
     pub(crate) fn new(
         tools: Arc<Tools>,
-        wake: Option<crate::automation_wake::SupervisorAlarmWake>,
-        helper: crate::android::HelperPort,
+        wake: Option<crate::platform::supervisor::SupervisorAlarmWake>,
+        helper: std::sync::Arc<crate::platform::helper::FrameworkProvider>,
     ) -> Self {
         Self {
             tools,
@@ -1388,7 +1388,7 @@ impl Scheduler {
                 }
                 tools.automations.observe_network(&tools, observed);
             };
-            match crate::network::watch_default_network(self.helper.clone(), sink) {
+            match crate::platform::netlink::watch_default_network(self.helper.clone(), sink) {
                 Ok(watch) => self.watch = Some(watch),
                 Err(error) => {
                     eprintln!(

@@ -2,8 +2,8 @@
 //! data root's `tmp/artifacts/` for a day, at most `MAX_COUNT` of them and `MAX_BYTES` in all.
 
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use std::{
     fs, io,
     path::{Path, PathBuf},

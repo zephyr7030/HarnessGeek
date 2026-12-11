@@ -4,16 +4,16 @@
 
 use crate::{
     ModuleIdentity, ModuleObservation, build_identity,
-    device_facts::AndroidDevice,
-    frontend::{self, Handler, Pusher, error_payload},
-    magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
-    recycle::Recycle,
-    reverse_frontend::ReverseFrontend,
-    session_notifications::{NoticeQueue, grant_frontend_permission},
+    host::device_facts::AndroidDevice,
+    host::link::server::{self as frontend, Handler, Pusher, error_payload},
+    host::magisk::{MagiskHost, VERSION_CODE, observe_module},
+    host::recycle::Recycle,
+    host::reverse::ReverseFrontend,
+    host::session_notifications::{NoticeQueue, grant_frontend_permission},
     tools::{self, Tools},
-    unix_transport::connect_abstract,
-    update::Updater,
-    wake_lock::WakeLock,
+    platform::{helper::fixed_property, socket::connect_abstract, supervisor::write_startup_line},
+    host::update::Updater,
+    host::wake_lock::WakeLock,
 };
 use crate::agent::{
     host::{AgentHost, EventPort},
@@ -27,16 +27,17 @@ use common::{
 };
 use crate::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
 use crate::host::envelope::{PublicRequest, PublicResponse, ToolInput};
-use crate::host::notifications::SessionNotification;
+use crate::agent::message::SessionNotification;
 use crate::id::{UuidV4, UuidV4 as RequestId};
-use crate::tools::error::{ErrorCode, PublicError};
+use crate::error::ErrorCode;
+use crate::tools::error::PublicError;
 use crate::tools::schema as tool_schema;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
@@ -69,7 +70,7 @@ pub fn main() -> ExitCode {
     unsafe { libc::umask(0o077) };
     let arguments = std::env::args().collect::<Vec<_>>();
     if arguments.get(1).map(String::as_str) == Some("guard") {
-        return crate::guard::main(&arguments[2..]);
+        return crate::platform::guard::main(&arguments[2..]);
     }
     if std::env::args().nth(1).as_deref() == Some("--grant-frontend-notifications") {
         return match grant_frontend_permission(build_identity()) {
@@ -111,19 +112,6 @@ fn run() -> Result<(), ToolError> {
     Ok(())
 }
 
-pub(crate) fn write_startup_line(line: &str) -> Result<(), ToolError> {
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{line}")
-        .and_then(|()| stdout.flush())
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot report daemon lifecycle to supervisor",
-                &error,
-            )
-        })
-}
-
 struct IdleHandoff {
     next_due: Option<i64>,
     watch_network: bool,
@@ -135,7 +123,7 @@ struct Daemon {
     base: PathBuf,
     sdk_int: u32,
     recycle: Arc<Recycle>,
-    alarm: Arc<crate::automation_wake::AlarmDelivery>,
+    alarm: Arc<crate::platform::supervisor::AlarmDelivery>,
     host: Mutex<HostSlot>,
     frontend_connected: AtomicBool,
     pusher: Arc<Pusher>,
@@ -191,9 +179,10 @@ impl Daemon {
             module_root,
             base,
             sdk_int,
-            alarm: Arc::new(crate::automation_wake::AlarmDelivery::new(Arc::clone(
-                &recycle,
-            ))),
+            alarm: Arc::new(crate::platform::supervisor::AlarmDelivery::new({
+                let recycle = Arc::clone(&recycle);
+                Box::new(move || recycle.changed())
+            })),
             recycle,
             host: Mutex::new(HostSlot {
                 host: None,
@@ -550,7 +539,7 @@ impl Daemon {
                 &self.module_root,
                 &self.base,
                 self.sdk_int,
-                crate::magisk_host::HostServices {
+                crate::host::magisk::HostServices {
                     recycle: Arc::clone(&self.recycle),
                     alarm: Arc::clone(&self.alarm),
                     agent: self.agent.get().map(Arc::downgrade).unwrap_or_default(),

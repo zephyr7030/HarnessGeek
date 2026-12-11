@@ -4,9 +4,9 @@
 
 use super::{Tools, tasks::Control};
 use crate::tools::command_types::{CommandRunInput, RunAs};
-use crate::tools::error::ErrorCode;
+use crate::error::ErrorCode;
 use crate::tools::task_types::MotherTool;
-use crate::tools::error::ToolError;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     fs::File,

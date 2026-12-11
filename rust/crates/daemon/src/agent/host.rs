@@ -9,10 +9,10 @@ use crate::agent::settings::{ConfigStore, Providers, Settings};
 use crate::agent::store::{SessionStore, Transcript};
 use crate::agent::tools::RuntimePort;
 use crate::agent::records::{RecordBody, TranscriptRecord, TurnEndStatus};
-use crate::host::notifications::{SessionNotification, SessionNotificationKind};
+use crate::agent::message::{SessionNotification, SessionNotificationKind};
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

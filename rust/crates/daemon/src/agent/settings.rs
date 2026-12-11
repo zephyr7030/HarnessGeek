@@ -1,8 +1,8 @@
 //! Settings and providers (architecture.md §4.1, §5.2: `config/settings.json`,
 //! `config/providers.json`). Every default lives here and nowhere else.
 
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 

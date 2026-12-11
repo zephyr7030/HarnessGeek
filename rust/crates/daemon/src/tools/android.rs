@@ -1,11 +1,12 @@
 //! `android`: packages through the package manager, launches, intents, the clipboard and
 //! notifications through the framework helper.
 
-use super::{Tools, run};
+use super::Tools;
+use crate::platform::subprocess::run;
 use crate::HelperFamily;
 use crate::tools::android_types::{AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, AndroidNotificationInput, AndroidPackageInput, IntentExtraValue};
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{

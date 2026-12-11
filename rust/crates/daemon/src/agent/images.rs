@@ -6,8 +6,8 @@ use crate::agent::store::is_screenshot_blob;
 use crate::agent::message::{SessionImageChunk, SessionImageRequest};
 use crate::agent::records::RecordBody;
 use crate::id::UuidV4;
-use crate::tools::error::ErrorCode;
-use crate::tools::error::ToolError;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::path::Path;
 
