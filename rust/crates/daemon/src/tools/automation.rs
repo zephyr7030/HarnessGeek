@@ -1,9 +1,9 @@
 //! `automation`: definitions, their triggers and their runs. The definitions and the history of
 //! their runs are held in memory and written whole to `automations.json`; each run is a task.
 
-use super::{Tools, tasks::Control};
+use super::{Tools, rrule::occurrence_after, tasks::Control};
 use crate::platform::netlink::DefaultNetwork;
-use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use crate::platform::visual_types::VisualNode;
 use crate::tools::automation_types::{Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput, AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger, AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ScalarValue};
 use crate::error::ErrorCode;
@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -26,7 +25,6 @@ use validate::{evaluate_condition, require_runnable_automation_action, validate_
 const MAX_DEFINITIONS: usize = 256;
 const MAX_HISTORY_PER_AUTOMATION: usize = 100;
 const MAX_ACTIVE: usize = 320;
-const RRULE_SEARCH_LIMIT: usize = 1_000_000;
 /// The longest an execution runs.
 const BUDGET: Duration = Duration::from_secs(3_600);
 const CHILD_TASK_POLL: Duration = Duration::from_millis(100);
@@ -1243,50 +1241,6 @@ fn history(store: &Store, automation_id: &str) -> Vec<AutomationExecutionSummary
             .cmp(&(&left.triggered_at, left.execution_id.as_str()))
     });
     summaries
-}
-
-/// The first occurrence after `instant` of an RRULE given as a local `DTSTART` line and an
-/// `RRULE` line in an IANA time zone.
-fn occurrence_after(
-    rrule: &str,
-    timezone: &str,
-    instant: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, ToolError> {
-    let invalid = || ToolError::invalid("Automation RRULE is invalid");
-    let zone = chrono_tz::Tz::from_str(timezone)
-        .map_err(|_| ToolError::invalid("Automation timezone is not an IANA zone"))?;
-    let normalized = rrule.replace("\r\n", "\n");
-    let [dtstart, rule] = normalized.split('\n').collect::<Vec<_>>()[..] else {
-        return Err(invalid());
-    };
-    let local = dtstart.strip_prefix("DTSTART:").ok_or_else(invalid)?;
-    let rule = rule.strip_prefix("RRULE:").ok_or_else(invalid)?;
-    let well_formed = local.len() == 15
-        && local.bytes().enumerate().all(|(index, byte)| {
-            if index == 8 {
-                byte == b'T'
-            } else {
-                byte.is_ascii_digit()
-            }
-        });
-    if !well_formed || rule.is_empty() || rule.contains('\r') {
-        return Err(invalid());
-    }
-    let naive = NaiveDateTime::parse_from_str(local, "%Y%m%dT%H%M%S").map_err(|_| invalid())?;
-    if matches!(zone.from_local_datetime(&naive), LocalResult::None) {
-        return Err(ToolError::invalid(
-            "Automation RRULE DTSTART does not exist in its timezone",
-        ));
-    }
-    let set = format!("DTSTART;TZID={}:{local}\nRRULE:{rule}", zone.name())
-        .parse::<rrule::RRuleSet>()
-        .map_err(|_| invalid())?
-        .limit();
-    Ok((&set)
-        .into_iter()
-        .take(RRULE_SEARCH_LIMIT)
-        .map(|occurrence| occurrence.with_timezone(&Utc))
-        .find(|occurrence| *occurrence > instant))
 }
 
 fn parse_instant(value: &str) -> Result<DateTime<Utc>, ToolError> {

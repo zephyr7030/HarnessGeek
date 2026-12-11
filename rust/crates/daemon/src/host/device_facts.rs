@@ -2,6 +2,7 @@
 
 use crate::agent::{DeviceFacts, TurnDeviceFacts};
 use crate::platform::helper::fixed_property;
+use crate::tools::tz;
 use std::{fs, path::Path, process::Command};
 
 pub(crate) fn fixed() -> DeviceFacts {
@@ -27,12 +28,12 @@ pub(crate) fn fixed() -> DeviceFacts {
 
 pub(crate) fn turn() -> TurnDeviceFacts {
     let now = chrono::Utc::now();
-    let time = match timezone().parse::<chrono_tz::Tz>() {
+    let time = match tz::zone(&timezone()) {
         Ok(zone) => now
-            .with_timezone(&zone)
+            .with_timezone(&zone.offset_at(now))
             .format("%Y-%m-%d %H:%M %:z")
             .to_string(),
-        Err(_) => now.format("%Y-%m-%d %H:%M UTC").to_string(),
+        Err(error) => format!("local time unavailable ({error})"),
     };
     let window = Command::new("/system/bin/dumpsys")
         .args(["-t", "2", "window"])
