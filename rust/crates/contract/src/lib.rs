@@ -13,12 +13,15 @@ mod transcript;
 // Both product crates use this module while they still share the contract's input types.
 #[path = "../../daemon/src/tools/schema.rs"]
 pub mod tool_schema;
+#[path = "../../daemon/src/tools/error.rs"]
+mod error;
 
 pub use agent_tools::*;
 pub use artifacts::*;
 pub use automation::*;
 pub use common::*;
 pub use envelope::*;
+pub use error::ToolError;
 pub use internal::*;
 pub use link::*;
 pub use results::*;

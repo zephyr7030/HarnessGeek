@@ -1288,7 +1288,12 @@ fun ModelChoicePage(viewModel: SettingsViewModel, field: String, back: () -> Uni
 
 /** A page of number settings, each showing its default (ui.md §4). */
 @Composable
-fun NumbersPage(viewModel: SettingsViewModel, page: SettingsPage, back: () -> Unit) {
+fun NumbersPage(
+    viewModel: SettingsViewModel,
+    page: SettingsPage,
+    back: () -> Unit,
+    runActions: @Composable () -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val settings = state.settings ?: return Page(stringResource(R.string.settings_title), back, viewModel) {}
     val fields = when (page) {
@@ -1325,7 +1330,10 @@ fun NumbersPage(viewModel: SettingsViewModel, page: SettingsPage, back: () -> Un
                     supporting = state.defaults?.long(key)?.let { stringResource(R.string.settings_default_value, it) },
                 ) { values[index] = it }
             }
-            if (page == SettingsPage.Run) StorageSection(viewModel, state.storage)
+            if (page == SettingsPage.Run) {
+                StorageSection(viewModel, state.storage)
+                runActions()
+            }
         }
     }
 }

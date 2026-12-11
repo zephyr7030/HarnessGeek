@@ -4,7 +4,7 @@ use contract::{
     ErrorCode, SessionNotification, SessionNotificationKind, UuidV4, WebSearchInput,
     WebSearchResult,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -47,11 +47,11 @@ impl RuntimePort for FakeRuntime {
         })
     }
 
-    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), ToolError> {
         unreachable!()
     }
 
-    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
         self.calls
             .lock()
             .unwrap()

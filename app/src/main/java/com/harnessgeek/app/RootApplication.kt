@@ -51,7 +51,6 @@ class AppGraph(application: Application) {
         val packageInfo = application.packageManager.getPackageInfo(application.packageName, 0)
         DiagnosticsExporter(
             client = connection,
-            readFaultFiles = { connection.faultFiles() },
             productVersions = buildJsonObject {
                 put("frontend_version_name", packageInfo.versionName.orEmpty())
                 put("frontend_version_code", packageInfo.longVersionCode)

@@ -2,6 +2,7 @@
 //! their runs are held in memory and written whole to `automations.json`; each run is a task.
 
 use super::{Tools, tasks::Control};
+use crate::network::DefaultNetwork;
 use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 use contract::{
     Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput,
@@ -9,10 +10,7 @@ use contract::{
     AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ErrorCode, MotherTool,
     ScalarValue, VisualNode,
 };
-use domain::{
-    AutomationSlot, DeleteDisposition, DomainError, evaluate_condition,
-    require_runnable_automation_action,
-};
+use contract::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -22,6 +20,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+mod validate;
+
+use validate::{evaluate_condition, require_runnable_automation_action, validate_automation};
 
 const MAX_DEFINITIONS: usize = 256;
 const MAX_HISTORY_PER_AUTOMATION: usize = 100;
@@ -35,6 +37,22 @@ const ELEMENT_MAX_NODES: u32 = 5_000;
 const FOCUS_SETTLE: Duration = Duration::from_millis(300);
 pub(crate) const NETWORK_EVENT: &str = "network.default_changed";
 const READY_EVENT: &str = "runtime.ready";
+
+fn remove_legacy_state(base: &Path) -> Result<(), ToolError> {
+    let failed = |error| ToolError::os(ErrorCode::IoError, "cannot remove legacy backend data", &error);
+    for file in [
+        "runtime-state.lock",
+        "runtime-owner.json",
+        "runtime-live.json",
+        "runtime-live.lock",
+        "runtime-reset-intent.json",
+    ] {
+        super::remove_absent(std::fs::remove_file(base.join(file))).map_err(failed)?;
+    }
+    super::remove_absent(std::fs::remove_dir_all(base.join("diagnostics"))).map_err(failed)?;
+    super::remove_absent(std::fs::remove_file(base.join("runtime-state.json"))).map_err(failed)?;
+    common::sync_directory(base).map_err(failed)
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -55,18 +73,9 @@ struct Execution {
     summary: AutomationExecutionSummary,
 }
 
-/// The default network as the last observation saw it.
-#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct DefaultNetwork {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport: Option<String>,
-}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Store {
-    #[serde(default)]
     automations: Vec<Record>,
     #[serde(default)]
     automation_executions: Vec<Execution>,
@@ -102,20 +111,17 @@ pub(crate) struct Automations {
 impl Automations {
     /// The table in `base`, imported once from 0.1's `runtime-state.json`; runs the previous
     /// daemon left unfinished are interrupted.
-    pub(crate) fn open(base: &Path, reactor: tokio::runtime::Handle) -> Self {
-        let path = base.join("automations.json");
-        let read = |path: &Path| -> Option<Store> {
-            serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-        };
-        let mut store = read(&path)
-            .or_else(|| {
-                let mut old = read(&base.join("runtime-state.json"))?;
-                old.automations.retain(|record| record.deleted_at.is_none());
-                Some(old)
-            })
-            .unwrap_or_default();
+    pub(crate) fn open(base: &Path, reactor: tokio::runtime::Handle) -> Result<Self, ToolError> {
+        let path = base.join(super::AUTOMATIONS_FILE);
+        let legacy: Option<Store> = super::read_state(&base.join("runtime-state.json"))
+            .map_err(|error| ToolError { reason: "cannot import legacy automations", ..error })?;
+        let mut store: Store = super::read_state(&path)?.unwrap_or_else(|| {
+            let mut imported = legacy.unwrap_or_default();
+            imported.automations.retain(|record| record.deleted_at.is_none());
+            imported
+        });
         let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-            .unwrap_or_default()
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the boot ID", &error))?
             .trim()
             .to_owned();
         let first_in_boot = store.boot_id != boot_id;
@@ -134,7 +140,7 @@ impl Automations {
             settle(
                 &mut store,
                 &execution_id,
-                Err(DomainError::new(
+                Err(ToolError::new(
                     ErrorCode::IoError,
                     "the daemon ended while the run ran",
                 )),
@@ -150,15 +156,30 @@ impl Automations {
             changed: tokio::sync::Notify::new(),
             first_in_boot,
         };
-        automations.save(&lock(&automations.store));
-        automations
+        automations.persist(&lock(&automations.store))?;
+        remove_legacy_state(base)?;
+        Ok(automations)
+    }
+
+    fn persist(&self, store: &Store) -> Result<(), ToolError> {
+        let bytes = serde_json::to_vec(store)
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode automations"))?;
+        super::write_atomically(&self.path, &bytes)
     }
 
     fn save(&self, store: &Store) {
-        let bytes = serde_json::to_vec(store).unwrap_or_default();
-        if let Err(error) = super::write_atomically(&self.path, &bytes) {
+        if let Err(error) = self.persist(store) {
             eprintln!("harnessgeekd: cannot write automations: {}", error.reason);
         }
+    }
+
+    pub(crate) fn host_generation(&self) -> u64 {
+        lock(&self.store).host_generation
+    }
+
+    pub(crate) fn set_closing(&self, closing: bool) {
+        *lock(&self.closing) = closing;
+        self.changed.notify_one();
     }
 
     /// Whether an enabled automation waits for default-network changes.
@@ -188,14 +209,14 @@ impl Automations {
         Some(self.requires_network())
     }
 
-    pub(super) fn call(&self, call: AutomationCall) -> Result<Value, DomainError> {
+    pub(super) fn call(&self, call: AutomationCall) -> Result<Value, ToolError> {
         let timestamp = now();
         let commit = parse_instant(&timestamp)?;
         let mut store = lock(&self.store);
         let result = match call {
             AutomationCall::List(input) => {
                 if !(1..=500).contains(&input.limit) {
-                    return Err(DomainError::invalid(
+                    return Err(ToolError::invalid(
                         "Automation list limit is out of bounds",
                     ));
                 }
@@ -233,7 +254,7 @@ impl Automations {
             }
             AutomationCall::Get(input) => {
                 if !(1..=100).contains(&input.history_limit) {
-                    return Err(DomainError::invalid(
+                    return Err(ToolError::invalid(
                         "Automation history limit is out of bounds",
                     ));
                 }
@@ -247,7 +268,7 @@ impl Automations {
             AutomationCall::Save(AutomationSaveInput::Create(input)) => {
                 require_runnable_automation_action(&input.action)?;
                 if store.automations.len() >= MAX_DEFINITIONS {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::ResourceLimit,
                         "Automation definition capacity is full",
                     ));
@@ -257,7 +278,7 @@ impl Automations {
                         uuid::Uuid::new_v4().hyphenated().to_string(),
                     )
                     .map_err(|_| {
-                        DomainError::new(ErrorCode::InternalError, "UUID generation failed")
+                        ToolError::new(ErrorCode::InternalError, "UUID generation failed")
                     })?,
                     name: input.name,
                     enabled: input.enabled,
@@ -268,7 +289,7 @@ impl Automations {
                     created_at: timestamp.clone(),
                     updated_at: timestamp.clone(),
                 };
-                AutomationSlot::new(automation.clone())?;
+                validate_automation(&automation)?;
                 let next_due_at = scheduled_due(&automation, None, commit)?;
                 store.automations.push(Record {
                     automation: automation.clone(),
@@ -282,41 +303,41 @@ impl Automations {
             AutomationCall::Save(AutomationSaveInput::Update(input)) => {
                 require_runnable_automation_action(&input.action)?;
                 let index = visible(&store, input.automation_id.as_str())?;
-                let mut slot = slot(&store.automations[index])?;
-                slot.update_definition(
-                    input.expected_revision,
-                    input.name,
-                    input.enabled,
-                    input.trigger,
-                    input.action,
-                    timestamp.clone(),
-                )?;
-                apply(&mut store.automations[index], &slot, commit)?
+                let record = &mut store.automations[index];
+                let updated = Automation {
+                    revision: next_revision(&record.automation, input.expected_revision)?,
+                    name: input.name,
+                    enabled: input.enabled,
+                    trigger: input.trigger,
+                    action: input.action,
+                    updated_at: timestamp.clone(),
+                    ..record.automation.clone()
+                };
+                apply(record, updated, commit)?
             }
             AutomationCall::SetEnabled(input) => {
                 let index = visible(&store, input.automation_id.as_str())?;
-                let mut slot = slot(&store.automations[index])?;
-                slot.set_enabled(input.expected_revision, input.enabled, timestamp.clone())?;
-                apply(&mut store.automations[index], &slot, commit)?
+                let record = &mut store.automations[index];
+                let updated = Automation {
+                    revision: next_revision(&record.automation, input.expected_revision)?,
+                    enabled: input.enabled,
+                    updated_at: timestamp.clone(),
+                    ..record.automation.clone()
+                };
+                apply(record, updated, commit)?
             }
             AutomationCall::Delete(input) => {
                 let id = input.automation_id.as_str().to_owned();
                 let index = visible(&store, &id)?;
-                let mut slot = slot(&store.automations[index])?;
-                match slot.delete(input.expected_revision, timestamp.clone())? {
-                    DeleteDisposition::RemovedImmediately => {
-                        store.automations.remove(index);
-                        store
-                            .automation_executions
-                            .retain(|execution| execution.automation_id != id);
-                    }
-                    // A running automation goes once its run settles.
-                    DeleteDisposition::Tombstoned => {
-                        let record = &mut store.automations[index];
-                        record.automation.revision = input.expected_revision + 1;
-                        record.deleted_at = Some(timestamp.clone());
-                        record.next_due_at = None;
-                    }
+                let record = &mut store.automations[index];
+                let revision = next_revision(&record.automation, input.expected_revision)?;
+                if record.active_execution_id.is_some() {
+                    record.automation.revision = revision;
+                    record.deleted_at = Some(timestamp.clone());
+                    record.next_due_at = None;
+                } else {
+                    store.automations.remove(index);
+                    store.automation_executions.retain(|execution| execution.automation_id != id);
                 }
                 json!({"automation_id": id, "deleted": true, "previous_revision": input.expected_revision})
             }
@@ -325,7 +346,7 @@ impl Automations {
                 let record = &mut store.automations[index];
                 require_runnable_automation_action(&record.automation.action)?;
                 if record.active_execution_id.is_some() || record.run_requested_at.is_some() {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::AlreadyExists,
                         "Automation is already running",
                     ));
@@ -496,32 +517,32 @@ impl Automations {
         execution_id: &str,
         key: &str,
         value: &ScalarValue,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let mut store = lock(&self.store);
         let record = store
             .automations
             .iter_mut()
             .find(|record| record.automation.automation_id.as_str() == automation_id)
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Automation not found"))?;
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Automation not found"))?;
         if record.active_execution_id.as_deref() != Some(execution_id) {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::StaleAuthority,
                 "execution does not own this Automation state",
             ));
         }
         if key.is_empty() || key.len() > 64 || key.contains('\0') {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "Automation state key is out of bounds",
             ));
         }
         if matches!(value, ScalarValue::String(text) if text.len() > 4_096) {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "Automation state value is out of bounds",
             ));
         }
         let state = &mut record.automation.state;
         if !state.contains_key(key) && state.len() >= 64 {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::ResourceLimit,
                 "Automation state capacity is full",
             ));
@@ -550,7 +571,7 @@ impl Automations {
         state
     }
 
-    fn finished(&self, execution_id: &str, outcome: &Result<(), DomainError>) {
+    fn finished(&self, execution_id: &str, outcome: &Result<(), ToolError>) {
         let mut store = lock(&self.store);
         settle(&mut store, execution_id, outcome.clone(), &now(), false);
         self.save(&store);
@@ -571,7 +592,7 @@ fn terminal(state: AutomationExecutionState) -> bool {
 fn settle(
     store: &mut Store,
     execution_id: &str,
-    outcome: Result<(), DomainError>,
+    outcome: Result<(), ToolError>,
     timestamp: &str,
     interrupted: bool,
 ) {
@@ -640,7 +661,7 @@ fn create(
     index: usize,
     triggered_at: String,
     facts: BTreeMap<String, ScalarValue>,
-) -> Result<Admitted, DomainError> {
+) -> Result<Admitted, ToolError> {
     let automation = store.automations[index].automation.clone();
     require_runnable_automation_action(&automation.action)?;
     if store
@@ -650,14 +671,14 @@ fn create(
         .count()
         >= MAX_ACTIVE
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "Automation admission capacity is full",
         ));
     }
     let id = || {
         contract::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))
     };
     let (execution_id, task_id) = (id()?, id()?);
     store.automation_executions.push(Execution {
@@ -687,7 +708,7 @@ fn start(tools: &Arc<Tools>, run: Admitted) {
     let task_id = run.task_id.clone();
     tools.tasks.start_as(task_id, MotherTool::Automation, "execution", move |_, control, _| {
         let Some(mut state) = runner.automations.started(&run.execution_id) else {
-            return Err(DomainError::new(ErrorCode::NotFound, "AutomationExecution not found"));
+            return Err(ToolError::new(ErrorCode::NotFound, "AutomationExecution not found"));
         };
         let mut execution = Run {
             tools: &runner,
@@ -715,12 +736,12 @@ struct Run<'a> {
     screen: Option<Arc<crate::screen::ScreenPermit>>,
 }
 
-fn cancelled() -> DomainError {
-    DomainError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")
+fn cancelled() -> ToolError {
+    ToolError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")
 }
 
-fn call_encoding_failed() -> DomainError {
-    DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed")
+fn call_encoding_failed() -> ToolError {
+    ToolError::new(ErrorCode::InternalError, "Automation Call encoding failed")
 }
 
 impl Run<'_> {
@@ -729,12 +750,12 @@ impl Run<'_> {
     }
 
     /// Ends the run on cancellation or once its budget is spent.
-    fn checkpoint(&self) -> Result<(), DomainError> {
+    fn checkpoint(&self) -> Result<(), ToolError> {
         if self.control.cancelled() {
             return Err(cancelled());
         }
         if self.remaining().is_zero() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "Automation execution budget expired",
             ));
@@ -742,7 +763,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn sleep(&self, duration: Duration) -> Result<(), DomainError> {
+    fn sleep(&self, duration: Duration) -> Result<(), ToolError> {
         if self.control.sleep(duration.min(self.remaining())) {
             return Err(cancelled());
         }
@@ -755,7 +776,7 @@ impl Run<'_> {
         state: &mut BTreeMap<String, ScalarValue>,
         trigger: &BTreeMap<String, ScalarValue>,
         result: &mut BTreeMap<String, ScalarValue>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         self.checkpoint()?;
         match action {
             AutomationAction::LegacyVisual { .. } => require_runnable_automation_action(action),
@@ -763,7 +784,7 @@ impl Run<'_> {
                 let (failure, exit_code) = match self.call(call) {
                     Ok((failure, exit_code)) => (
                         failure
-                            .map(|code| DomainError::new(code, "Automation Call did not succeed")),
+                            .map(|code| ToolError::new(code, "Automation Call did not succeed")),
                         exit_code,
                     ),
                     Err(error) => (Some(error), None),
@@ -829,12 +850,12 @@ impl Run<'_> {
         }
     }
 
-    fn delay(&self, duration_ms: u64) -> Result<(), DomainError> {
+    fn delay(&self, duration_ms: u64) -> Result<(), ToolError> {
         let duration = Duration::from_millis(duration_ms);
         let over = duration > self.remaining();
         self.sleep(duration)?;
         if over {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "Automation execution budget expired",
             ));
@@ -847,7 +868,7 @@ impl Run<'_> {
     fn call(
         &mut self,
         call: &AutomationCompatibleCall,
-    ) -> Result<(Option<ErrorCode>, Option<i32>), DomainError> {
+    ) -> Result<(Option<ErrorCode>, Option<i32>), ToolError> {
         let lease_id = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
             if self.screen.is_none() {
                 self.screen = Some(self.hold_screen()?);
@@ -896,7 +917,7 @@ impl Run<'_> {
         Ok((None, None))
     }
 
-    fn call_tool(&self, tool: &str, action: &str, input: Value) -> Result<Value, DomainError> {
+    fn call_tool(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolError> {
         self.tools.call(tool, action, input).map_err(|error| {
             let mut details = error.details.unwrap_or_default();
             if details.contains_key("field") {
@@ -906,28 +927,28 @@ impl Run<'_> {
                 Some(contract::ErrorDetailValue::String(reason)) => Some(reason),
                 _ => None,
             };
-            DomainError {
+            ToolError {
                 peer_reason,
-                ..DomainError::new(error.code, "Automation Call failed")
+                ..ToolError::new(error.code, "Automation Call failed")
             }
         })
     }
 
     /// Waits for a task the run started; stopping the run cancels it first.
-    fn await_task(&self, task_id: &str) -> Result<Value, DomainError> {
+    fn await_task(&self, task_id: &str) -> Result<Value, ToolError> {
         loop {
             let task = self
                 .tools
                 .tasks
                 .get(task_id)
-                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Task not found"))?;
+                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Task not found"))?;
             match task["state"].as_str() {
                 Some("completed") => return Ok(task["result"].clone()),
                 Some("failed") if task.get("result").is_some() => return Ok(task["result"].clone()),
                 Some("failed" | "cancelled" | "interrupted") => {
                     let code = serde_json::from_value(task["error"]["code"].clone())
                         .unwrap_or(ErrorCode::ExecutionFailed);
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         code,
                         "Automation child Task did not complete",
                     ));
@@ -943,13 +964,13 @@ impl Run<'_> {
     }
 
     /// Waits for the screen until the run is cancelled or out of budget.
-    fn hold_screen(&self) -> Result<Arc<crate::screen::ScreenPermit>, DomainError> {
+    fn hold_screen(&self) -> Result<Arc<crate::screen::ScreenPermit>, ToolError> {
         let permit = self.tools.automations.reactor.block_on(async {
             tokio::select! {
                 biased;
                 () = self.control.wait_cancelled() => Err(cancelled()),
                 held = tokio::time::timeout(self.remaining(), self.tools.screen.input.hold()) => {
-                    held.map_err(|_| DomainError::new(
+                    held.map_err(|_| ToolError::new(
                         ErrorCode::Timeout, "automation timed out waiting for the screen",
                     ))?
                 }
@@ -960,10 +981,10 @@ impl Run<'_> {
     }
 
     /// Observes until a node matches, then acts on it through that same observation.
-    fn element(&mut self, input: &AutomationElementInput, lease_id: Value) -> Result<(), DomainError> {
+    fn element(&mut self, input: &AutomationElementInput, lease_id: Value) -> Result<(), ToolError> {
         let deadline = Instant::now() + Duration::from_millis(input.wait_ms);
         // A screen that cannot be read yet is waited out like an element that is not there yet.
-        let mut absent = DomainError::new(ErrorCode::NotFound, "no element matches");
+        let mut absent = ToolError::new(ErrorCode::NotFound, "no element matches");
         let mut first = true;
         loop {
             self.checkpoint()?;
@@ -983,7 +1004,7 @@ impl Run<'_> {
                                 self.sleep(FOCUS_SETTLE)?;
                             }
                             if input.wait_ms > 0 && Instant::now() >= deadline {
-                                return Err(DomainError::new(
+                                return Err(ToolError::new(
                                     ErrorCode::Timeout,
                                     "element interaction exceeded wait_ms",
                                 ));
@@ -996,7 +1017,7 @@ impl Run<'_> {
                     }
                 }
                 Ok(_) => {
-                    absent = DomainError::new(
+                    absent = ToolError::new(
                         ErrorCode::CapabilityUnavailable,
                         "screen nodes are unavailable",
                     )
@@ -1018,7 +1039,7 @@ impl Run<'_> {
     }
 }
 
-fn facts(failure: Option<&DomainError>, exit_code: Option<i32>) -> BTreeMap<String, ScalarValue> {
+fn facts(failure: Option<&ToolError>, exit_code: Option<i32>) -> BTreeMap<String, ScalarValue> {
     let mut facts = BTreeMap::from([(
         "succeeded".to_owned(),
         ScalarValue::Boolean(failure.is_none()),
@@ -1105,41 +1126,29 @@ fn matches(node: &VisualNode, by: ElementMatch, value: &str) -> bool {
     }
 }
 
-fn visible(store: &Store, automation_id: &str) -> Result<usize, DomainError> {
+fn visible(store: &Store, automation_id: &str) -> Result<usize, ToolError> {
     store
         .automations
         .iter()
         .position(|record| {
             record.deleted_at.is_none() && record.automation.automation_id.as_str() == automation_id
         })
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Automation not found"))
+        .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Automation not found"))
 }
 
-/// The domain slot of a visible record, active run included, which owns revision and deletion.
-fn slot(record: &Record) -> Result<AutomationSlot, DomainError> {
-    let mut slot = AutomationSlot::new(record.automation.clone())?;
-    if let Some(execution_id) = &record.active_execution_id {
-        let id = |value: &str| {
-            contract::UuidV4::parse(value.to_owned())
-                .map_err(|_| DomainError::new(ErrorCode::IoError, "stored execution id is invalid"))
-        };
-        slot.admit(id(execution_id)?, id(execution_id)?)?;
+fn next_revision(automation: &Automation, expected: u64) -> Result<u64, ToolError> {
+    if automation.revision != expected {
+        return Err(ToolError::new(ErrorCode::RevisionConflict, "Automation revision does not match"));
     }
-    Ok(slot)
+    expected.checked_add(1)
+        .ok_or_else(|| ToolError::new(ErrorCode::ResourceLimit, "revision exhausted"))
 }
 
-fn apply(
-    record: &mut Record,
-    slot: &AutomationSlot,
-    commit: DateTime<Utc>,
-) -> Result<Value, DomainError> {
-    let updated = slot
-        .visible()
-        .cloned()
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "Automation not found"))?;
+fn apply(record: &mut Record, updated: Automation, commit: DateTime<Utc>) -> Result<Value, ToolError> {
+    validate_automation(&updated)?;
     record.next_due_at = scheduled_due(&updated, Some(record), commit)?;
-    record.automation = updated.clone();
-    Ok(json!(updated))
+    record.automation = updated;
+    Ok(json!(record.automation))
 }
 
 /// The due a committed definition carries: kept while an enabled automation keeps its trigger,
@@ -1148,7 +1157,7 @@ fn scheduled_due(
     updated: &Automation,
     previous: Option<&Record>,
     commit: DateTime<Utc>,
-) -> Result<Option<String>, DomainError> {
+) -> Result<Option<String>, ToolError> {
     if !updated.enabled {
         return Ok(None);
     }
@@ -1163,7 +1172,7 @@ fn scheduled_due(
         AutomationTrigger::At { at } => {
             let at = parse_instant(at)?;
             if at <= commit {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "Automation at instant is not after the commit instant",
                 ));
             }
@@ -1172,7 +1181,7 @@ fn scheduled_due(
         AutomationTrigger::Interval { every_ms } => Some(add_millis(commit, *every_ms)?),
         AutomationTrigger::Rrule { rrule, timezone } => {
             Some(occurrence_after(rrule, timezone, commit)?.ok_or_else(|| {
-                DomainError::invalid("Automation RRULE has no occurrence after the commit instant")
+                ToolError::invalid("Automation RRULE has no occurrence after the commit instant")
             })?)
         }
         AutomationTrigger::Event { .. } => None,
@@ -1186,12 +1195,12 @@ fn next_due_after(
     trigger: &AutomationTrigger,
     due: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, DomainError> {
+) -> Result<Option<DateTime<Utc>>, ToolError> {
     match trigger {
         AutomationTrigger::At { .. } | AutomationTrigger::Event { .. } => Ok(None),
         AutomationTrigger::Interval { every_ms } => {
             let every = i64::try_from(*every_ms)
-                .map_err(|_| DomainError::invalid("Automation interval is out of bounds"))?;
+                .map_err(|_| ToolError::invalid("Automation interval is out of bounds"))?;
             let elapsed = (now - due).num_milliseconds();
             let steps = if elapsed < 0 { 1 } else { elapsed / every + 1 };
             steps
@@ -1199,7 +1208,7 @@ fn next_due_after(
                 .and_then(TimeDelta::try_milliseconds)
                 .and_then(|delta| due.checked_add_signed(delta))
                 .map(Some)
-                .ok_or_else(|| DomainError::invalid("Automation due arithmetic overflow"))
+                .ok_or_else(|| ToolError::invalid("Automation due arithmetic overflow"))
         }
         AutomationTrigger::Rrule { rrule, timezone } => occurrence_after(rrule, timezone, now),
     }
@@ -1244,10 +1253,10 @@ fn occurrence_after(
     rrule: &str,
     timezone: &str,
     instant: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, DomainError> {
-    let invalid = || DomainError::invalid("Automation RRULE is invalid");
+) -> Result<Option<DateTime<Utc>>, ToolError> {
+    let invalid = || ToolError::invalid("Automation RRULE is invalid");
     let zone = chrono_tz::Tz::from_str(timezone)
-        .map_err(|_| DomainError::invalid("Automation timezone is not an IANA zone"))?;
+        .map_err(|_| ToolError::invalid("Automation timezone is not an IANA zone"))?;
     let normalized = rrule.replace("\r\n", "\n");
     let [dtstart, rule] = normalized.split('\n').collect::<Vec<_>>()[..] else {
         return Err(invalid());
@@ -1267,7 +1276,7 @@ fn occurrence_after(
     }
     let naive = NaiveDateTime::parse_from_str(local, "%Y%m%dT%H%M%S").map_err(|_| invalid())?;
     if matches!(zone.from_local_datetime(&naive), LocalResult::None) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "Automation RRULE DTSTART does not exist in its timezone",
         ));
     }
@@ -1282,18 +1291,18 @@ fn occurrence_after(
         .find(|occurrence| *occurrence > instant))
 }
 
-fn parse_instant(value: &str) -> Result<DateTime<Utc>, DomainError> {
+fn parse_instant(value: &str) -> Result<DateTime<Utc>, ToolError> {
     DateTime::parse_from_rfc3339(value)
         .map(|instant| instant.with_timezone(&Utc))
-        .map_err(|_| DomainError::invalid("Automation instant is not RFC3339"))
+        .map_err(|_| ToolError::invalid("Automation instant is not RFC3339"))
 }
 
-fn add_millis(instant: DateTime<Utc>, millis: u64) -> Result<DateTime<Utc>, DomainError> {
+fn add_millis(instant: DateTime<Utc>, millis: u64) -> Result<DateTime<Utc>, ToolError> {
     i64::try_from(millis)
         .ok()
         .and_then(TimeDelta::try_milliseconds)
         .and_then(|delta| instant.checked_add_signed(delta))
-        .ok_or_else(|| DomainError::invalid("Automation due arithmetic overflow"))
+        .ok_or_else(|| ToolError::invalid("Automation due arithmetic overflow"))
 }
 
 pub(crate) fn format_instant(instant: DateTime<Utc>) -> String {
@@ -1370,7 +1379,7 @@ impl Scheduler {
             self.watch = None;
         } else if self.watch.is_none() {
             let tools = Arc::clone(&self.tools);
-            let sink = move |observed: runtime::NetworkDefaultChangedEvent| {
+            let sink = move |observed: DefaultNetwork| {
                 let facts = [&observed.network_id, &observed.transport];
                 if facts.iter().any(|fact| {
                     fact.as_ref()
@@ -1379,13 +1388,7 @@ impl Scheduler {
                     eprintln!("harnessgeekd: a default-network fact is out of bounds");
                     return;
                 }
-                tools.automations.observe_network(
-                    &tools,
-                    DefaultNetwork {
-                        network_id: observed.network_id,
-                        transport: observed.transport,
-                    },
-                );
+                tools.automations.observe_network(&tools, observed);
             };
             match crate::network::watch_default_network(self.helper.clone(), sink) {
                 Ok(watch) => self.watch = Some(watch),

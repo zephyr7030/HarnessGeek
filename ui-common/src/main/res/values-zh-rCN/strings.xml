@@ -12,11 +12,9 @@
     <string name="action_export_diagnostics">导出诊断信息</string>
     <string name="action_retry">重试</string>
     <string name="action_save">保存</string>
-    <string name="data_reset_runtime_data">重置运行时数据</string>
-    <string name="dialog_reset_host_body">将为 APK 运行时重建宿主隔离状态。运行时数据将保留。无法绕过未验证的执行清理。</string>
-    <string name="dialog_reset_host_title">将运行时宿主重置为 APK？</string>
-    <string name="dialog_reset_runtime_body">任务、自动化、制品与运行时状态将被删除，已安装模块数据不受影响。</string>
-    <string name="dialog_reset_runtime_title">重置运行时数据？</string>
+    <string name="data_reset_runtime_data">重置后台数据</string>
+    <string name="dialog_reset_runtime_body">将停止所有正在运行的任务，清空任务历史、自动化和后台缓存。</string>
+    <string name="dialog_reset_runtime_title">重置后台数据？</string>
     <string name="licenses_empty">暂无第三方许可</string>
     <string name="licenses_title">开源许可</string>
     <string name="maintenance_recovery_title">维护恢复</string>

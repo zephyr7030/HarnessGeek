@@ -1,10 +1,10 @@
 //! Files a tool result names by reference, such as screenshots: `dbref:<kind>:<id>`, kept under the
 //! data root's `tmp/artifacts/` for a day, at most `MAX_COUNT` of them and `MAX_BYTES` in all.
 
-use contract::ErrorCode;
-use domain::DomainError;
+use contract::{ErrorCode, UuidV4};
+use contract::ToolError;
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -23,7 +23,7 @@ pub(crate) fn publish(
     kind: &str,
     extension: &str,
     bytes: &[u8],
-) -> Result<String, DomainError> {
+) -> Result<String, ToolError> {
     let directory = directory(base);
     fs::create_dir_all(&directory).map_err(io)?;
     prune(&directory, bytes.len() as u64);
@@ -40,7 +40,7 @@ pub(crate) fn publish(
 }
 
 /// The bytes of `reference` and its MIME type, while it has not expired.
-pub(crate) fn read(base: &Path, reference: &str) -> Result<(Vec<u8>, &'static str), DomainError> {
+pub(crate) fn read(base: &Path, reference: &str) -> Result<(Vec<u8>, &'static str), ToolError> {
     let path = find(base, reference)?;
     let mime = match path.extension().and_then(|extension| extension.to_str()) {
         Some("jpg") => "image/jpeg",
@@ -52,8 +52,8 @@ pub(crate) fn read(base: &Path, reference: &str) -> Result<(Vec<u8>, &'static st
 }
 
 /// The file `reference` names.
-pub(crate) fn find(base: &Path, reference: &str) -> Result<PathBuf, DomainError> {
-    let missing = || DomainError::new(ErrorCode::NotFound, "artifact is unknown or expired");
+pub(crate) fn find(base: &Path, reference: &str) -> Result<PathBuf, ToolError> {
+    let missing = || ToolError::new(ErrorCode::NotFound, "artifact is unknown or expired");
     let (kind, id) = reference
         .strip_prefix("dbref:")
         .and_then(|rest| rest.split_once(':'))
@@ -111,6 +111,78 @@ fn prune(directory: &Path, incoming: u64) {
     }
 }
 
-fn io(error: std::io::Error) -> DomainError {
-    DomainError::os(ErrorCode::IoError, "artifact storage failed", &error)
+fn io(error: std::io::Error) -> ToolError {
+    ToolError::os(ErrorCode::IoError, "artifact storage failed", &error)
+}
+
+pub(super) fn outputs(base: &Path) -> PathBuf {
+    base.join("tmp/outputs")
+}
+
+pub(crate) fn expire_outputs(base: &Path, now: SystemTime) -> Result<Option<SystemTime>, ToolError> {
+    let directory = outputs(base);
+    for dir in [base.join("tmp"), directory.clone()] {
+        match check_directory(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(output_error(error)),
+        }
+    }
+    let mut next = None;
+    for entry in fs::read_dir(&directory).map_err(output_error)? {
+        let entry = entry.map_err(output_error)?;
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(is_managed_file_name) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(output_error(error)),
+        }
+        let modified = match entry.metadata().and_then(|metadata| metadata.modified()) {
+            Ok(modified) => modified,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(output_error(error)),
+        };
+        let expiry = modified
+            .checked_add(TTL)
+            .ok_or_else(|| ToolError::invalid("output file expiry is out of bounds"))?;
+        if expiry <= now {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(output_error(error)),
+            }
+        } else {
+            next = Some(next.map_or(expiry, |current: SystemTime| current.min(expiry)));
+        }
+    }
+    Ok(next)
+}
+
+fn is_managed_file_name(name: &str) -> bool {
+    let name = name.strip_suffix(".tmp").unwrap_or(name);
+    name.split_once('.').is_some_and(|(id, extension)| {
+        UuidV4::parse(id).is_ok()
+            && matches!(extension, "stdout" | "stderr" | "pcap" | "packet")
+    })
+}
+
+fn check_directory(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        Ok(())
+    } else {
+        Err(io::Error::other("output directory is not a directory"))
+    }
+}
+
+fn output_error(error: io::Error) -> ToolError {
+    let code = match error.kind() {
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        io::ErrorKind::PermissionDenied => ErrorCode::PermissionDenied,
+        _ => ErrorCode::IoError,
+    };
+    ToolError::os(code, "output file I/O failed", &error)
 }

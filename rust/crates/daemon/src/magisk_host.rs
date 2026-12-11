@@ -2,23 +2,14 @@ use crate::{
     HelperFamily, HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration,
     android::{HelperConnection, HelperPort, run_clipboard_child},
     automation_wake::{AlarmDelivery, SupervisorAlarmWake},
-    magisk_guard_recovery::{
-        FilesystemMagiskGuardRecovery, ProcFacts, execute_guard_recovery, probe_root_guard,
-        read_boot_id, read_start_ticks,
-    },
-    recycle::{CleanupWatch, Recycle},
+    recycle::Recycle,
     unix_transport::{peer_uid, receive_json},
 };
-use chrono::{SecondsFormat, Utc};
 use common::SUPERVISOR_ALARM_ENV;
 use contract::{
     ContextStatus, ErrorCode, UuidV4,
 };
-use domain::DomainError;
-use persistence::{
-    JsonPersistencePort, LifetimeLease, RuntimeLive, RuntimeOwner, StateStore,
-    await_guard_recovery_plan,
-};
+use contract::ToolError;
 use std::{
     fs, io,
     os::fd::AsRawFd,
@@ -38,53 +29,14 @@ use std::{
 pub(crate) use crate::VERSION_CODE;
 
 pub(crate) struct MagiskHost {
-    submitter: HostSubmitter,
-    store: Arc<StateStore>,
-    lease: Arc<LifetimeLease>,
+    tools: Arc<crate::tools::Tools>,
     instance_id: UuidV4,
     helper: Arc<FrameworkProvider>,
     framework_configured: bool,
-    guard_ready: bool,
     module_ready: bool,
     wake_alarm_ready: bool,
     next_due: Arc<AtomicI64>,
     async_runtime: tokio::runtime::Runtime,
-}
-
-/// Access to this host's tools while its lifetime lease is valid.
-#[derive(Clone)]
-pub(crate) struct HostSubmitter {
-    store: Arc<StateStore>,
-    lease: Arc<LifetimeLease>,
-    tools: Arc<crate::tools::Tools>,
-}
-
-impl HostSubmitter {
-    pub(crate) fn tools(&self) -> Result<&Arc<crate::tools::Tools>, DomainError> {
-        self.store.validate_lease(&self.lease)?;
-        Ok(&self.tools)
-    }
-
-    /// Waits until the screen is free and holds it for an agent turn.
-    pub(crate) async fn acquire_screen(
-        &self,
-    ) -> Result<Arc<crate::screen::ScreenPermit>, DomainError> {
-        self.tools.screen.input.hold().await
-    }
-
-    /// The bytes and MIME type of one of this host's image artifacts (a screenshot).
-    pub(crate) fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
-        if let Ok((bytes, mime)) = crate::tools::artifacts::read(self.tools.base(), image_ref) {
-            return Ok((bytes, mime.to_owned()));
-        }
-        let artifacts =
-            persistence::ArtifactStore::new(Arc::clone(&self.store), Arc::clone(&self.lease));
-        let metadata = artifacts.metadata(image_ref)?;
-        let mime = metadata
-            .mime
-            .ok_or_else(|| DomainError::new(ErrorCode::IoError, "the image has no MIME type"))?;
-        Ok((artifacts.open(image_ref)?, mime))
-    }
 }
 
 const HELPER_IDLE_PERIOD: Duration = Duration::from_secs(30);
@@ -97,45 +49,12 @@ pub(crate) struct HostServices {
 
 impl MagiskHost {
     pub(crate) fn activate(
-        store: Arc<StateStore>,
         module_root: &Path,
         canonical_base: &Path,
         sdk_int: u32,
-        owner: RuntimeOwner,
         services: HostServices,
-    ) -> Result<Self, DomainError> {
+    ) -> Result<Self, ToolError> {
         let instance_id = new_uuid()?;
-        let boot_id = read_boot_id()?;
-        let live = RuntimeLive {
-            runtime_epoch: owner.runtime_epoch.clone(),
-            host: owner.host,
-            host_generation: owner.host_generation,
-            runtime_instance_id: instance_id.clone(),
-            boot_id: boot_id.clone(),
-            pid: std::process::id(),
-            start_ticks: read_start_ticks(Path::new("/proc/self/stat"))?,
-        };
-        let lease = Arc::new(store.acquire_lifetime(live)?);
-        let state = store.load(&lease)?;
-        let recovery = await_guard_recovery_plan(
-            &state,
-            &instance_id,
-            &boot_id,
-            &persistence::GuardProofDirectory::new(canonical_base),
-            &ProcFacts,
-        )?;
-        let recovery = if lease.prior_boot_ended() {
-            recovery.after_reboot()
-        } else {
-            recovery
-        };
-        let mut guard_ready = recovery.guards_are_clean()
-            && probe_root_guard(
-                canonical_base,
-                &module_root.join("bin/harnessgeek-exec-guard"),
-                lease.live(),
-            )
-            .unwrap_or(false);
         let wake_alarm_ready =
             std::env::var_os(SUPERVISOR_ALARM_ENV).is_some_and(|value| value == "1");
         let framework_configured = crate::framework_jar(module_root, sdk_int).is_file();
@@ -144,60 +63,29 @@ impl MagiskHost {
             sdk_int,
             recycle: Arc::clone(&services.recycle),
             state: StdMutex::new(FrameworkSlot {
-                permitted: framework_configured && guard_ready,
+                permitted: framework_configured,
                 generation: SourceGeneration::initial(),
                 active: None,
             }),
         });
-        let cleanup_watch = CleanupWatch::new(
-            Arc::clone(&store),
-            Arc::clone(&lease),
-            canonical_base.to_path_buf(),
-            boot_id.clone(),
-            Arc::clone(&services.recycle),
-        );
-        // Guards this start found unsettled may still write their verdicts.
-        if !recovery.guards_are_clean() {
-            cleanup_watch.start();
-        }
-        // A start that fails past here must not leave the watch holding this instance's lease.
-        let stop_watch = crate::recycle::StopWatchOnFailure::new(cleanup_watch.clone());
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "Runtime executor failed"))?;
-        let now = Utc::now();
-        let terminal_at_ms = u64::try_from(now.timestamp_millis())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "system time is invalid"))?;
-        if !recovery.prior_instances().is_empty() && !recovery.guards_are_clean() {
-            return Err(DomainError::new(ErrorCode::IoError, "prior execution cleanup is unverified"));
-        }
-        runtime::settle_legacy_work(
-            &JsonPersistencePort::new(Arc::clone(&store), Arc::clone(&lease)),
-            recovery.prior_instances(),
-            &now.to_rfc3339_opts(SecondsFormat::Millis, true),
-            terminal_at_ms,
-        )?;
-        let mut mechanics = FilesystemMagiskGuardRecovery::new(canonical_base, &store, &lease);
-        if let Err(error) = execute_guard_recovery(&recovery, &mut mechanics) {
-            guard_ready = false;
-            helper.maintain(false);
-            eprintln!("harnessgeekd: legacy guard recovery failed: {}", error.reason);
-        }
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "Runtime executor failed"))?;
         let next_due = Arc::new(AtomicI64::new(0));
         let tools = Arc::new(crate::tools::Tools::new(
             canonical_base.to_path_buf(),
             HelperPort::new(Arc::clone(&helper)),
             crate::framework_jar(module_root, sdk_int),
-            crate::tools::context::status(sdk_int, owner.host_generation),
+            sdk_int,
             {
                 let recycle = Arc::clone(&services.recycle);
                 Box::new(move || recycle.changed())
             },
             start_agent(services.agent),
             async_runtime.handle().clone(),
-        ));
+        )?);
         // Startup work is admitted before the daemon releases the supervisor's wake source.
         let mut scheduler = crate::tools::automation::Scheduler::new(
             Arc::clone(&tools),
@@ -209,20 +97,11 @@ impl MagiskHost {
         scheduler.pass();
         tools.automations.publish_ready(&tools);
         async_runtime.spawn(scheduler.run());
-        stop_watch.disarm();
-        let submitter = HostSubmitter {
-            store: Arc::clone(&store),
-            lease: Arc::clone(&lease),
-            tools,
-        };
         Ok(Self {
-            submitter,
-            store,
-            lease,
+            tools,
             instance_id,
             helper,
             framework_configured,
-            guard_ready,
             module_ready: true,
             wake_alarm_ready,
             next_due,
@@ -234,20 +113,20 @@ impl MagiskHost {
         &self.instance_id
     }
 
-    pub(crate) fn submitter(&self) -> HostSubmitter {
-        self.submitter.clone()
+    pub(crate) fn tools(&self) -> &Arc<crate::tools::Tools> {
+        &self.tools
     }
 
-    pub(crate) fn status(&self) -> &ContextStatus {
-        self.submitter.tools.status()
+    pub(crate) fn status(&self) -> ContextStatus {
+        self.tools.status()
     }
 
     pub(crate) fn activity(&self) -> Vec<&'static str> {
-        self.submitter.tools.activity()
+        self.tools.activity()
     }
 
     pub(crate) fn close_if_idle(&self, confirm: impl FnOnce() -> bool) -> Option<bool> {
-        self.submitter.tools.close_if_idle(confirm)
+        self.tools.close_if_idle(confirm)
     }
 
     pub(crate) fn wake_alarm_ready(&self) -> bool {
@@ -259,10 +138,6 @@ impl MagiskHost {
         (timestamp > 0).then_some(timestamp)
     }
 
-    pub(crate) fn guard_ready(&self) -> bool {
-        self.guard_ready
-    }
-
     /// Whether the module is still installed and enabled; root work stops when it is not.
     pub(crate) fn module_ready(&self) -> bool {
         self.module_ready
@@ -272,28 +147,9 @@ impl MagiskHost {
         self.helper.state().active.is_some()
     }
 
-    /// Records the old store's reset intent under this instance's lease.
-    pub(crate) fn record_reset_intent(
-        &self,
-        intent: &persistence::RuntimeResetIntent,
-    ) -> Result<(), DomainError> {
-        self.store.record_reset_intent(&self.lease, intent, true, self.guard_ready)
-    }
-
-    /// Ends this instance: its reactor stops first so no Task still holds the lease, which is
-    /// released with the last reference.
     pub(crate) fn shutdown(self) {
-        let Self {
-            helper,
-            submitter,
-            lease,
-            async_runtime,
-            ..
-        } = self;
-        helper.stop();
-        drop(submitter);
-        async_runtime.shutdown_timeout(Duration::from_secs(5));
-        drop(lease);
+        self.helper.stop();
+        self.async_runtime.shutdown_timeout(Duration::from_secs(5));
     }
 
     pub(crate) fn next_fact_retry(&self) -> Option<Instant> {
@@ -302,18 +158,15 @@ impl MagiskHost {
 
     pub(crate) fn refresh_runtime_facts(&mut self, module_ready: bool) {
         self.module_ready = module_ready;
-        if !module_ready {
-            self.guard_ready = false;
-        }
         self.helper
-            .maintain(self.framework_configured && module_ready && self.guard_ready);
+            .maintain(self.framework_configured && module_ready);
     }
 }
 
 pub(crate) fn observe_module(
     module_root: &Path,
     identity: &ModuleIdentity,
-) -> Result<ModuleObservation, DomainError> {
+) -> Result<ModuleObservation, ToolError> {
     let stable = Path::new("/data/adb/modules/harnessgeek");
     let debug = Path::new("/data/adb/modules/harnessgeek_debug");
     let property = parse_module_property(&module_root.join("module.prop"), identity)?;
@@ -331,7 +184,7 @@ fn framework_boot_completed() -> bool {
     fixed_property("sys.boot_completed").is_ok_and(|value| value == "1")
 }
 
-pub(crate) fn fixed_property(name: &str) -> Result<String, DomainError> {
+pub(crate) fn fixed_property(name: &str) -> Result<String, ToolError> {
     let output = Command::new("/system/bin/getprop")
         .arg(name)
         .output()
@@ -346,7 +199,7 @@ pub(crate) fn fixed_property(name: &str) -> Result<String, DomainError> {
         .ok_or_else(|| io_error("Android property is empty"))
 }
 
-fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, DomainError> {
+fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, ToolError> {
     let contents = fs::read_to_string(path).map_err(|_| io_error("cannot read module property"))?;
     let mut id = None;
     let mut version_code = None;
@@ -359,13 +212,13 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
         }
     }
     if id != Some(identity.module_id) {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ProtocolIncompatible,
             "module id does not match daemon build",
         ));
     }
     version_code.ok_or_else(|| {
-        DomainError::new(ErrorCode::ProtocolIncompatible, "module version is missing")
+        ToolError::new(ErrorCode::ProtocolIncompatible, "module version is missing")
     })
 }
 
@@ -375,7 +228,7 @@ fn start_agent(agent: std::sync::Weak<agent::host::AgentHost>) -> Box<crate::too
         agent
             .upgrade()
             .ok_or_else(|| {
-                DomainError::new(
+                ToolError::new(
                     ErrorCode::CapabilityUnavailable,
                     "the agent host is unavailable",
                 )
@@ -424,7 +277,7 @@ impl FrameworkHelper {
         sdk_int: u32,
         generation: u64,
         recycle: Arc<Recycle>,
-    ) -> Result<Self, DomainError> {
+    ) -> Result<Self, ToolError> {
         let mut registry = HelperRegistry::new(sdk_int, generation)?;
         let run_directory = module_root.join("run");
         fs::create_dir_all(&run_directory)
@@ -599,11 +452,11 @@ impl FrameworkProvider {
     pub(crate) fn acquire(
         self: &Arc<Self>,
         family: Option<HelperFamily>,
-    ) -> Result<FrameworkUse, DomainError> {
+    ) -> Result<FrameworkUse, ToolError> {
         let usage = {
             let mut state = self.state();
             if !state.permitted {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::CapabilityUnavailable,
                     "framework provider is unavailable",
                 ));
@@ -617,7 +470,7 @@ impl FrameworkProvider {
             }
             if state.active.is_none() {
                 if !framework_boot_completed() {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::CapabilityUnavailable,
                         "Android framework has not completed boot",
                     ));
@@ -678,11 +531,11 @@ impl FrameworkProvider {
 }
 
 impl FrameworkUse {
-    fn probe(&self, family: HelperFamily) -> Result<(), DomainError> {
+    fn probe(&self, family: HelperFamily) -> Result<(), ToolError> {
         {
             let mut state = self.provider.state();
             let active = Self::active(&mut state, self.generation).ok_or_else(|| {
-                DomainError::new(
+                ToolError::new(
                     ErrorCode::StaleAuthority,
                     "framework helper generation has ended",
                 )
@@ -699,7 +552,7 @@ impl FrameworkUse {
                 .connection
                 .request(&serde_json::json!({"operation": "probe_notifications"}))?,
             HelperFamily::Clipboard => {
-                run_clipboard_child(&self.jar, "probe", &serde_json::json!({}), None)?
+                run_clipboard_child(&self.jar, "probe", &serde_json::json!({}))?
             }
         };
         let mut state = self.provider.state();
@@ -738,13 +591,13 @@ impl Drop for FrameworkHelper {
     }
 }
 
-pub(crate) fn new_uuid() -> Result<UuidV4, DomainError> {
+pub(crate) fn new_uuid() -> Result<UuidV4, ToolError> {
     UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))
 }
 
-const fn io_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::IoError, reason)
+const fn io_error(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::IoError, reason)
 }
 
 #[cfg(test)]

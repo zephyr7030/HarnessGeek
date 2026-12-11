@@ -10,7 +10,7 @@ use contract::{
     ErrorCode, MAX_FRAME_BYTES, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4,
     WebSearchInput, WebSearchResult, tool_schema,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
@@ -63,13 +63,13 @@ fn describe(tool: &str, actions: &[&str], only: Option<&str>) -> Result<Value, S
 }
 
 /// Every tool definition the model may receive, in schema order.
-pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
+pub fn tool_specs() -> Result<Vec<ToolSpec>, ToolError> {
     let mut specs = Vec::new();
     for tool in tool_schema::model_tools() {
         let name = &tool.name;
         let schema = tool_schema::backend_tool(name)
             .or_else(|| tool_schema::agent_tool(name))
-            .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "a model tool schema is missing"))?;
+            .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "a model tool schema is missing"))?;
         let mut actions: Vec<_> = tool_schema::actions(schema).collect();
         let input_schema = if tool.describe_on_demand {
             actions.push(DESCRIBE);
@@ -95,9 +95,9 @@ pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
 }
 
 /// One generated `{oneOf: [{action: const, input: $ref}]}` schema as `{action, input}`.
-fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, DomainError> {
+fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, ToolError> {
     let invalid = || {
-        DomainError::new(
+        ToolError::new(
             ErrorCode::InternalError,
             "a generated tool schema is unexpected",
         )
@@ -229,17 +229,17 @@ pub trait ScreenLease: Send + Sync {
 }
 
 pub trait RuntimePort: Send + Sync {
-    fn acquire_screen(&self) -> BoxFuture<'_, Result<Option<Box<dyn ScreenLease>>, DomainError>> {
+    fn acquire_screen(&self) -> BoxFuture<'_, Result<Option<Box<dyn ScreenLease>>, ToolError>> {
         Box::pin(async { Ok(None) })
     }
 
     /// Calls one daemon tool. Blocks.
     fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError>;
     /// The bytes and MIME type of a Runtime image artifact. Blocks.
-    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError>;
+    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), ToolError>;
     /// The frontend browser's search response. Blocks until the link answers or times out.
-    fn web_search(&self, _input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
-        Err(DomainError::new(
+    fn web_search(&self, _input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
+        Err(ToolError::new(
             ErrorCode::CapabilityUnavailable,
             "frontend web search is unavailable",
         ))
@@ -249,7 +249,7 @@ pub trait RuntimePort: Send + Sync {
 #[derive(Debug)]
 pub enum ToolCallError {
     Tool(PublicError),
-    Host(DomainError),
+    Host(ToolError),
 }
 
 /// Runtime tool calls for one session's turn.
@@ -1476,7 +1476,7 @@ mod tests {
             Ok(json!({"task_id": "t1", "state": "running"}))
         }
 
-        fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+        fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), ToolError> {
             unreachable!()
         }
     }
@@ -1607,11 +1607,11 @@ mod tests {
             fn call(&self, _: &str, _: &str, _: Value) -> Result<Value, ToolCallError> {
                 unreachable!()
             }
-            fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+            fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), ToolError> {
                 unreachable!()
             }
-            fn web_search(&self, _: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
-                Err(DomainError {
+            fn web_search(&self, _: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
+                Err(ToolError {
                     code: ErrorCode::IoError,
                     reason: "frontend failed",
                     os_error: None,

@@ -12,7 +12,7 @@ use contract::{
     ErrorCode, RecordBody, SessionNotification, SessionNotificationKind, TranscriptRecord,
     TurnEndStatus, UuidV4,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -100,7 +100,7 @@ impl AgentHost {
         runtime_port: Arc<dyn RuntimePort>,
         device: Arc<dyn DevicePort>,
         events: Arc<dyn EventPort>,
-    ) -> Result<Arc<Self>, DomainError> {
+    ) -> Result<Arc<Self>, ToolError> {
         if let Err(error) = CatalogWrites::discard_interrupted_import(base) {
             eprintln!("harnessgeekd: cannot clear an interrupted skill import: {error}");
         }
@@ -110,14 +110,14 @@ impl AgentHost {
             .enable_all()
             .build()
             .map_err(|error| {
-                DomainError::os(
+                ToolError::os(
                     ErrorCode::InternalError,
                     "cannot start the agent reactor",
                     &error,
                 )
             })?;
         let http = crate::provider::http_client().map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "cannot build the HTTP client")
+            ToolError::new(ErrorCode::InternalError, "cannot build the HTTP client")
         })?;
         Ok(Arc::new(Self {
             base: base.to_path_buf(),
@@ -160,7 +160,7 @@ impl AgentHost {
         }
     }
 
-    pub fn permits_notice(&self, notice: &SessionNotification) -> Result<bool, DomainError> {
+    pub fn permits_notice(&self, notice: &SessionNotification) -> Result<bool, ToolError> {
         if !self.config.settings()?.notifications {
             return Ok(false);
         }
@@ -211,11 +211,11 @@ impl AgentHost {
             )
     }
 
-    pub(crate) fn providers_view(&self) -> Result<Value, DomainError> {
+    pub(crate) fn providers_view(&self) -> Result<Value, ToolError> {
         self.config.providers().map(|providers| masked(&providers))
     }
 
-    pub(crate) fn set_providers(&self, payload: &Value) -> Result<Value, DomainError> {
+    pub(crate) fn set_providers(&self, payload: &Value) -> Result<Value, ToolError> {
         let mut incoming = payload["providers"].clone();
         // A provider sent without a key keeps the stored one: the App never reads keys back.
         let stored = self.config.providers()?;
@@ -241,7 +241,7 @@ impl AgentHost {
             }
         }
         let providers: Providers = serde_json::from_value(incoming)
-            .map_err(|_| DomainError::invalid("providers are invalid"))?;
+            .map_err(|_| ToolError::invalid("providers are invalid"))?;
         self.config.save_providers(&providers)?;
         self.repair_model_references(&providers, &renames)?;
         Ok(json!({"saved": true}))
@@ -254,7 +254,7 @@ impl AgentHost {
         &self,
         providers: &Providers,
         renames: &HashMap<String, String>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let repaired = |reference: &Option<String>| -> Option<String> {
             let (provider, model) = reference.as_deref()?.split_once('/')?;
             let provider = renames.get(provider).map_or(provider, String::as_str);
@@ -290,14 +290,14 @@ impl AgentHost {
 
     /// The models a provider offers, read from its list endpoint with the key given, or else the
     /// one stored for the provider `name`. A failure is answered with its class and message.
-    pub(crate) fn list_models(&self, payload: &Value) -> Result<Value, DomainError> {
+    pub(crate) fn list_models(&self, payload: &Value) -> Result<Value, ToolError> {
         let protocol: crate::settings::Protocol =
             serde_json::from_value(payload["protocol"].clone())
-                .map_err(|_| DomainError::invalid("protocol is invalid"))?;
+                .map_err(|_| ToolError::invalid("protocol is invalid"))?;
         let base_url = payload["base_url"]
             .as_str()
             .filter(|url| !url.trim().is_empty())
-            .ok_or_else(|| DomainError::invalid("base_url is required"))?;
+            .ok_or_else(|| ToolError::invalid("base_url is required"))?;
         let api_key = match payload["api_key"].as_str().filter(|key| !key.is_empty()) {
             Some(key) => key.to_owned(),
             None => {
@@ -308,7 +308,7 @@ impl AgentHost {
                     .into_iter()
                     .find(|provider| provider.name == name)
                     .map(|provider| provider.api_key)
-                    .ok_or_else(|| DomainError::invalid("an API key is required"))?
+                    .ok_or_else(|| ToolError::invalid("an API key is required"))?
             }
         };
         // The timer is made inside the reactor, which it needs.
@@ -357,7 +357,7 @@ impl AgentHost {
         })
     }
 
-    pub(crate) fn skills_view(&self) -> Result<Value, DomainError> {
+    pub(crate) fn skills_view(&self) -> Result<Value, ToolError> {
         let settings = self.config.settings()?;
         let (skills, problems) = catalog::skills(&[
             (self.base.join("skills"), SkillSource::User),

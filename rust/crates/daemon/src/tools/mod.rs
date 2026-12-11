@@ -17,18 +17,22 @@ use contract::{
     NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload,
     TaskControlCall, VisualCall, tool_schema::decode_tool_call,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::Read,
     process::{Command, Stdio},
     thread,
+    sync::{RwLock, atomic::{AtomicBool, Ordering}},
     time::{Duration, Instant},
 };
 
 /// The largest frame on the link to the App.
 pub(crate) const FRAME_LIMIT: usize = 262_144;
+const TASKS_FILE: &str = "tasks.json";
+const AUTOMATIONS_FILE: &str = "automations.json";
+pub(crate) const STATE_CORRUPT: &str = "backend data is corrupt";
 
 pub(crate) struct Tools {
     base: std::path::PathBuf,
@@ -36,9 +40,11 @@ pub(crate) struct Tools {
     /// The jar whose hierarchy child reads the screen.
     framework_jar: std::path::PathBuf,
     pub(crate) screen: visual::Screen,
-    status: ContextStatus,
+    sdk_int: u32,
     notifications: android::Notifications,
     tasks: std::sync::Arc<tasks::Tasks>,
+    resetting: AtomicBool,
+    calls: RwLock<()>,
     /// Set once a command's cleanup could not be verified: no further command starts.
     unclean: std::sync::atomic::AtomicBool,
     pub(crate) automations: automation::Automations,
@@ -46,30 +52,34 @@ pub(crate) struct Tools {
 }
 
 /// Starts an agent run with a prompt, for an automation's agent step.
-pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<(), DomainError> + Send + Sync;
+pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<(), ToolError> + Send + Sync;
 
 impl Tools {
     pub(crate) fn new(
         base: std::path::PathBuf,
         helper: HelperPort,
         framework_jar: std::path::PathBuf,
-        status: ContextStatus,
+        sdk_int: u32,
         changed: Box<dyn Fn() + Send + Sync>,
         start_agent: Box<StartAgent>,
         reactor: tokio::runtime::Handle,
-    ) -> Self {
-        Self {
-            tasks: std::sync::Arc::new(tasks::Tasks::open(&base, changed)),
-            unclean: std::sync::atomic::AtomicBool::new(false),
-            automations: automation::Automations::open(&base, reactor),
+    ) -> Result<Self, ToolError> {
+        let tasks = tasks::Tasks::open(&base, changed)?;
+        let automations = automation::Automations::open(&base, reactor)?;
+        Ok(Self {
+            tasks: std::sync::Arc::new(tasks),
+            resetting: AtomicBool::new(false),
+            calls: RwLock::new(()),
+            unclean: AtomicBool::new(false),
+            automations,
             start_agent,
             base,
             framework_jar,
             screen: visual::Screen::default(),
             helper,
-            status,
+            sdk_int,
             notifications: android::Notifications::default(),
-        }
+        })
     }
 
     pub(crate) fn base(&self) -> &std::path::Path {
@@ -93,8 +103,8 @@ impl Tools {
         self.automations.close_if_idle(|| !self.tasks.running() && confirm())
     }
 
-    pub(crate) fn status(&self) -> &ContextStatus {
-        &self.status
+    pub(crate) fn status(&self) -> ContextStatus {
+        context::status(self.sdk_int, self.automations.host_generation())
     }
 
     pub(crate) fn call(
@@ -103,12 +113,20 @@ impl Tools {
         action: &str,
         input: Value,
     ) -> Result<Value, PublicError> {
+        let unavailable = || PublicError::new(ErrorCode::HostTransitionPending, format!("{tool}.{action}"));
+        if self.resetting.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let _active = self.calls.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.resetting.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
         self.dispatch(decode_tool_call(tool, action, input)?)
             .map_err(|error| public_error(&error, &format!("{tool}.{action}")))
     }
 
-    fn dispatch(self: &std::sync::Arc<Self>, payload: PublicPayload) -> Result<Value, DomainError> {
-        let task_not_found = || DomainError::new(ErrorCode::NotFound, "Task not found");
+    fn dispatch(self: &std::sync::Arc<Self>, payload: PublicPayload) -> Result<Value, ToolError> {
+        let task_not_found = || ToolError::new(ErrorCode::NotFound, "Task not found");
         match payload {
             PublicPayload::Context {
                 call: ContextCall::Status(_),
@@ -193,9 +211,58 @@ impl Tools {
             },
         }
     }
+
+    /// Stops admission and drains existing calls before the host discards this store.
+    pub(crate) fn stop_for_reset(&self) -> Result<(), ToolError> {
+        self.resetting.store(true, Ordering::Release);
+        self.automations.set_closing(true);
+        self.tasks.cancel_all();
+        drop(self.calls.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+        self.tasks.cancel_all();
+        let stopped = self.tasks.wait_until_settled().and_then(|()| {
+            if self.unclean.load(Ordering::Acquire) {
+                return Err(ToolError::new(ErrorCode::CancelFailed, "command process cleanup is unverified"));
+            }
+            Ok(())
+        });
+        if stopped.is_err() {
+            self.automations.set_closing(false);
+            self.resetting.store(false, Ordering::Release);
+        }
+        stopped
+    }
 }
 
-pub(crate) fn public_error(error: &DomainError, operation: &str) -> PublicError {
+fn read_state<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>, ToolError> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| ToolError {
+                peer_reason: Some(format!("{}: {error}", path.display())),
+                ..ToolError::new(ErrorCode::IoError, STATE_CORRUPT)
+            }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ToolError::os(ErrorCode::IoError, "cannot read backend data", &error)),
+    }
+}
+
+pub(crate) fn clear_state(base: &std::path::Path) -> Result<(), ToolError> {
+    let failed = |error| ToolError::os(ErrorCode::IoError, "cannot remove backend data", &error);
+    for file in [TASKS_FILE, AUTOMATIONS_FILE] {
+        remove_absent(std::fs::remove_file(base.join(file))).map_err(failed)?;
+    }
+    remove_absent(std::fs::remove_dir_all(base.join("tmp"))).map_err(failed)?;
+    common::sync_directory(base).map_err(failed)
+}
+
+fn remove_absent(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+pub(crate) fn public_error(error: &ToolError, operation: &str) -> PublicError {
     let mut details = BTreeMap::from([(
         "reason".to_owned(),
         ErrorDetailValue::String(error.reason.to_owned()),
@@ -239,8 +306,8 @@ pub(crate) fn spawn(
     timeout: Duration,
     limit: u64,
     into: Option<&std::fs::File>,
-) -> Result<Ran, DomainError> {
-    let failed = |reason| DomainError::new(ErrorCode::IoError, reason);
+) -> Result<Ran, ToolError> {
+    let failed = |reason| ToolError::new(ErrorCode::IoError, reason);
     let stdout = match into {
         Some(file) => Stdio::from(
             file.try_clone()
@@ -255,7 +322,7 @@ pub(crate) fn spawn(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot start a system program", &error)
+            ToolError::os(ErrorCode::IoError, "cannot start a system program", &error)
         })?;
     let capture = |pipe: Option<Box<dyn Read + Send>>| {
         thread::spawn(move || {
@@ -289,7 +356,7 @@ pub(crate) fn spawn(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "a system program did not finish in time",
             ));
@@ -312,7 +379,7 @@ pub(crate) fn spawn(
         None => stdout.len() as u64,
     };
     if written > limit {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "a system program's output exceeds its bound",
         ));
@@ -330,10 +397,10 @@ fn run(
     arguments: &[&str],
     timeout: Duration,
     limit: u64,
-) -> Result<Vec<u8>, DomainError> {
+) -> Result<Vec<u8>, ToolError> {
     let ran = spawn(program, arguments, timeout, limit, None)?;
     if !ran.status.success() {
-        let mut error = DomainError::new(ErrorCode::IoError, "a system program failed");
+        let mut error = ToolError::new(ErrorCode::IoError, "a system program failed");
         let said = String::from_utf8_lossy(&ran.stderr)
             .trim()
             .chars()
@@ -376,10 +443,10 @@ fn without_nulls(mut value: Value) -> Value {
 }
 
 /// Writes `bytes` to `path` through a synced sibling renamed over it, creating its directory.
-pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), DomainError> {
-    let failed = |error| DomainError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
+pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
+    let failed = |error| ToolError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
     let directory = path.parent().ok_or_else(|| {
-        DomainError::new(ErrorCode::InternalError, "a daemon file has no directory")
+        ToolError::new(ErrorCode::InternalError, "a daemon file has no directory")
     })?;
     std::fs::create_dir_all(directory).map_err(failed)?;
     common::atomic_write(path, bytes).map_err(failed)

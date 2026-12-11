@@ -4,7 +4,7 @@ use crate::{
 };
 use contract::{SESSION_NOTIFICATION, SessionNotification, SessionNotificationResult};
 use common::ModuleIdentity;
-use domain::DomainError;
+use contract::ToolError;
 use std::{
     sync::{Arc, mpsc},
     thread,
@@ -29,7 +29,7 @@ impl NoticeQueue {
     pub(crate) fn start(
         frontend: Arc<ReverseFrontend>,
         identity: ModuleIdentity,
-        permits: impl Fn(&SessionNotification) -> Result<bool, DomainError> + Send + 'static,
+        permits: impl Fn(&SessionNotification) -> Result<bool, ToolError> + Send + 'static,
     ) -> Self {
         let (queue, notices) = mpsc::sync_channel::<QueuedNotice>(QUEUE_CAPACITY);
         let worker = Arc::clone(&frontend);
@@ -73,8 +73,8 @@ impl NoticeQueue {
 fn deliver(
     frontend: &ReverseFrontend,
     notice: &SessionNotification,
-    permits: &impl Fn(&SessionNotification) -> Result<bool, DomainError>,
-) -> Result<(), DomainError> {
+    permits: &impl Fn(&SessionNotification) -> Result<bool, ToolError>,
+) -> Result<(), ToolError> {
     frontend.request::<SessionNotificationResult>(
         SESSION_NOTIFICATION,
         notice,
@@ -89,7 +89,7 @@ fn deliver(
     Ok(())
 }
 
-pub(crate) fn grant_frontend_permission(identity: ModuleIdentity) -> Result<(), DomainError> {
+pub(crate) fn grant_frontend_permission(identity: ModuleIdentity) -> Result<(), ToolError> {
     let args = grant_permission_args(identity);
     run_frontend_command("/system/bin/pm", &args)
 }

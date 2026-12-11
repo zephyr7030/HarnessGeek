@@ -7,7 +7,7 @@ use contract::{
     AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput,
     AndroidNotificationInput, AndroidPackageInput, ErrorCode, IntentExtraValue,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -32,7 +32,7 @@ const TEXT_MAX_BYTES: usize = 512;
 const ACTION_TITLE_MAX_BYTES: usize = 512;
 const ACTIONS_MAX: usize = 32;
 
-pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, DomainError> {
+pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, ToolError> {
     match call {
         AndroidCall::Package(input) => package(input),
         AndroidCall::Launch(input) => launch(tools, input),
@@ -42,7 +42,7 @@ pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, DomainErr
     }
 }
 
-fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
+fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
     match input {
         AndroidPackageInput::Inspect { package_name } => {
             package_name_valid(package_name)?;
@@ -50,7 +50,7 @@ fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
                 .into_iter()
                 .find(|package| package["package_name"] == package_name.as_str())
                 .ok_or_else(|| {
-                    DomainError::new(ErrorCode::NotFound, "package is absent for user 0")
+                    ToolError::new(ErrorCode::NotFound, "package is absent for user 0")
                 })?;
             Ok(json!({"operation": "inspect", "package": package}))
         }
@@ -60,7 +60,7 @@ fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
             limit,
         } => {
             if !(1..=200).contains(limit) {
-                return Err(DomainError::invalid("package list limit is out of range"));
+                return Err(ToolError::invalid("package list limit is out of range"));
             }
             if let Some(after) = after_package {
                 package_name_valid(after)?;
@@ -89,7 +89,7 @@ fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
         AndroidPackageInput::ForceStop { package_name } => {
             package_name_valid(package_name)?;
             if package_name == crate::build_identity().frontend_package {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "force-stop cannot target the running HarnessGeek package",
                 ));
             }
@@ -105,7 +105,7 @@ fn package(input: &AndroidPackageInput) -> Result<Value, DomainError> {
 }
 
 /// The user-0 packages as `{package_name, version_code, system}`, sorted by name.
-fn inventory(include_system: bool) -> Result<Vec<Value>, DomainError> {
+fn inventory(include_system: bool) -> Result<Vec<Value>, ToolError> {
     let mut packages = BTreeMap::new();
     let selectors: &[(&str, bool)] = if include_system {
         &[("-3", false), ("-s", true)]
@@ -127,7 +127,7 @@ fn inventory(include_system: bool) -> Result<Vec<Value>, DomainError> {
             PACKAGE_TIMEOUT,
             PACKAGE_LIST_MAX_BYTES,
         )?;
-        let malformed = || DomainError::new(ErrorCode::IoError, "the package list is malformed");
+        let malformed = || ToolError::new(ErrorCode::IoError, "the package list is malformed");
         for line in std::str::from_utf8(&output)
             .map_err(|_| malformed())?
             .lines()
@@ -146,7 +146,7 @@ fn inventory(include_system: bool) -> Result<Vec<Value>, DomainError> {
     Ok(packages.into_values().collect())
 }
 
-fn launch(tools: &Tools, input: &AndroidLaunchInput) -> Result<Value, DomainError> {
+fn launch(tools: &Tools, input: &AndroidLaunchInput) -> Result<Value, ToolError> {
     let (request, result, missing) = match input {
         AndroidLaunchInput::Package { package_name } => {
             package_name_valid(package_name)?;
@@ -186,9 +186,9 @@ fn launch(tools: &Tools, input: &AndroidLaunchInput) -> Result<Value, DomainErro
     Ok(result)
 }
 
-fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, DomainError> {
+fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, ToolError> {
     let mut request = serde_json::to_value(input).map_err(|_| {
-        DomainError::new(ErrorCode::InternalError, "intent request encoding failed")
+        ToolError::new(ErrorCode::InternalError, "intent request encoding failed")
     })?;
     let result = match input {
         AndroidIntentInput::View {
@@ -220,15 +220,15 @@ fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, DomainErro
             }
             let extras = extras.iter().flatten();
             if extras.clone().count() > EXTRAS_MAX_KEYS {
-                return Err(DomainError::invalid("intent extras exceed the key limit"));
+                return Err(ToolError::invalid("intent extras exceed the key limit"));
             }
             for (key, value) in extras {
                 if key.is_empty() || key.len() > EXTRA_KEY_MAX_BYTES {
-                    return Err(DomainError::invalid("intent extra key is out of bounds"));
+                    return Err(ToolError::invalid("intent extra key is out of bounds"));
                 }
                 if matches!(value, IntentExtraValue::String(text) if text.len() > EXTRA_STRING_MAX_BYTES)
                 {
-                    return Err(DomainError::invalid("intent extra string is out of bounds"));
+                    return Err(ToolError::invalid("intent extra string is out of bounds"));
                 }
             }
             request["operation"] = json!("start_explicit_activity");
@@ -244,7 +244,7 @@ fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, DomainErro
     Ok(result)
 }
 
-fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, DomainError> {
+fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, ToolError> {
     match input {
         AndroidClipboardInput::Read {} => {
             #[derive(Deserialize)]
@@ -254,10 +254,10 @@ fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, Doma
                 text: Option<String>,
             }
             let read: Read =
-                serde_json::from_value(tools.helper.clipboard("read", &json!({}), None)?)
+                serde_json::from_value(tools.helper.clipboard("read", &json!({}))?)
                     .map_err(|_| invalid_response())?;
             match read.text.filter(|text| !text.is_empty()) {
-                Some(text) if text.len() > CLIPBOARD_MAX_BYTES => Err(DomainError::new(
+                Some(text) if text.len() > CLIPBOARD_MAX_BYTES => Err(ToolError::new(
                     ErrorCode::ResourceLimit,
                     "clipboard text exceeds its bound",
                 )),
@@ -267,17 +267,17 @@ fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, Doma
         }
         AndroidClipboardInput::Write { text } => {
             if text.len() > CLIPBOARD_MAX_BYTES {
-                return Err(DomainError::invalid("clipboard text exceeds its bound"));
+                return Err(ToolError::invalid("clipboard text exceeds its bound"));
             }
             completed(
                 tools
                     .helper
-                    .clipboard("write", &json!({"text": text}), None),
+                    .clipboard("write", &json!({"text": text})),
             )?;
             Ok(json!({"operation": "write", "written": true}))
         }
         AndroidClipboardInput::Clear {} => {
-            completed(tools.helper.clipboard("clear", &json!({}), None))?;
+            completed(tools.helper.clipboard("clear", &json!({})))?;
             Ok(json!({"operation": "clear", "cleared": true}))
         }
     }
@@ -384,7 +384,7 @@ impl Notifications {
     }
 
     /// The notification `reference` names, as `(key, generation, created_ms)`.
-    fn resolve(&self, reference: &str, now: u64) -> Result<(String, u64, u64), DomainError> {
+    fn resolve(&self, reference: &str, now: u64) -> Result<(String, u64, u64), ToolError> {
         self.expire(now);
         if let Some(named) = lock(&self.live).get(reference) {
             return Ok((named.key.clone(), named.generation, named.created_ms));
@@ -392,7 +392,7 @@ impl Notifications {
         Err(if lock(&self.stale).contains_key(reference) {
             stale_reference()
         } else {
-            DomainError::new(
+            ToolError::new(
                 ErrorCode::NotFound,
                 "notification reference is unknown or expired",
             )
@@ -400,13 +400,13 @@ impl Notifications {
     }
 }
 
-fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value, DomainError> {
+fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value, ToolError> {
     let references = &tools.notifications;
     let now = now_ms();
     match input {
         AndroidNotificationInput::List { limit } => {
             if !(1..=100).contains(limit) {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "notification list limit is out of range",
                 ));
             }
@@ -472,7 +472,7 @@ fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value
             action_index,
         } => {
             if *action_index > 31 {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "notification action index is out of range",
                 ));
             }
@@ -498,7 +498,7 @@ fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value
 }
 
 /// Sends one notification action; a notification gone since retires its reference.
-fn act(tools: &Tools, reference: &str, request: Value) -> Result<(), DomainError> {
+fn act(tools: &Tools, reference: &str, request: Value) -> Result<(), ToolError> {
     completed(tools.helper.request(HelperFamily::Notifications, request)).inspect_err(|error| {
         if error.code == ErrorCode::StaleReference {
             tools.notifications.retire(reference);
@@ -506,7 +506,7 @@ fn act(tools: &Tools, reference: &str, request: Value) -> Result<(), DomainError
     })
 }
 
-fn snapshot(tools: &Tools) -> Result<Vec<Posted>, DomainError> {
+fn snapshot(tools: &Tools) -> Result<Vec<Posted>, ToolError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Snapshot {
@@ -518,7 +518,7 @@ fn snapshot(tools: &Tools) -> Result<Vec<Posted>, DomainError> {
     )?)
     .map_err(|_| invalid_response())?;
     if snapshot.notifications.len() > REF_LIMIT {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "notification snapshot exceeds its bound",
         ));
@@ -562,14 +562,14 @@ fn bounded(value: Option<&str>, max_bytes: usize) -> Option<&str> {
     Some(&value[..end])
 }
 
-fn completed(result: Result<Value, DomainError>) -> Result<(), DomainError> {
+fn completed(result: Result<Value, ToolError>) -> Result<(), ToolError> {
     if result? != json!({"completed": true}) {
         return Err(invalid_response());
     }
     Ok(())
 }
 
-fn package_name_valid(value: &str) -> Result<(), DomainError> {
+fn package_name_valid(value: &str) -> Result<(), ToolError> {
     let valid = !value.is_empty()
         && value.len() <= PACKAGE_NAME_MAX_BYTES
         && value
@@ -577,29 +577,29 @@ fn package_name_valid(value: &str) -> Result<(), DomainError> {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
     valid
         .then_some(())
-        .ok_or_else(|| DomainError::invalid("package name is not a valid Android package name"))
+        .ok_or_else(|| ToolError::invalid("package name is not a valid Android package name"))
 }
 
-fn class_name_valid(value: &str) -> Result<(), DomainError> {
+fn class_name_valid(value: &str) -> Result<(), ToolError> {
     if value.is_empty() || value.len() > CLASS_NAME_MAX_BYTES || value.contains('\0') {
-        return Err(DomainError::invalid("class name is out of bounds"));
+        return Err(ToolError::invalid("class name is out of bounds"));
     }
     Ok(())
 }
 
-fn uri_valid(value: &str) -> Result<(), DomainError> {
+fn uri_valid(value: &str) -> Result<(), ToolError> {
     if value.len() > URI_MAX_BYTES || value.contains('\0') {
-        return Err(DomainError::invalid("URI is out of bounds"));
+        return Err(ToolError::invalid("URI is out of bounds"));
     }
     Ok(())
 }
 
-fn invalid_response() -> DomainError {
-    DomainError::new(ErrorCode::IoError, "framework helper response is invalid")
+fn invalid_response() -> ToolError {
+    ToolError::new(ErrorCode::IoError, "framework helper response is invalid")
 }
 
-fn stale_reference() -> DomainError {
-    DomainError::new(ErrorCode::StaleReference, "notification reference is stale")
+fn stale_reference() -> ToolError {
+    ToolError::new(ErrorCode::StaleReference, "notification reference is stale")
 }
 
 fn now_ms() -> u64 {

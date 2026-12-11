@@ -17,7 +17,7 @@ use contract::{
     DAEMON_ROLE, DaemonHello, ErrorCode, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello,
     FrontendVisibility, LINK_PROTOCOL_VERSION, LinkFrame, UuidV4,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -112,7 +112,7 @@ impl Pusher {
             .is_some()
     }
 
-    pub(crate) fn wait_for_connection(&self, deadline: Instant) -> Result<(), DomainError> {
+    pub(crate) fn wait_for_connection(&self, deadline: Instant) -> Result<(), ToolError> {
         let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let (queue, _) = self
             .connected
@@ -123,7 +123,7 @@ impl Pusher {
             )
             .unwrap_or_else(PoisonError::into_inner);
         if queue.is_none() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "frontend did not connect for a reverse request",
             ));
@@ -138,16 +138,16 @@ impl Pusher {
         operation: &str,
         payload: Value,
         deadline: Instant,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let connection = queue.as_ref().ok_or_else(|| {
-            DomainError::new(
+            ToolError::new(
                 ErrorCode::IoError,
                 "frontend disconnected before a reverse request",
             )
         })?;
         if Instant::now() >= deadline {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "reverse request deadline elapsed",
             ));
@@ -161,7 +161,7 @@ impl Pusher {
         {
             let mut pending = waiters.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.len() >= MAX_REVERSE_REQUESTS {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::ResourceLimit,
                     "reverse request slots are full",
                 ));
@@ -182,7 +182,7 @@ impl Pusher {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&id);
             *queue = None;
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "frontend cannot receive a reverse request",
             ));
@@ -195,11 +195,11 @@ impl Pusher {
             .remove(&id);
         match result {
             Ok(value) => Ok(value),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(DomainError::new(
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(ToolError::new(
                 ErrorCode::Timeout,
                 "frontend did not answer a reverse request",
             )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(DomainError::new(
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ToolError::new(
                 ErrorCode::IoError,
                 "frontend disconnected during a reverse request",
             )),
@@ -315,7 +315,7 @@ impl Drop for FrontendRequest {
 pub type Handler = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
 
 /// The response payload of a refused request.
-pub fn error_payload(error: &DomainError) -> Value {
+pub fn error_payload(error: &ToolError) -> Value {
     let mut body = json!({"code": error.code, "reason": error.reason});
     if let Some(peer) = &error.peer_reason {
         body["peer_reason"] = Value::from(peer.clone());
@@ -329,12 +329,12 @@ pub(crate) fn serve(
     identity: &ModuleIdentity,
     handler: Handler,
     pusher: &Pusher,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     // Any App can bind the abstract name while the frontend is not running, so the peer is
     // authenticated before this daemon tells it anything.
     let expected_uid = fs::metadata(identity.frontend_data())
         .map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::NotFound,
                 "frontend package data directory is missing",
                 &error,
@@ -342,14 +342,14 @@ pub(crate) fn serve(
         })?
         .uid();
     let peer = peer_uid(&stream).map_err(|error| {
-        DomainError::os(
+        ToolError::os(
             ErrorCode::IoError,
             "cannot authenticate frontend socket",
             &error,
         )
     })?;
     if peer != expected_uid {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::PermissionDenied,
             "frontend socket peer is not the frontend package",
         ));
@@ -357,7 +357,7 @@ pub(crate) fn serve(
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot bound frontend handshake",
                 &error,
@@ -366,7 +366,7 @@ pub(crate) fn serve(
     stream
         .set_write_timeout(Some(WRITE_TIMEOUT))
         .map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot bound frontend writes", &error)
+            ToolError::os(ErrorCode::IoError, "cannot bound frontend writes", &error)
         })?;
     send_json(
         &mut stream,
@@ -383,25 +383,25 @@ pub(crate) fn serve(
         || hello.role != FRONTEND_ROLE
         || hello.package != identity.frontend_package
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ProtocolIncompatible,
             "frontend hello does not match this module",
         ));
     }
     stream.set_read_timeout(None).map_err(|error| {
-        DomainError::os(
+        ToolError::os(
             ErrorCode::IoError,
             "cannot clear frontend handshake timeout",
             &error,
         )
     })?;
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|error| {
-        DomainError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
+        ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
     })?));
     let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
     let event_writer = Arc::clone(&writer);
     let shutdown = stream.try_clone().map_err(|error| {
-        DomainError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
+        ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
     })?;
     let waiters = Arc::new(ReverseWaiters::default());
     *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outgoing {
@@ -435,7 +435,7 @@ fn serve_requests(
     handler: Handler,
     frontend: &Arc<Mutex<FrontendActivity>>,
     waiters: &ReverseWaiters,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let in_flight = Arc::new(AtomicUsize::new(0));
     loop {
         let (id, operation, payload) = match receive_json(stream)? {
@@ -455,7 +455,7 @@ fn serve_requests(
                 continue;
             }
             _ => {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::ProtocolIncompatible,
                     "unexpected frame from frontend",
                 ));
@@ -475,7 +475,7 @@ fn serve_requests(
                         state.set_visible(report.visible);
                         json!({})
                     }
-                    Err(_) => error_payload(&DomainError::invalid("invalid frontend visibility")),
+                    Err(_) => error_payload(&ToolError::invalid("invalid frontend visibility")),
                 }
             };
             respond(writer, id, result);
@@ -486,7 +486,7 @@ fn serve_requests(
             respond(
                 writer,
                 id,
-                error_payload(&DomainError::new(
+                error_payload(&ToolError::new(
                     ErrorCode::ResourceLimit,
                     "frontend request slots are full",
                 )),
@@ -512,7 +512,7 @@ fn serve_requests(
 }
 
 fn idle_shutdown_error() -> Value {
-    error_payload(&DomainError::new(
+    error_payload(&ToolError::new(
         ErrorCode::CapabilityUnavailable,
         "daemon is ending its idle instance",
     ))
@@ -526,7 +526,7 @@ fn respond(writer: &Mutex<UnixStream>, id: u64, payload: Value) {
     if let Err(error) = send_json(&mut stream, &LinkFrame::Response { id, payload })
         && error.code == ErrorCode::ResourceLimit
     {
-        let payload = error_payload(&DomainError::new(
+        let payload = error_payload(&ToolError::new(
             ErrorCode::ResourceLimit,
             "the answer is larger than a link frame",
         ));

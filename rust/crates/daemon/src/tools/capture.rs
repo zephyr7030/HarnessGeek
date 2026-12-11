@@ -2,9 +2,9 @@
 //! `read` (like `packet.decode` of a capture) reads such a file back.
 
 use super::{Tools, network::decode_packet, tasks::Control};
-use crate::network::{CaptureActivation, CaptureBackend, CaptureStep, MagiskCaptureBackend};
+use crate::network::{CaptureActivation, CaptureBackend, CaptureStep, MagiskCaptureBackend, PCAP_SNAPLEN};
 use contract::{ErrorCode, FileTarget, FileTargetType, MotherTool, PacketProtocol, PacketSummary};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -17,7 +17,6 @@ const MAX_PACKETS: u64 = 1_000_000;
 const MAX_BYTES: u64 = 268_435_456;
 const MAX_DURATION_MS: u64 = 3_600_000;
 const MAX_READ_PACKETS: u32 = 5_000;
-const SNAPLEN: u32 = 65_535;
 const MAGIC: u32 = 0xa1b2_c3d4;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
@@ -33,30 +32,30 @@ pub(super) fn start(
     filter: Option<String>,
     limits: Limits,
     persist_to: Option<FileTarget>,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     let named = |value: &str| !value.is_empty() && !value.contains('\0');
     if !named(&interface) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture start interface is out of bounds",
         ));
     }
     if filter.as_deref().is_some_and(|filter| !named(filter)) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture start filter is out of bounds",
         ));
     }
     if !(1..=MAX_PACKETS).contains(&limits.max_packets) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture start max_packets is out of bounds",
         ));
     }
     if !(1..=MAX_BYTES).contains(&limits.max_bytes) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture start max_bytes is out of bounds",
         ));
     }
     if !(1..=MAX_DURATION_MS).contains(&limits.max_duration_ms) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture start max_duration_ms is out of bounds",
         ));
     }
@@ -88,8 +87,8 @@ fn capture(
     limits: &Limits,
     persist_to: Option<FileTarget>,
     control: &Control,
-) -> Result<Value, DomainError> {
-    let device_failure = |reason| DomainError::new(ErrorCode::CaptureFailed, reason);
+) -> Result<Value, ToolError> {
+    let device_failure = |reason| ToolError::new(ErrorCode::CaptureFailed, reason);
     let mut device = MagiskCaptureBackend
         .open(interface, filter)
         .map_err(|_| device_failure("capture device cannot be opened"))?;
@@ -98,7 +97,7 @@ fn capture(
         let link_type = match device.activate() {
             Ok(CaptureActivation::Active(link_type)) => link_type,
             Ok(CaptureActivation::NoPcapLinkType) => {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::Unsupported,
                     "capture interface link type has no classic-PCAP representation",
                 ));
@@ -111,7 +110,7 @@ fn capture(
             [2, 0, 4, 0],
             [0; 4],
             [0; 4],
-            SNAPLEN.to_le_bytes(),
+            PCAP_SNAPLEN.to_le_bytes(),
             link_type.to_le_bytes(),
         ] {
             stream.extend_from_slice(&field);
@@ -120,7 +119,7 @@ fn capture(
         loop {
             if control.cancelled() {
                 device.break_loop();
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::Cancelled,
                     "the capture was cancelled",
                 ));
@@ -142,7 +141,7 @@ fn capture(
                     if bytes + packet.len() as u64 > limits.max_bytes {
                         return Ok((stream, packets, bytes));
                     }
-                    let kept = &packet[..packet.len().min(SNAPLEN as usize)];
+                    let kept = &packet[..packet.len().min(PCAP_SNAPLEN as usize)];
                     for field in [seconds, microseconds, kept.len() as u32, original_len] {
                         stream.extend_from_slice(&field.to_le_bytes());
                     }
@@ -160,11 +159,11 @@ fn capture(
     })();
     let closed = device.close();
     let (stream, packets, bytes) = captured?;
-    closed.map_err(|_| DomainError::new(ErrorCode::IoError, "capture device cannot be closed"))?;
+    closed.map_err(|_| ToolError::new(ErrorCode::IoError, "capture device cannot be closed"))?;
     let destination = match persist_to {
         Some(target) => {
             if target.target_type != FileTargetType::Path || !target.value.starts_with('/') {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "network.capture persist_to requires a path target",
                 ));
             }
@@ -172,7 +171,7 @@ fn capture(
             target
         }
         None => {
-            let path = base.join("tmp/outputs").join(format!("{capture_id}.pcap"));
+            let path = super::artifacts::outputs(base).join(format!("{capture_id}.pcap"));
             super::write_atomically(&path, &stream)?;
             FileTarget {
                 target_type: FileTargetType::Path,
@@ -190,7 +189,7 @@ fn capture(
 }
 
 /// Stops a running capture and returns what it captured.
-pub(super) fn stop(tools: &Tools, capture_id: &str) -> Result<Value, DomainError> {
+pub(super) fn stop(tools: &Tools, capture_id: &str) -> Result<Value, ToolError> {
     let deadline = Instant::now() + STOP_WAIT;
     let mut asked = false;
     loop {
@@ -199,7 +198,7 @@ pub(super) fn stop(tools: &Tools, capture_id: &str) -> Result<Value, DomainError
             .get(capture_id)
             .filter(|task| task["tool"] == "network" && task["action"] == "capture")
             .ok_or_else(|| {
-                DomainError::new(
+                ToolError::new(
                     ErrorCode::NotFound,
                     "capture identity is not a capture Task",
                 )
@@ -215,7 +214,7 @@ pub(super) fn stop(tools: &Tools, capture_id: &str) -> Result<Value, DomainError
                 .as_str()
                 .and_then(|code| serde_json::from_value(json!(code)).ok())
                 .unwrap_or(ErrorCode::CaptureFailed);
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 code,
                 "network capture has no retained result",
             ));
@@ -225,7 +224,7 @@ pub(super) fn stop(tools: &Tools, capture_id: &str) -> Result<Value, DomainError
             asked = true;
         }
         if Instant::now() >= deadline {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Timeout,
                 "network capture did not settle inside the stop bound",
             ));
@@ -243,9 +242,9 @@ pub(super) struct Record {
 }
 
 /// The records of a whole capture file; a cut record is a damaged file, not a short one.
-pub(super) fn records(target: &FileTarget) -> Result<Vec<Record>, DomainError> {
+pub(super) fn records(target: &FileTarget) -> Result<Vec<Record>, ToolError> {
     if target.target_type != FileTargetType::Path {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::CapabilityUnavailable,
             "the daemon has no content-resolver capability for a capture file",
         ));
@@ -259,9 +258,9 @@ pub(super) fn records(target: &FileTarget) -> Result<Vec<Record>, DomainError> {
             } else {
                 ErrorCode::IoError
             };
-            DomainError::os(code, "output file I/O failed", &error)
+            ToolError::os(code, "output file I/O failed", &error)
         })?;
-    let damaged = |reason| DomainError::new(ErrorCode::CaptureFailed, reason);
+    let damaged = |reason| ToolError::new(ErrorCode::CaptureFailed, reason);
     let word =
         |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
     if bytes.len() < 24 || word(0) != MAGIC {
@@ -293,9 +292,9 @@ pub(super) fn read(
     offset_packet: u64,
     max_packets: u32,
     include_payload: bool,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     if !(1..=MAX_READ_PACKETS).contains(&max_packets) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.capture read max_packets is out of bounds",
         ));
     }
@@ -328,7 +327,7 @@ pub(super) fn read(
             .is_ok_and(|bytes| bytes.len() + 1_024 <= super::FRAME_LIMIT)
     };
     if !fits(0) {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "network.capture read result exceeds the protocol frame limit",
         ));

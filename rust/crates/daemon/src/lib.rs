@@ -1,7 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use contract::{CapabilityState, ErrorCode, UuidV4};
-use domain::DomainError;
+use contract::{CapabilityState, ErrorCode};
+use contract::ToolError;
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
@@ -154,220 +154,6 @@ pub fn helper_family_facts(
 }
 /// The bound on one IPC frame; a frontend reply carries at most one bounded public result.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
-pub const PACKAGE_PRIMITIVE_TIMEOUT_MS: u64 = 15_000;
-pub const PACKAGE_PRIMITIVE_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum MagiskPrimitiveFamily {
-    Process,
-    Filesystem,
-    NetworkCapture,
-    NetworkInjection,
-    VisualCapture,
-    Input,
-    Package,
-    PrivilegedAndroid,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MagiskExecutorFence {
-    pub runtime_epoch: UuidV4,
-    pub host_generation: u64,
-    pub runtime_instance_id: UuidV4,
-    pub source_generation: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MagiskExecutorHandle {
-    fence: MagiskExecutorFence,
-    helper_generation: Option<u64>,
-}
-
-impl MagiskExecutorHandle {
-    pub fn new(
-        fence: MagiskExecutorFence,
-        helper_generation: Option<u64>,
-    ) -> Result<Self, DomainError> {
-        if fence.host_generation == 0
-            || fence.source_generation == 0
-            || helper_generation == Some(0)
-        {
-            return Err(DomainError::invalid(
-                "invalid Magisk executor generation fence",
-            ));
-        }
-        Ok(Self {
-            fence,
-            helper_generation,
-        })
-    }
-
-    pub fn authorize(
-        &self,
-        expected: &MagiskExecutorFence,
-        family: MagiskPrimitiveFamily,
-    ) -> Result<(), DomainError> {
-        if &self.fence != expected {
-            return Err(DomainError::new(
-                ErrorCode::StaleAuthority,
-                "Magisk primitive fence is stale",
-            ));
-        }
-        if family == MagiskPrimitiveFamily::PrivilegedAndroid && self.helper_generation.is_none() {
-            return Err(DomainError::new(
-                ErrorCode::CapabilityUnavailable,
-                "Magisk framework helper is unavailable",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn without_helper(&self) -> Self {
-        Self {
-            fence: self.fence.clone(),
-            helper_generation: None,
-        }
-    }
-
-    pub fn fence(&self) -> &MagiskExecutorFence {
-        &self.fence
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PackageListKind {
-    ThirdParty,
-    System,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PrimitiveProcessPlan {
-    program: &'static str,
-    arguments: Vec<String>,
-    family: MagiskPrimitiveFamily,
-    fixed_timeout_ms: Option<u64>,
-    fixed_output_bytes: Option<usize>,
-}
-
-impl PrimitiveProcessPlan {
-    pub fn root_shell(command: String) -> Result<Self, DomainError> {
-        if command.is_empty() || command.contains('\0') {
-            return Err(DomainError::invalid("invalid root command"));
-        }
-        Ok(Self {
-            program: "/system/bin/sh",
-            arguments: vec!["-c".to_owned(), command],
-            family: MagiskPrimitiveFamily::Process,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        })
-    }
-
-    pub fn screen_capture() -> Self {
-        Self {
-            program: "/system/bin/screencap",
-            arguments: Vec::new(),
-            family: MagiskPrimitiveFamily::VisualCapture,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        }
-    }
-
-    pub fn input(arguments: Vec<String>) -> Result<Self, DomainError> {
-        if arguments.is_empty()
-            || arguments.len() > 16
-            || arguments
-                .iter()
-                .any(|value| value.is_empty() || value.len() > 4_096 || value.contains('\0'))
-        {
-            return Err(DomainError::invalid("invalid input primitive arguments"));
-        }
-        Ok(Self {
-            program: "/system/bin/input",
-            arguments,
-            family: MagiskPrimitiveFamily::Input,
-            fixed_timeout_ms: None,
-            fixed_output_bytes: None,
-        })
-    }
-
-    pub fn package_list(kind: PackageListKind) -> Self {
-        let selector = match kind {
-            PackageListKind::ThirdParty => "-3",
-            PackageListKind::System => "-s",
-        };
-        Self {
-            program: "/system/bin/cmd",
-            arguments: [
-                "package",
-                "list",
-                "packages",
-                selector,
-                "--show-versioncode",
-                "--user",
-                "0",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            family: MagiskPrimitiveFamily::Package,
-            fixed_timeout_ms: Some(PACKAGE_PRIMITIVE_TIMEOUT_MS),
-            fixed_output_bytes: Some(PACKAGE_PRIMITIVE_OUTPUT_BYTES),
-        }
-    }
-
-    pub fn package_force_stop(package_name: String) -> Result<Self, DomainError> {
-        if !valid_package_name(&package_name) {
-            return Err(DomainError::invalid("invalid package name"));
-        }
-        Ok(Self {
-            program: "/system/bin/am",
-            arguments: vec![
-                "force-stop".to_owned(),
-                "--user".to_owned(),
-                "0".to_owned(),
-                package_name,
-            ],
-            family: MagiskPrimitiveFamily::Package,
-            fixed_timeout_ms: Some(PACKAGE_PRIMITIVE_TIMEOUT_MS),
-            fixed_output_bytes: Some(PACKAGE_PRIMITIVE_OUTPUT_BYTES),
-        })
-    }
-
-    pub const fn program(&self) -> &'static str {
-        self.program
-    }
-
-    pub fn arguments(&self) -> &[String] {
-        &self.arguments
-    }
-
-    pub const fn family(&self) -> MagiskPrimitiveFamily {
-        self.family
-    }
-
-    pub const fn fixed_timeout_ms(&self) -> Option<u64> {
-        self.fixed_timeout_ms
-    }
-
-    pub const fn fixed_output_bytes(&self) -> Option<usize> {
-        self.fixed_output_bytes
-    }
-}
-
-fn valid_package_name(value: &str) -> bool {
-    if value.is_empty() || value.len() > 255 || !value.contains('.') {
-        return false;
-    }
-    value.split('.').all(|segment| {
-        let mut characters = segment.chars();
-        characters
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-            && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
-    })
-}
-
 pub use common::ModuleIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -384,12 +170,12 @@ impl ModuleObservation {
         &self,
         identity: &ModuleIdentity,
         expected_version_code: u64,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         self.presence(identity)?;
         if self.module_version_code != expected_version_code
             || self.daemon_version_code != expected_version_code
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::ProtocolIncompatible,
                 "Magisk backend version is incompatible",
             ));
@@ -400,9 +186,9 @@ impl ModuleObservation {
     /// Whether this daemon's module is installed, enabled and alone. Unlike [Self::readiness]
     /// it ignores versions, which are checked once at start (architecture.md §6): an update
     /// installed while the daemon runs applies after the reboot.
-    pub fn presence(&self, identity: &ModuleIdentity) -> Result<(), DomainError> {
+    pub fn presence(&self, identity: &ModuleIdentity) -> Result<(), ToolError> {
         if self.stable_present && self.debug_present {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::CapabilityUnavailable,
                 "stable and debug modules conflict",
             ));
@@ -413,7 +199,7 @@ impl ModuleObservation {
             self.debug_present
         };
         if !present || !self.enabled {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::CapabilityUnavailable,
                 "Magisk backend is not ready",
             ));
@@ -434,25 +220,11 @@ impl SourceGeneration {
         self.0
     }
 
-    pub fn advance(&mut self) -> Result<u64, DomainError> {
+    pub fn advance(&mut self) -> Result<u64, ToolError> {
         self.0 = self.0.checked_add(1).ok_or_else(|| {
-            DomainError::new(ErrorCode::ResourceLimit, "capability generation exhausted")
+            ToolError::new(ErrorCode::ResourceLimit, "capability generation exhausted")
         })?;
         Ok(self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct WakeAlarmProbe {
-    pub created: bool,
-    pub clock_read: bool,
-    pub armed: bool,
-    pub disarmed: bool,
-}
-
-impl WakeAlarmProbe {
-    pub const fn available(self) -> bool {
-        self.created && self.clock_read && self.armed && self.disarmed
     }
 }
 
@@ -478,15 +250,15 @@ pub struct HelperRegistry {
 }
 
 impl HelperRegistry {
-    pub fn new(sdk_int: u32, expected_generation: u64) -> Result<Self, DomainError> {
+    pub fn new(sdk_int: u32, expected_generation: u64) -> Result<Self, ToolError> {
         if !(33..=37).contains(&sdk_int) {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::CapabilityUnavailable,
                 "device SDK has no fixed framework helper",
             ));
         }
         if expected_generation == 0 {
-            return Err(DomainError::invalid("invalid framework helper generation"));
+            return Err(ToolError::invalid("invalid framework helper generation"));
         }
         Ok(Self {
             sdk_int,
@@ -499,13 +271,13 @@ impl HelperRegistry {
         framework_jar(module_root, self.sdk_int)
     }
 
-    pub fn accept_hello(&mut self, peer_uid: u32, hello: HelperHello) -> Result<(), DomainError> {
+    pub fn accept_hello(&mut self, peer_uid: u32, hello: HelperHello) -> Result<(), ToolError> {
         if peer_uid != 0
             || hello.protocol_version != PROTOCOL_VERSION
             || hello.sdk_int != self.sdk_int
             || hello.helper_generation != self.expected_generation
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::PermissionDenied,
                 "framework helper authentication failed",
             ));
@@ -527,13 +299,6 @@ impl HelperRegistry {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExecutionGuardState {
-    Clean,
-    Running,
-    CleanupUnverified,
-}
-
 pub mod network;
 
 #[cfg(unix)]
@@ -544,9 +309,6 @@ pub mod frontend;
 
 #[cfg(unix)]
 mod content;
-
-#[cfg(unix)]
-mod magisk_guard_recovery;
 
 #[cfg(unix)]
 mod magisk_host;
@@ -577,45 +339,29 @@ mod reverse_frontend;
 #[cfg(unix)]
 pub mod process;
 
-impl ExecutionGuardState {
-    pub fn observe_guard_death(&mut self) {
-        if *self == Self::Running {
-            *self = Self::CleanupUnverified;
-        }
-    }
-
-    pub fn observe_reboot(&mut self) {
-        *self = Self::Clean;
-    }
-
-    pub const fn blocks_admission(self) -> bool {
-        matches!(self, Self::CleanupUnverified)
-    }
-}
-
-/// Checks `cwd` before spawning `harnessgeek-exec-guard`, so a missing or non-directory working
+/// Checks `cwd` before starting the command guard, so a missing or non-directory working
 /// directory does not surface as a guard launch failure.
-pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), DomainError> {
+pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), ToolError> {
     match std::fs::metadata(cwd) {
         Ok(meta) if meta.is_dir() => Ok(()),
-        Ok(_) => Err(DomainError {
+        Ok(_) => Err(ToolError {
             code: ErrorCode::InvalidArgument,
             reason: "working directory is not a directory",
             os_error: None,
             peer_reason: Some(format!("working directory is not a directory: {}", cwd.display())),
         }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(DomainError {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(ToolError {
             code: ErrorCode::NotFound,
             reason: "working directory does not exist",
             os_error: error.raw_os_error(),
             peer_reason: Some(format!("working directory does not exist: {}", cwd.display())),
         }),
-        Err(error) => Err(DomainError {
+        Err(error) => Err(ToolError {
             peer_reason: Some(format!(
                 "cannot access working directory {}: {error}",
                 cwd.display()
             )),
-            ..DomainError::os(
+            ..ToolError::os(
                 ErrorCode::ExecutionFailed,
                 "cannot access working directory",
                 &error,
@@ -664,13 +410,13 @@ mod b7_tests {
 /// Explains a helper `NOT_FOUND` on `android.launch` by naming the missing package or component.
 pub fn explain_launch_error(
     input: &contract::AndroidLaunchInput,
-    error: DomainError,
-) -> DomainError {
+    error: ToolError,
+) -> ToolError {
     if error.code != ErrorCode::NotFound {
         return error;
     }
     match input {
-        contract::AndroidLaunchInput::Package { package_name } => DomainError {
+        contract::AndroidLaunchInput::Package { package_name } => ToolError {
             code: ErrorCode::NotFound,
             reason: "package is not installed or has no launchable activity",
             os_error: error.os_error,
@@ -679,7 +425,7 @@ pub fn explain_launch_error(
         contract::AndroidLaunchInput::Component {
             package_name,
             class_name,
-        } => DomainError {
+        } => ToolError {
             code: ErrorCode::NotFound,
             reason: "package or activity is not installed",
             os_error: error.os_error,
@@ -734,11 +480,11 @@ mod v4_tests {
 mod b8_tests {
     use super::explain_launch_error;
     use contract::{AndroidLaunchInput, ErrorCode};
-    use domain::DomainError;
+    use contract::ToolError;
 
     #[test]
     fn b8_missing_package_launch_reports_uninstalled_and_package_name() {
-        let generic = DomainError::new(ErrorCode::NotFound, "framework helper operation failed");
+        let generic = ToolError::new(ErrorCode::NotFound, "framework helper operation failed");
         let pkg = explain_launch_error(
             &AndroidLaunchInput::Package {
                 package_name: "com.example.missing".to_owned(),
@@ -771,7 +517,7 @@ mod b8_tests {
             &AndroidLaunchInput::Package {
                 package_name: "com.example.denied".to_owned(),
             },
-            DomainError::new(ErrorCode::PermissionDenied, "framework helper operation failed"),
+            ToolError::new(ErrorCode::PermissionDenied, "framework helper operation failed"),
         );
         assert_eq!(denied.code, ErrorCode::PermissionDenied);
         assert_eq!(denied.reason, "framework helper operation failed");

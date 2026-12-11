@@ -2,7 +2,7 @@
 //! `config/providers.json`). Every default lives here and nowhere else.
 
 use contract::ErrorCode;
-use domain::DomainError;
+use contract::ToolError;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -164,8 +164,8 @@ impl Providers {
         })
     }
 
-    pub fn validate(&self) -> Result<(), DomainError> {
-        let invalid = DomainError::invalid;
+    pub fn validate(&self) -> Result<(), ToolError> {
+        let invalid = ToolError::invalid;
         for (index, provider) in self.0.iter().enumerate() {
             if provider.name.is_empty() || provider.name.contains('/') {
                 return Err(invalid("a provider name is empty or contains '/'"));
@@ -219,36 +219,36 @@ impl ConfigStore {
         }
     }
 
-    pub fn settings(&self) -> Result<Settings, DomainError> {
+    pub fn settings(&self) -> Result<Settings, ToolError> {
         self.read(SETTINGS_FILE)
     }
 
-    pub fn save_settings(&self, settings: &Settings) -> Result<(), DomainError> {
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), ToolError> {
         self.write(SETTINGS_FILE, settings)
     }
 
-    pub fn providers(&self) -> Result<Providers, DomainError> {
+    pub fn providers(&self) -> Result<Providers, ToolError> {
         self.read(PROVIDERS_FILE)
     }
 
-    pub fn save_providers(&self, providers: &Providers) -> Result<(), DomainError> {
+    pub fn save_providers(&self, providers: &Providers) -> Result<(), ToolError> {
         providers.validate()?;
         self.write(PROVIDERS_FILE, providers)
     }
 
-    fn read<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T, DomainError> {
+    fn read<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T, ToolError> {
         let path = self.config.join(name);
         match crate::store::read_json(&path) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => Ok(T::default()),
-            Err(_) => Err(DomainError::new(
+            Err(_) => Err(ToolError::new(
                 ErrorCode::IoError,
                 "a configuration file is corrupt",
             )),
         }
     }
 
-    fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), DomainError> {
+    fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), ToolError> {
         crate::store::create_directory(&self.base, &self.config)?;
         crate::store::write_json(&self.config.join(name), value)
     }

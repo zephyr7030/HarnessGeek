@@ -10,9 +10,6 @@ import com.harnessgeek.ui.client.ClientState
 import com.harnessgeek.ui.client.RuntimeConnection
 import android.content.res.Resources
 import com.harnessgeek.ui.client.resolveContextRefresh
-import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
-import com.harnessgeek.ui.product.diagnostics.FaultFileRead
-import com.harnessgeek.ui.product.diagnostics.FaultFileStatus
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -53,7 +50,7 @@ data class LinkEvent(val sessionId: String?, val seq: Long, val event: String, v
 /** A request the daemon refused, with its error code and reason. */
 private const val REQUEST_TIMEOUT_MILLIS = 30_000L
 private const val SLOW_REQUEST_TIMEOUT_MILLIS = 120_000L
-private val SLOW_NETWORK_OPERATIONS = setOf("sessions.compact", "providers.models")
+private val SLOW_OPERATIONS = setOf("sessions.compact", "providers.models", "reset_runtime_data")
 
 class LinkRefusal(val code: String, val reason: String, val detail: String? = null) : IOException("$code: $reason")
 
@@ -165,26 +162,6 @@ class DaemonConnection(
 
     override suspend fun resetRuntimeData(): String = maintenanceReply(request("reset_runtime_data"))
 
-    override suspend fun strandedExecutions(): Int =
-        (request("stranded_executions")["count"] as? JsonPrimitive)?.intOrNull
-            ?: throw IOException("stranded execution count is missing")
-
-    override suspend fun clearStrandedExecutions(): String = maintenanceReply(request("clear_stranded_executions"))
-
-    /** The daemon's S-SEC-005 fault files, which only root can read. */
-    suspend fun faultFiles(): Map<String, FaultFileRead> {
-        val reply = request("fault_files")
-        return DiagnosticsExport.ROLES.associateWith { role ->
-            val file = reply[role] as? JsonObject
-            val content = (file?.get("content") as? JsonPrimitive)?.contentOrNull
-            val status = (file?.get("status") as? JsonPrimitive)?.contentOrNull
-            when {
-                content != null -> DiagnosticsExport.parseFaultFile(content.encodeToByteArray())
-                else -> FaultFileRead(FaultFileStatus.entries.firstOrNull { it.wire == status } ?: FaultFileStatus.Unreadable)
-            }
-        }
-    }
-
     /** A refused maintenance request carries `{code}` at the top, as the product parsers read it. */
     private fun maintenanceReply(reply: JsonObject): String {
         val error = reply["error"] as? JsonObject ?: return reply.toString()
@@ -246,7 +223,7 @@ class DaemonConnection(
         val id = requestIds.incrementAndGet()
         val answer = CompletableDeferred<JsonObject>()
         pending[id] = answer
-        val slow = operation in SLOW_NETWORK_OPERATIONS
+        val slow = operation in SLOW_OPERATIONS
         val timeoutMs = if (slow) SLOW_REQUEST_TIMEOUT_MILLIS else REQUEST_TIMEOUT_MILLIS
         val deadline = scope.launch(Dispatchers.IO) {
             delay(timeoutMs)

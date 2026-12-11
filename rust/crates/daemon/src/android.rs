@@ -6,8 +6,7 @@ use crate::{
     unix_transport::{receive_json_cancellable, send_json},
 };
 use contract::ErrorCode;
-use domain::DomainError;
-use runtime::LocalExecutionClaim;
+use contract::ToolError;
 use serde_json::Value;
 use std::{
     fs::File,
@@ -44,9 +43,9 @@ impl HelperConnection {
     pub(crate) fn new(
         stream: UnixStream,
         lifecycle: Arc<crate::recycle::Recycle>,
-    ) -> Result<Self, DomainError> {
+    ) -> Result<Self, ToolError> {
         let monitor = stream.try_clone().map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot watch helper socket", &error)
+            ToolError::os(ErrorCode::IoError, "cannot watch helper socket", &error)
         })?;
         let watcher = Arc::clone(&lifecycle);
         thread::Builder::new()
@@ -68,7 +67,7 @@ impl HelperConnection {
                 }
             })
             .map_err(|error| {
-                DomainError::os(
+                ToolError::os(
                     ErrorCode::IoError,
                     "cannot start helper socket watcher",
                     &error,
@@ -85,33 +84,20 @@ impl HelperConnection {
         self.broken.load(Ordering::Acquire)
     }
 
-    pub(crate) fn request(&self, request: &Value) -> Result<Value, DomainError> {
-        self.request_with_claim(request, None)
-    }
-
-    pub(crate) fn request_with_claim(
-        &self,
-        request: &Value,
-        claim: Option<&LocalExecutionClaim>,
-    ) -> Result<Value, DomainError> {
+    pub(crate) fn request(&self, request: &Value) -> Result<Value, ToolError> {
         let mut stream = self
             .stream
             .lock()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
-        if let Some(claim) = claim {
-            claim.checkpoint()?;
-        }
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
         if self.is_broken() {
             return Err(helper_unavailable());
         }
         let exchange = (|| {
             stream
                 .set_write_timeout(Some(HELPER_OPERATION_TIMEOUT))
-                .map_err(|_| DomainError::new(ErrorCode::IoError, "helper timeout setup failed"))?;
+                .map_err(|_| ToolError::new(ErrorCode::IoError, "helper timeout setup failed"))?;
             send_json(&mut stream, request)?;
-            receive_json_cancellable::<Value>(&mut stream, HELPER_OPERATION_TIMEOUT, || {
-                claim.map_or(Ok(()), LocalExecutionClaim::checkpoint)
-            })
+            receive_json_cancellable::<Value>(&mut stream, HELPER_OPERATION_TIMEOUT, || Ok(()))
         })();
         match exchange.and_then(|response| decode_operation_response(&response)) {
             Err(error) if error.code == ErrorCode::Cancelled => {
@@ -127,7 +113,7 @@ impl HelperConnection {
             {
                 self.broken.store(true, Ordering::Release);
                 self.lifecycle.changed();
-                Err(DomainError::new(
+                Err(ToolError::new(
                     ErrorCode::CapabilityUnavailable,
                     "framework helper transport failed",
                 ))
@@ -137,7 +123,7 @@ impl HelperConnection {
     }
 }
 
-fn decode_operation_response(response: &Value) -> Result<Value, DomainError> {
+fn decode_operation_response(response: &Value) -> Result<Value, ToolError> {
     let object = response.as_object().ok_or_else(invalid_response)?;
     match object.get("ok").and_then(Value::as_bool) {
         Some(true) if object.len() == 2 => {
@@ -151,18 +137,18 @@ fn decode_operation_response(response: &Value) -> Result<Value, DomainError> {
                     serde_json::from_value::<ErrorCode>(Value::String(token.to_owned())).ok()
                 })
                 .ok_or_else(invalid_response)?;
-            Err(DomainError::new(code, "framework helper operation failed"))
+            Err(ToolError::new(code, "framework helper operation failed"))
         }
         _ => Err(invalid_response()),
     }
 }
 
-fn invalid_response() -> DomainError {
-    DomainError::new(ErrorCode::IoError, "framework helper response is invalid")
+fn invalid_response() -> ToolError {
+    ToolError::new(ErrorCode::IoError, "framework helper response is invalid")
 }
 
-fn helper_unavailable() -> DomainError {
-    DomainError::new(
+fn helper_unavailable() -> ToolError {
+    ToolError::new(
         ErrorCode::CapabilityUnavailable,
         "framework helper is unavailable",
     )
@@ -177,7 +163,7 @@ impl HelperPort {
         Self(provider)
     }
 
-    pub(crate) fn request(&self, family: HelperFamily, request: Value) -> Result<Value, DomainError> {
+    pub(crate) fn request(&self, family: HelperFamily, request: Value) -> Result<Value, ToolError> {
         let usage = self.0.acquire(Some(family))?;
         let result = usage.connection.request(&request);
         if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
@@ -190,10 +176,9 @@ impl HelperPort {
         &self,
         operation: &str,
         input: &Value,
-        claim: Option<&LocalExecutionClaim>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let usage = self.0.acquire(Some(HelperFamily::Clipboard))?;
-        let result = run_clipboard_child(&usage.jar, operation, input, claim);
+        let result = run_clipboard_child(&usage.jar, operation, input);
         if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
             usage.denied(HelperFamily::Clipboard);
         }
@@ -203,23 +188,22 @@ impl HelperPort {
     /// The default display's geometry, read from the framework.
     pub(crate) fn display_snapshot(
         &self,
-        claim: Option<&LocalExecutionClaim>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         self.0
             .acquire(None)?
             .connection
-            .request_with_claim(&serde_json::json!({"operation": "display_snapshot"}), claim)
+            .request(&serde_json::json!({"operation": "display_snapshot"}))
     }
 
     /// The default network's DNS servers as `{"dns":[{"server":...}]}`.
-    pub(crate) fn network_dns(&self) -> Result<Value, DomainError> {
+    pub(crate) fn network_dns(&self) -> Result<Value, ToolError> {
         self.0
             .acquire(None)?
             .connection
             .request(&serde_json::json!({"operation": "network_dns"}))
     }
 
-    pub(crate) fn default_network(&self) -> Result<contract::FrameworkDefaultNetwork, DomainError> {
+    pub(crate) fn default_network(&self) -> Result<contract::FrameworkDefaultNetwork, ToolError> {
         let result = self
             .0
             .acquire(None)?
@@ -227,7 +211,7 @@ impl HelperPort {
             .request(&serde_json::json!({
                 "operation": contract::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
             }))?;
-        serde_json::from_value(result).map_err(|error| DomainError {
+        serde_json::from_value(result).map_err(|error| ToolError {
             code: ErrorCode::ProtocolIncompatible,
             reason: "invalid framework default-network response",
             os_error: None,
@@ -241,16 +225,14 @@ impl HelperPort {
         source: &Path,
         output: &Path,
         region: Option<&contract::Region>,
-        claim: Option<&LocalExecutionClaim>,
-    ) -> Result<Value, DomainError> {
-        self.0.acquire(None)?.connection.request_with_claim(
+    ) -> Result<Value, ToolError> {
+        self.0.acquire(None)?.connection.request(
             &serde_json::json!({
                 "operation": "image_transform",
                 "source": source.to_string_lossy(),
                 "output": output.to_string_lossy(),
                 "region": region,
             }),
-            claim,
         )
     }
 }
@@ -262,12 +244,11 @@ pub(crate) fn run_clipboard_child(
     jar: &Path,
     operation: &str,
     input: &Value,
-    claim: Option<&LocalExecutionClaim>,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     let jar_file = File::open(jar).map_err(|_| child_failure())?;
     let jar_fd = jar_file.as_raw_fd();
     let payload = serde_json::to_vec(input).map_err(|_| {
-        DomainError::new(
+        ToolError::new(
             ErrorCode::InternalError,
             "clipboard request encoding failed",
         )
@@ -320,16 +301,11 @@ pub(crate) fn run_clipboard_child(
             Ok(None) => {}
             Err(_) => break Err(child_failure()),
         }
-        let cancelled = claim.is_some_and(|claim| claim.checkpoint().is_err());
-        if cancelled || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            break Err(DomainError::new(
-                if cancelled {
-                    ErrorCode::Cancelled
-                } else {
-                    ErrorCode::Timeout
-                },
+            break Err(ToolError::new(
+                ErrorCode::Timeout,
                 "clipboard child did not complete",
             ));
         }
@@ -348,8 +324,8 @@ pub(crate) fn run_clipboard_child(
     decode_operation_response(&response)
 }
 
-fn child_failure() -> DomainError {
-    DomainError::new(ErrorCode::IoError, "clipboard child failed")
+fn child_failure() -> ToolError {
+    ToolError::new(ErrorCode::IoError, "clipboard child failed")
 }
 
 #[cfg(test)]

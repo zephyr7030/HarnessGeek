@@ -1,8 +1,8 @@
-use contract::ErrorCode;
+use crate::ErrorCode;
 use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DomainError {
+pub struct ToolError {
     pub code: ErrorCode,
     pub reason: &'static str,
     /// The operating-system error number behind this failure, when one was observed.
@@ -11,7 +11,7 @@ pub struct DomainError {
     pub peer_reason: Option<String>,
 }
 
-impl DomainError {
+impl ToolError {
     pub const fn new(code: ErrorCode, reason: &'static str) -> Self {
         Self {
             code,
@@ -50,22 +50,22 @@ const fn linux_resource_exhausted(errno: i32) -> bool {
     matches!(errno, 12 | 23 | 24 | 28 | 122)
 }
 
-impl fmt::Display for DomainError {
+impl fmt::Display for ToolError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.reason)
     }
 }
 
-impl std::error::Error for DomainError {}
+impl std::error::Error for ToolError {}
 
 #[cfg(test)]
 mod tests {
-    use super::DomainError;
-    use contract::ErrorCode;
+    use super::ToolError;
+    use crate::ErrorCode;
 
     #[test]
     fn os_failures_keep_their_step_and_errno() {
-        let error = DomainError::os(
+        let error = ToolError::os(
             ErrorCode::ExecutionFailed,
             "cannot launch",
             &std::io::Error::from_raw_os_error(2),
@@ -73,15 +73,15 @@ mod tests {
         assert_eq!(error.code, ErrorCode::ExecutionFailed);
         assert_eq!(error.reason, "cannot launch");
         assert_eq!(error.os_error, Some(2));
-        let synthetic = DomainError::os(ErrorCode::IoError, "x", &std::io::Error::other("x"));
-        assert_eq!(synthetic, DomainError::new(ErrorCode::IoError, "x"));
+        let synthetic = ToolError::os(ErrorCode::IoError, "x", &std::io::Error::other("x"));
+        assert_eq!(synthetic, ToolError::new(ErrorCode::IoError, "x"));
     }
 
     #[test]
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn exhausted_descriptors_or_storage_are_a_resource_limit() {
         for errno in [12, 23, 24, 28, 122] {
-            let error = DomainError::os(
+            let error = ToolError::os(
                 ErrorCode::IoError,
                 "x",
                 &std::io::Error::from_raw_os_error(errno),

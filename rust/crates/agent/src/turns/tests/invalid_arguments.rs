@@ -201,7 +201,7 @@ impl RuntimePort for ValidationPort {
         Err(ToolCallError::Tool(error))
     }
 
-    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
+    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), ToolError> {
         unreachable!("invalid arguments cannot produce an image")
     }
 }

@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import subprocess
 
-RUST_ROOTS = ("daemon", "supervisor", "app_native")
+RUST_ROOTS = ("daemon", "supervisor")
 LICENSE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
 # Components whose texts are kept in the repository because their downloads carry none, or

@@ -9,7 +9,6 @@ dependencies = [
  "base64 0.23.1",
  "common",
  "contract",
- "domain",
  "htmd",
  "reqwest",
  "rustls",
@@ -38,15 +37,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "app_native"
-version = "0.1.1"
-dependencies = [
- "libc",
- "persistence",
- "serde",
 ]
 
 [[package]]
@@ -241,13 +231,10 @@ dependencies = [
  "chrono-tz",
  "common",
  "contract",
- "domain",
  "etherparse",
  "libc",
- "persistence",
  "reqwest",
  "rrule",
- "runtime",
  "rustix",
  "rustls",
  "serde",
@@ -279,13 +266,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
-]
-
-[[package]]
-name = "domain"
-version = "0.1.1"
-dependencies = [
- "contract",
 ]
 
 [[package]]
@@ -904,22 +884,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "persistence"
-version = "0.1.1"
-dependencies = [
- "chrono",
- "contract",
- "domain",
- "libc",
- "runtime",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "phf"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1143,29 +1107,6 @@ dependencies = [
  "log",
  "regex",
  "thiserror",
-]
-
-[[package]]
-name = "runtime"
-version = "0.1.1"
-dependencies = [
- "base64 0.23.1",
- "chrono",
- "chrono-tz",
- "contract",
- "domain",
- "etherparse",
- "reqwest",
- "rrule",
- "rustix",
- "rustls",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "uuid",
- "webpki-roots",
 ]
 
 [[package]]

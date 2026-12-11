@@ -4,7 +4,7 @@
 //! the root manager install it and brings it live without a reboot.
 
 use crate::apk_cert;
-use domain::DomainError;
+use contract::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -206,13 +206,13 @@ impl Updater {
 
     /// The user chose to update: download and verify, then install when nothing else runs, or
     /// at once with `now`.
-    pub(crate) fn install(self: &Arc<Self>, now: bool) -> Result<(), DomainError> {
+    pub(crate) fn install(self: &Arc<Self>, now: bool) -> Result<(), ToolError> {
         let release = {
             let mut state = self.state();
             let release = state
                 .latest
                 .clone()
-                .ok_or(DomainError::invalid("there is no update to install"))?;
+                .ok_or(ToolError::invalid("there is no update to install"))?;
             state.now |= now;
             match state.phase {
                 Phase::Available | Phase::Failed => {
@@ -224,7 +224,7 @@ impl Updater {
                 }
                 Phase::Downloading | Phase::Ready | Phase::Installing => None,
                 Phase::Idle | Phase::Checking => {
-                    return Err(DomainError::invalid("there is no update to install"));
+                    return Err(ToolError::invalid("there is no update to install"));
                 }
             }
         };

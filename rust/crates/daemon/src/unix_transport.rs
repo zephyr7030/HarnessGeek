@@ -1,6 +1,6 @@
 use crate::MAX_FRAME_BYTES;
 use contract::ErrorCode;
-use domain::DomainError;
+use contract::ToolError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     io::{ErrorKind, Read, Write},
@@ -65,13 +65,13 @@ pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
     }
 }
 
-pub fn send_json<T: Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), DomainError> {
+pub fn send_json<T: Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), ToolError> {
     let body = serde_json::to_vec(value)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "IPC JSON encoding failed"))?;
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "IPC JSON encoding failed"))?;
     send_body(stream, &body)
 }
 
-pub fn receive_json<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, DomainError> {
+pub fn receive_json<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, ToolError> {
     let body = receive_body(stream)?;
     serde_json::from_slice(&body).map_err(|_| protocol_error("invalid IPC JSON"))
 }
@@ -79,31 +79,31 @@ pub fn receive_json<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, D
 pub fn receive_json_cancellable<T: DeserializeOwned>(
     stream: &mut UnixStream,
     total_timeout: Duration,
-    on_idle: impl FnMut() -> Result<(), DomainError>,
-) -> Result<T, DomainError> {
+    on_idle: impl FnMut() -> Result<(), ToolError>,
+) -> Result<T, ToolError> {
     let body = receive_body_until(stream, total_timeout, on_idle)?;
     serde_json::from_slice(&body).map_err(|_| protocol_error("invalid IPC JSON"))
 }
 
-fn send_body(stream: &mut UnixStream, body: &[u8]) -> Result<(), DomainError> {
+fn send_body(stream: &mut UnixStream, body: &[u8]) -> Result<(), ToolError> {
     if body.is_empty() || body.len() > MAX_FRAME_BYTES {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "IPC frame exceeds its bound",
         ));
     }
     let header = u32::try_from(body.len())
-        .map_err(|_| DomainError::new(ErrorCode::ResourceLimit, "IPC frame length overflow"))?
+        .map_err(|_| ToolError::new(ErrorCode::ResourceLimit, "IPC frame length overflow"))?
         .to_be_bytes();
     stream.write_all(&header).map_err(io_error)?;
     stream.write_all(body).map_err(io_error)
 }
 
-fn receive_body(stream: &mut UnixStream) -> Result<Vec<u8>, DomainError> {
+fn receive_body(stream: &mut UnixStream) -> Result<Vec<u8>, ToolError> {
     let mut header = [0_u8; 4];
     stream.read_exact(&mut header).map_err(|error| {
         if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            DomainError::new(ErrorCode::IoError, "IPC peer disconnected")
+            ToolError::new(ErrorCode::IoError, "IPC peer disconnected")
         } else {
             io_error(error)
         }
@@ -121,8 +121,8 @@ fn receive_body(stream: &mut UnixStream) -> Result<Vec<u8>, DomainError> {
 fn receive_body_until(
     stream: &mut UnixStream,
     total_timeout: Duration,
-    mut on_idle: impl FnMut() -> Result<(), DomainError>,
-) -> Result<Vec<u8>, DomainError> {
+    mut on_idle: impl FnMut() -> Result<(), ToolError>,
+) -> Result<Vec<u8>, ToolError> {
     const SLICE: Duration = Duration::from_millis(100);
     let deadline = Instant::now() + total_timeout;
     let mut header = [0_u8; 4];
@@ -142,9 +142,9 @@ fn read_exact_until(
     buf: &mut [u8],
     deadline: Instant,
     slice: Duration,
-    on_idle: &mut impl FnMut() -> Result<(), DomainError>,
+    on_idle: &mut impl FnMut() -> Result<(), ToolError>,
     eof_is_disconnect: bool,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let mut offset = 0_usize;
     while offset < buf.len() {
         on_idle()?;
@@ -160,7 +160,7 @@ fn read_exact_until(
         match stream.read(&mut buf[offset..]) {
             Ok(0) => {
                 if eof_is_disconnect && offset == 0 {
-                    return Err(DomainError::new(ErrorCode::IoError, "IPC peer disconnected"));
+                    return Err(ToolError::new(ErrorCode::IoError, "IPC peer disconnected"));
                 }
                 return Err(io_error(std::io::Error::new(
                     ErrorKind::UnexpectedEof,
@@ -181,10 +181,10 @@ fn read_exact_until(
     Ok(())
 }
 
-fn protocol_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::ProtocolIncompatible, reason)
+fn protocol_error(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::ProtocolIncompatible, reason)
 }
 
-fn io_error(error: std::io::Error) -> DomainError {
-    DomainError::os(ErrorCode::IoError, "daemon IPC I/O failed", &error)
+fn io_error(error: std::io::Error) -> ToolError {
+    ToolError::os(ErrorCode::IoError, "daemon IPC I/O failed", &error)
 }

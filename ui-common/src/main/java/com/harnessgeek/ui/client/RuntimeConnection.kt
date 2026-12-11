@@ -22,8 +22,4 @@ interface RuntimeConnection {
 
     /** Returns only after a fresh Runtime instance is active or the reset failed. */
     suspend fun resetRuntimeData(): String
-
-    suspend fun strandedExecutions(): Int
-
-    suspend fun clearStrandedExecutions(): String
 }

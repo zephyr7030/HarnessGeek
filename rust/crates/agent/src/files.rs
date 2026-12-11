@@ -1,7 +1,7 @@
 //! Directory listing for the App's file picker (ui.md §2.2).
 
 use contract::{ErrorCode, FileListCursor};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -13,12 +13,12 @@ const LIST_LIMIT: usize = 512;
 pub(crate) fn list_directory(
     path: &Path,
     after: Option<FileListCursor>,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     if !path.is_absolute() {
-        return Err(DomainError::invalid("path must be absolute"));
+        return Err(ToolError::invalid("path must be absolute"));
     }
     let read = std::fs::read_dir(path)
-        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
     let order = |dir: bool, name: &str| (!dir, name.to_lowercase(), name.to_owned());
     let after = after.map(|cursor| order(cursor.dir, &cursor.name));
     let mut entries = std::collections::BTreeMap::new();

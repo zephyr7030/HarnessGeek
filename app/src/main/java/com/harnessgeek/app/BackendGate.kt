@@ -2,7 +2,6 @@ package com.harnessgeek.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -17,13 +16,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,7 +33,7 @@ private const val GATE_RECHECK_MILLIS = 2_000L
  * without it no message can run a single tool.
  */
 @Composable
-fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Unit) {
+fun BackendGate(state: RootUiState, recheck: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             recheck()
@@ -49,21 +41,6 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
         }
     }
     val status = state.backend
-    var confirming by remember { mutableStateOf(false) }
-    if (confirming) {
-        AlertDialog(
-            onDismissRequest = { confirming = false },
-            title = { Text(stringResource(R.string.gate_clear_stranded_title)) },
-            text = { Text(pluralStringResource(R.plurals.gate_clear_stranded_detail, state.stranded, state.stranded)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirming = false
-                    clearStranded()
-                }) { Text(stringResource(R.string.gate_clear_stranded)) }
-            },
-            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.action_cancel)) } },
-        )
-    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(
             Modifier.safeDrawingPadding().padding(32.dp),
@@ -91,10 +68,7 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
             Spacer(Modifier.height(8.dp))
             val detail = when (status) {
                 BackendStatus.NotRunning -> stringResource(R.string.gate_not_running_detail)
-                BackendStatus.Faulty -> listOfNotNull(
-                    state.daemon?.startFailure?.let { stringResource(R.string.gate_reason, it) },
-                    if (state.stranded > 0) stringResource(R.string.gate_stranded, state.stranded) else null,
-                ).joinToString("\n")
+                BackendStatus.Faulty -> state.daemon?.startFailure?.let { stringResource(R.string.gate_reason, it) }
                 else -> null
             }
             if (detail.isNullOrEmpty() && status != BackendStatus.Faulty) {
@@ -108,13 +82,7 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit, clearStranded: () -> Un
                 )
             }
             Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (status == BackendStatus.Faulty && state.stranded > 0) {
-                    Button(onClick = { confirming = true }) { Text(stringResource(R.string.gate_clear_stranded)) }
-                } else {
-                    Button(onClick = recheck) { Text(stringResource(R.string.gate_retry)) }
-                }
-            }
+            Button(onClick = recheck) { Text(stringResource(R.string.gate_retry)) }
         }
     }
 }

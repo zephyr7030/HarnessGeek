@@ -17,7 +17,7 @@ use crate::tools::{self, RuntimeTools, tool_specs};
 use contract::{
     ErrorCode, SessionNotification, SessionNotificationKind, TranscriptRecord, UserSource, UuidV4,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -53,7 +53,7 @@ impl TurnConfig {
 }
 
 impl AgentHost {
-    pub(crate) fn stop(&self, id: &UuidV4) -> Result<Value, DomainError> {
+    pub(crate) fn stop(&self, id: &UuidV4) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let run = lock(&live.run);
         self.sessions.meta(id)?;
@@ -92,7 +92,7 @@ impl AgentHost {
         id: &UuidV4,
         text: String,
         attachments: Vec<String>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let _ = self.open(id)?;
         let blobs = self.sessions.blobs(id);
         for name in &attachments {
@@ -103,7 +103,7 @@ impl AgentHost {
                 is_upload_name(name) && blobs.join(name).is_file()
             };
             if !found {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::NotFound,
                     "an attachment was not uploaded or no longer exists",
                 ));
@@ -128,14 +128,14 @@ impl AgentHost {
         id: &UuidV4,
         text: String,
         call: Option<String>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         {
             let run = lock(&live.run);
             if let Some(call) = &call
                 && runner::open_question(lock(&live.transcript).records()).as_ref() != Some(call)
             {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::StaleReference,
                     "that question is no longer open",
                 ));
@@ -153,11 +153,11 @@ impl AgentHost {
         self: &Arc<Self>,
         agent: &str,
         prompt: &str,
-    ) -> Result<UuidV4, DomainError> {
+    ) -> Result<UuidV4, ToolError> {
         let (agents, _) =
             catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
         if !agents.contains_key(agent) {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotFound,
                 "the automation's agent does not exist",
             ));
@@ -172,12 +172,12 @@ impl AgentHost {
         self: &Arc<Self>,
         id: &UuidV4,
         record: contract::RecordBody,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         self.begin(id, None, Some(record), None)
     }
 
     /// Runs the session's turn again from its last complete record (the error's "retry").
-    pub(crate) fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
+    pub(crate) fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, ToolError> {
         self.begin(id, None, None, None)
     }
 
@@ -188,7 +188,7 @@ impl AgentHost {
         id: &UuidV4,
         seq: u64,
         text: String,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let attachments = {
             let transcript = lock(&live.transcript);
@@ -203,7 +203,7 @@ impl AgentHost {
                     ..
                 }) => attachments.clone(),
                 _ => {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::NotFound,
                         "no message of the user has that seq",
                     ));
@@ -227,7 +227,7 @@ impl AgentHost {
         id: &UuidV4,
         seq: u64,
         model: Option<String>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let opening = {
             let transcript = lock(&live.transcript);
@@ -235,7 +235,7 @@ impl AgentHost {
             if !records.iter().any(|record| {
                 record.seq == seq && matches!(record.body, contract::RecordBody::Assistant { .. })
             }) {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::NotFound,
                     "no reply has that seq",
                 ));
@@ -254,7 +254,7 @@ impl AgentHost {
                     )
                 })
                 .map(|record| record.seq)
-                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the reply opens no turn"))?
+                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the reply opens no turn"))?
         };
         self.begin(id, Some(opening), None, model)
     }
@@ -268,7 +268,7 @@ impl AgentHost {
         rewind_to: Option<u64>,
         mut record: Option<contract::RecordBody>,
         model: Option<String>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let (control, config) = {
             let mut run = lock(&live.run);
@@ -285,7 +285,7 @@ impl AgentHost {
                     existing.interject(text, attachments);
                     return Ok(json!({"accepted": true}));
                 }
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::RevisionConflict,
                     "a turn is already running; interject instead",
                 ));
@@ -312,7 +312,7 @@ impl AgentHost {
                     SessionState::Waiting { call_id }
                         if answers_call.as_ref() == Some(&call_id) => {}
                     _ => {
-                        return Err(DomainError::new(
+                        return Err(ToolError::new(
                             ErrorCode::StaleReference,
                             "that question is no longer open",
                         ));
@@ -327,7 +327,7 @@ impl AgentHost {
                             SessionState::Waiting { .. }
                         )))
             {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::RevisionConflict,
                     "the session is waiting for an answer",
                 ));
@@ -415,7 +415,7 @@ impl AgentHost {
         id: UuidV4,
         live: Arc<Live>,
         control: Arc<Control>,
-        mut config: Result<TurnConfig, DomainError>,
+        mut config: Result<TurnConfig, ToolError>,
     ) {
         self.sessions_changed();
         let host = Arc::clone(self);
@@ -581,7 +581,7 @@ impl AgentHost {
         &self,
         mut meta: SessionMeta,
         saved: Option<&contract::TurnRunConfig>,
-    ) -> Result<TurnConfig, DomainError> {
+    ) -> Result<TurnConfig, ToolError> {
         if let Some(saved) = saved {
             meta.agent = saved.agent.clone();
             if saved.model.is_some() {
@@ -598,7 +598,7 @@ impl AgentHost {
         Ok(config)
     }
 
-    fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, DomainError> {
+    fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, ToolError> {
         let settings = self.config.settings()?;
         let providers = self.config.providers()?;
         let (agents, _) =
@@ -606,16 +606,16 @@ impl AgentHost {
         let agent = agents
             .get(&meta.agent)
             .cloned()
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, MISSING_SESSION_AGENT))?;
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, MISSING_SESSION_AGENT))?;
         let model_ref = meta
             .model
             .clone()
             .or_else(|| agent.model.clone())
             .or_else(|| settings.default_model.clone())
             .or_else(|| providers.first())
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no model is configured"))?;
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "no model is configured"))?;
         let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
-            DomainError::new(ErrorCode::NotFound, "the session's model is not configured")
+            ToolError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
         let thinking =
             spec.thinking != crate::settings::ThinkingStyle::None && spec.thinking_enabled;
@@ -636,7 +636,7 @@ impl AgentHost {
         live: &Arc<Live>,
         control: &Control,
         config: &TurnConfig,
-    ) -> Result<TurnOutcome, DomainError> {
+    ) -> Result<TurnOutcome, ToolError> {
         let TurnConfig {
             meta,
             agent,
@@ -828,7 +828,7 @@ impl AgentHost {
         part_tokens: u64,
         before_turn: bool,
         control: &Control,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let range = {
             let transcript = lock(&live.transcript);
             let records = transcript.records();
@@ -866,7 +866,7 @@ impl AgentHost {
         let summary = tokio::select! {
             () = control.wait_stop() => return Ok(()),
             result = compact::summarize(model, id.as_str(), &text, part_tokens) => {
-                result.map_err(|_| DomainError::new(ErrorCode::IoError, "the summary request failed"))?
+                result.map_err(|_| ToolError::new(ErrorCode::IoError, "the summary request failed"))?
             }
         };
         let _run = lock(&live.run);
@@ -889,12 +889,12 @@ impl AgentHost {
 
     /// The App's manual compaction: a full summary, run like a turn so that messages sent
     /// meanwhile wait for it and then start the next turn.
-    pub(crate) fn compact(self: &Arc<Self>, id: &UuidV4) -> Result<Value, DomainError> {
+    pub(crate) fn compact(self: &Arc<Self>, id: &UuidV4) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let (control, config) = {
             let mut run = lock(&live.run);
             if run.is_some() {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::RevisionConflict,
                     "wait for the turn to end",
                 ));
@@ -904,7 +904,7 @@ impl AgentHost {
                 runner::session_state(lock(&live.transcript).records()),
                 SessionState::Waiting { .. }
             ) {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::RevisionConflict,
                     "answer or stop the question first",
                 ));
@@ -952,7 +952,7 @@ impl AgentHost {
         live: &Live,
         control: &Control,
         config: &TurnConfig,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let model = self.http_model(&config.provider, &config.spec);
         let thresholds = compact::Thresholds::new(&config.settings, config.spec.context_window);
         self.summarize(id, live, &model, thresholds.summary_trigger, false, control)
@@ -1092,7 +1092,7 @@ fn tool_error(reason: impl Into<String>) -> ToolOutput {
 
 impl TurnTools<'_> {
     fn session(&self, call: contract::SessionCall) -> Result<Value, String> {
-        let text = |error: DomainError| error.reason.to_owned();
+        let text = |error: ToolError| error.reason.to_owned();
         match call {
             contract::SessionCall::List(_) => self.host.list().map_err(text),
             contract::SessionCall::Read(input) => self
@@ -1385,8 +1385,8 @@ impl Drop for RunSlotGuard {
     }
 }
 
-fn not_running() -> DomainError {
-    DomainError::new(ErrorCode::StaleReference, "the session has no running turn")
+fn not_running() -> ToolError {
+    ToolError::new(ErrorCode::StaleReference, "the session has no running turn")
 }
 
 #[cfg(test)]

@@ -79,13 +79,12 @@ class MaintenanceViewModel(
         }
     }
 
-    fun requestReset() = mutableState.update { it.copy(confirming = true, failed = false) }
+    fun requestReset() = mutableState.update { it.copy(confirming = true, failed = false, recovered = false) }
 
     fun dismissReset() = mutableState.update { it.copy(confirming = false) }
 
-    /** Resets the Runtime data; the host resets whichever of owner and store the blocker names. */
     fun confirmReset() {
-        mutableState.value.maintenance?.takeIf(MaintenanceState::resetAvailable) ?: return
+        if (!mutableState.value.confirming || mutableState.value.working) return
         mutableState.update { it.copy(confirming = false, working = true, failed = false) }
         viewModelScope.launch {
             val reply = runCatching { client.resetRuntimeData() }.getOrNull()
@@ -94,6 +93,21 @@ class MaintenanceViewModel(
             if (!reset) load()
         }
     }
+}
+
+@Composable
+fun RuntimeResetAction(viewModel: MaintenanceViewModel, onReset: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(state.recovered) { if (state.recovered) onReset() }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.data_reset_runtime_data)) },
+        trailingContent = { if (state.working) RefreshIndicator("runtime_reset") },
+        modifier = Modifier
+            .clickable(enabled = !state.working, onClick = viewModel::requestReset)
+            .testTag("settings:reset-runtime-data"),
+    )
+    if (state.failed) RouteError("maintenance:action", retry = null)
+    RuntimeResetDialog(state.confirming, viewModel)
 }
 
 @Composable
@@ -152,25 +166,27 @@ fun MaintenanceRecoveryRoute(viewModel: MaintenanceViewModel, onRecovered: () ->
             }
         }
     }
-    val maintenance = state.maintenance
-    if (state.confirming && maintenance != null) {
-        val owner = maintenance.blocker == MaintenanceBlocker.OwnerCorrupt
-        AlertDialog(
-            onDismissRequest = viewModel::dismissReset,
-            title = { Text(stringResource(if (owner) R.string.dialog_reset_host_title else R.string.dialog_reset_runtime_title)) },
-            text = { Text(stringResource(if (owner) R.string.dialog_reset_host_body else R.string.dialog_reset_runtime_body)) },
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmReset, modifier = Modifier.testTag("maintenance:reset:confirm")) {
-                    Text(stringResource(R.string.action_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::dismissReset, modifier = Modifier.testTag("maintenance:reset:cancel")) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
+    RuntimeResetDialog(state.confirming, viewModel)
+}
+
+@Composable
+private fun RuntimeResetDialog(confirming: Boolean, viewModel: MaintenanceViewModel) {
+    if (!confirming) return
+    AlertDialog(
+        onDismissRequest = viewModel::dismissReset,
+        title = { Text(stringResource(R.string.dialog_reset_runtime_title)) },
+        text = { Text(stringResource(R.string.dialog_reset_runtime_body)) },
+        confirmButton = {
+            TextButton(onClick = viewModel::confirmReset, modifier = Modifier.testTag("maintenance:reset:confirm")) {
+                Text(stringResource(R.string.action_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::dismissReset, modifier = Modifier.testTag("maintenance:reset:cancel")) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 /** S-UI-017 MaintenanceRecovery reason: cleanup uncertainty first, then the blocker's own reason. */

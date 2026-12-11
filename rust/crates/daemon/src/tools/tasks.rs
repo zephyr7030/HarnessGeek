@@ -2,7 +2,7 @@
 //! `tasks.json` on every change; a task that was running when the daemon ended is interrupted.
 
 use contract::{ErrorCode, MotherTool, PublicError, TaskState};
-use domain::DomainError;
+use contract::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -164,18 +164,16 @@ fn strip_nulls(mut value: Value) -> Value {
 pub(crate) struct Tasks {
     path: PathBuf,
     table: Mutex<BTreeMap<String, Task>>,
+    settled: Condvar,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Tasks {
     /// The table in `base`, with every task the previous daemon left unfinished interrupted and
     /// whatever its command left running stopped.
-    pub(crate) fn open(base: &Path, changed: Box<dyn Fn() + Send + Sync>) -> Self {
-        let path = base.join("tasks.json");
-        let mut table: BTreeMap<String, Task> = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+    pub(crate) fn open(base: &Path, changed: Box<dyn Fn() + Send + Sync>) -> Result<Self, ToolError> {
+        let path = base.join(super::TASKS_FILE);
+        let mut table: BTreeMap<String, Task> = super::read_state(&path)?.unwrap_or_default();
         let now = timestamp(SystemTime::now());
         for task in table.values_mut().filter(|task| !task.terminal()) {
             if let Some((group, ticks)) = task.group
@@ -187,17 +185,18 @@ impl Tasks {
             task.state = TaskState::Interrupted;
             task.ended_at = Some(now.clone());
             task.error = Some(public_error(
-                &DomainError::new(ErrorCode::IoError, "the daemon ended while the task ran"),
+                &ToolError::new(ErrorCode::IoError, "the daemon ended while the task ran"),
                 &task.operation(),
             ));
         }
         let tasks = Self {
             path,
             table: Mutex::new(table),
+            settled: Condvar::new(),
             changed,
         };
         tasks.save(&mut lock(&tasks.table));
-        tasks
+        Ok(tasks)
     }
 
     /// Starts `work` as a new task on a thread of its own; its id.
@@ -205,7 +204,7 @@ impl Tasks {
         self: &Arc<Self>,
         tool: MotherTool,
         action: &str,
-        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, DomainError>
+        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
         + Send
         + 'static,
     ) -> String {
@@ -220,7 +219,7 @@ impl Tasks {
         task_id: String,
         tool: MotherTool,
         action: &str,
-        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, DomainError>
+        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
         + Send
         + 'static,
     ) {
@@ -284,6 +283,7 @@ impl Tasks {
                 }
             }
             tasks.save(&mut table);
+            tasks.settled.notify_all();
         });
     }
 
@@ -295,9 +295,9 @@ impl Tasks {
         &self,
         states: Option<&[TaskState]>,
         limit: u32,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         if !(1..=500).contains(&limit) || states.is_some_and(|states| states.len() > 7) {
-            return Err(DomainError::invalid("Task list input is out of bounds"));
+            return Err(ToolError::invalid("Task list input is out of bounds"));
         }
         let table = lock(&self.table);
         let mut tasks = table
@@ -356,6 +356,27 @@ impl Tasks {
         lock(&self.table).values().any(|task| !task.terminal())
     }
 
+    pub(crate) fn cancel_all(&self) {
+        for task in lock(&self.table).values_mut().filter(|task| !task.terminal()) {
+            task.cancel_requested = true;
+            if let Some(control) = &task.control {
+                control.cancel();
+            }
+        }
+    }
+
+    pub(crate) fn wait_until_settled(&self) -> Result<(), ToolError> {
+        let (table, _) = self.settled
+            .wait_timeout_while(lock(&self.table), CANCEL_WAIT, |table| {
+                table.values().any(|task| !task.terminal())
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if table.values().any(|task| !task.terminal()) {
+            return Err(ToolError::new(ErrorCode::CancelFailed, "not all tasks stopped"));
+        }
+        Ok(())
+    }
+
     /// Drops settled tasks past the retention, then writes the table.
     fn save(&self, table: &mut BTreeMap<String, Task>) {
         let now = SystemTime::now();
@@ -407,7 +428,7 @@ impl Task {
     }
 }
 
-pub(crate) fn public_error(error: &DomainError, operation: &str) -> PublicError {
+pub(crate) fn public_error(error: &ToolError, operation: &str) -> PublicError {
     super::public_error(error, operation)
 }
 

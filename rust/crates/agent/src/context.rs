@@ -4,7 +4,7 @@
 use crate::provider::{Message, Part, ToolCall, ToolResult};
 use crate::store::effective;
 use contract::{ErrorCode, RecordBody, ToolOutcome, TranscriptRecord, UserSource};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::Value;
 
 const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
@@ -23,7 +23,7 @@ pub fn messages(
     records: &[TranscriptRecord],
     resolve: &dyn Fn(&str) -> Part,
     cleared_through: u64,
-) -> Result<Vec<Message>, DomainError> {
+) -> Result<Vec<Message>, ToolError> {
     let records = effective(records);
     let newest_image = records
         .iter()
@@ -56,7 +56,7 @@ pub fn messages(
                 ..
             } => {
                 let call_id = answers_call.clone().ok_or_else(|| {
-                    DomainError::new(ErrorCode::InternalError, "an answer names no call")
+                    ToolError::new(ErrorCode::InternalError, "an answer names no call")
                 })?;
                 let mut content: Vec<Part> = attachments.iter().map(|name| resolve(name)).collect();
                 content.push(Part::Text(text.clone()));
@@ -92,7 +92,7 @@ pub fn messages(
             } => {
                 calls.insert(call_id, (tool, arguments));
                 let assistant = builder.assistant.as_mut().ok_or_else(|| {
-                    DomainError::new(
+                    ToolError::new(
                         ErrorCode::InternalError,
                         "a tool call has no assistant record",
                     )
@@ -213,12 +213,12 @@ struct Builder {
 
 impl Builder {
     /// Closes the open assistant message and its results, in call order.
-    fn flush(&mut self) -> Result<(), DomainError> {
+    fn flush(&mut self) -> Result<(), ToolError> {
         let Some(assistant) = self.assistant.take() else {
             if self.results.is_empty() {
                 return Ok(());
             }
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::InternalError,
                 "a tool result has no tool call",
             ));
@@ -230,12 +230,12 @@ impl Builder {
                 .iter()
                 .position(|result| result.call_id == call.id)
                 .ok_or_else(|| {
-                    DomainError::new(ErrorCode::InternalError, "a tool call has no result")
+                    ToolError::new(ErrorCode::InternalError, "a tool call has no result")
                 })?;
             ordered.push(results.swap_remove(index));
         }
         if !results.is_empty() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::InternalError,
                 "a tool result has no tool call",
             ));

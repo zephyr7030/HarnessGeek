@@ -1,14 +1,5 @@
-use crate::{magisk_guard_recovery::ProcFacts, magisk_host::new_uuid};
-use contract::UuidV4;
-use persistence::{
-    GuardProofDirectory, GuardRecoveryPlan, LifetimeLease, StateStore, build_guard_recovery_plan,
-};
 use std::{
-    path::PathBuf,
-    sync::{
-        Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
     time::Duration,
 };
@@ -21,12 +12,6 @@ const SETTLE_WINDOW: Duration = Duration::from_secs(2);
 /// the exit, and the guards' lifetime pipes turn that into owner-lost cleanup.
 const SHUTDOWN_BOUND: Duration = Duration::from_secs(10);
 
-/// How often an instance whose cleanup is unresolved reads the guard proofs again.
-const WATCH_POLL: Duration = Duration::from_secs(1);
-
-/// This daemon's decision to replace itself. An execution whose cleanup it cannot prove leaves
-/// the instance unable to admit work again, so it exits and the supervisor starts a fresh one,
-/// whose startup recovery reads the guard proofs the exit let settle.
 #[derive(Default)]
 pub(crate) struct Recycle {
     state: Mutex<LoopState>,
@@ -104,103 +89,6 @@ impl Recycle {
             eprintln!("harnessgeekd: recycle shutdown exceeded its bound; exiting");
             std::process::exit(1);
         });
-    }
-}
-
-/// Resolves this instance's lost readiness from the guard proofs alone (S-EXEC-001). It reads
-/// them exactly as a fresh instance's startup recovery would: once that recovery would be clean,
-/// this instance is replaced. Until then readiness says whether every unproven guard is still
-/// alive to write its verdict, or whether one died without it and only a reboot resolves it.
-#[derive(Clone)]
-pub(crate) struct CleanupWatch {
-    store: Arc<StateStore>,
-    lease: Arc<LifetimeLease>,
-    canonical_base: PathBuf,
-    boot_id: UuidV4,
-    recycle: Arc<Recycle>,
-    watching: Arc<AtomicBool>,
-}
-
-impl CleanupWatch {
-    pub(crate) fn new(
-        store: Arc<StateStore>,
-        lease: Arc<LifetimeLease>,
-        canonical_base: PathBuf,
-        boot_id: UuidV4,
-            recycle: Arc<Recycle>,
-    ) -> Self {
-        Self {
-            store,
-            lease,
-            canonical_base,
-            boot_id,
-            recycle,
-            watching: Arc::default(),
-        }
-    }
-
-    pub(crate) fn start(&self) {
-        if self.watching.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let watch = self.clone();
-        thread::spawn(move || {
-            loop {
-                if !watch.watching.load(Ordering::Acquire) {
-                    return;
-                }
-                let plan = watch.fresh_plan();
-                if plan
-                    .as_ref()
-                    .is_some_and(GuardRecoveryPlan::guards_are_clean)
-                {
-                    watch.recycle.request();
-                    return;
-                }
-                thread::sleep(WATCH_POLL);
-            }
-        });
-    }
-
-    /// Ends the watch thread at its next poll, releasing its hold on the lease.
-    pub(crate) fn stop(&self) {
-        self.watching.store(false, Ordering::Release);
-    }
-
-    /// The startup recovery plan of an instance that does not exist yet, so every proof is read
-    /// as one a replacement would inherit.
-    fn fresh_plan(&self) -> Option<GuardRecoveryPlan> {
-        let state = self.store.load(&self.lease).ok()?;
-        build_guard_recovery_plan(
-            &state,
-            &new_uuid().ok()?,
-            &self.boot_id,
-            &GuardProofDirectory::new(&self.canonical_base),
-            &ProcFacts,
-        )
-        .ok()
-    }
-}
-
-/// Stops a cleanup watch when dropped unless disarmed, so an instance whose start failed leaves no
-/// thread holding its lease.
-pub(crate) struct StopWatchOnFailure(Option<CleanupWatch>);
-
-impl StopWatchOnFailure {
-    pub(crate) fn new(watch: CleanupWatch) -> Self {
-        Self(Some(watch))
-    }
-
-    pub(crate) fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for StopWatchOnFailure {
-    fn drop(&mut self) {
-        if let Some(watch) = &self.0 {
-            watch.stop();
-        }
     }
 }
 

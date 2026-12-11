@@ -6,11 +6,11 @@ use crate::{
     ModuleIdentity, ModuleObservation, build_identity,
     device_facts::AndroidDevice,
     frontend::{self, Handler, Pusher, error_payload},
-    magisk_guard_recovery::{ProcFacts, read_boot_id},
     magisk_host::{MagiskHost, VERSION_CODE, fixed_property, observe_module},
     recycle::Recycle,
     reverse_frontend::ReverseFrontend,
     session_notifications::{NoticeQueue, grant_frontend_permission},
+    tools::{self, Tools},
     unix_transport::connect_abstract,
     update::Updater,
     wake_lock::WakeLock,
@@ -26,15 +26,11 @@ use common::{
     DAEMON_WATCH_NETWORK_LINE, DaemonStart,
 };
 use contract::{
-    ErrorCode, PublicResponse, RuntimeHost, SessionNotification, ToolInput, UuidV4,
+    ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId, SessionNotification,
+    ToolInput, UuidV4, tool_schema,
     WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
 };
-use domain::DomainError;
-use persistence::{
-    CanonicalState, FaultFileStore, MaintenanceBlocker, RuntimeOwner, RuntimeResetIntent,
-    StateStore,
-};
-use runtime::{AutomationClock, BoottimeClock, OUTPUT_FILE_LIFETIME, OutputFiles};
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
@@ -66,11 +62,6 @@ const MODULE_OBSERVATION_RETRY: Duration = Duration::from_secs(5);
 const FILE_EXPIRY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
-/// How long a cleared stranded execution waits for an instance that still holds the live lock.
-const STRANDED_CLEAR_WAIT: Duration = Duration::from_secs(20);
-const LIVE_LOCK_RELEASE_WAIT: Duration = Duration::from_secs(5);
-/// The S-SEC-005 bound on one fault file.
-const FAULT_FILE_LIMIT_BYTES: u64 = 65_536;
 
 pub fn main() -> ExitCode {
     // Magisk starts services with umask 0; everything this daemon creates is its own alone.
@@ -101,12 +92,12 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), DomainError> {
+fn run() -> Result<(), ToolError> {
     let reason = std::env::args()
         .nth(1)
         .map_or(Ok(DaemonStart::Boot), |argument| {
             DaemonStart::from_argument(&argument)
-                .ok_or_else(|| DomainError::invalid("invalid daemon startup reason"))
+                .ok_or_else(|| ToolError::invalid("invalid daemon startup reason"))
         })?;
     eprintln!("harnessgeekd: starting ({})", reason.argument());
     let handoff = Arc::new(Daemon::discover()?).run(reason)?;
@@ -119,12 +110,12 @@ fn run() -> Result<(), DomainError> {
     Ok(())
 }
 
-pub(crate) fn write_startup_line(line: &str) -> Result<(), DomainError> {
+pub(crate) fn write_startup_line(line: &str) -> Result<(), ToolError> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{line}")
         .and_then(|()| stdout.flush())
         .map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot report daemon lifecycle to supervisor",
                 &error,
@@ -142,7 +133,6 @@ struct Daemon {
     module_root: PathBuf,
     base: PathBuf,
     sdk_int: u32,
-    store: Arc<StateStore>,
     recycle: Arc<Recycle>,
     alarm: Arc<crate::automation_wake::AlarmDelivery>,
     host: Mutex<HostSlot>,
@@ -155,14 +145,14 @@ struct Daemon {
 struct HostSlot {
     host: Option<MagiskHost>,
     observation: Option<ModuleObservation>,
-    failure: Option<DomainError>,
+    failure: Option<ToolError>,
     failures: usize,
     retry_at: Instant,
     observation_retry_at: Option<Instant>,
 }
 
 impl Daemon {
-    fn discover() -> Result<Self, DomainError> {
+    fn discover() -> Result<Self, ToolError> {
         let executable = fs::canonicalize(
             std::env::current_exe().map_err(|_| io_error("cannot resolve daemon executable"))?,
         )
@@ -176,7 +166,7 @@ impl Daemon {
         if executable != module_root.join("bin").join("harnessgeekd")
             || module_root.file_name().and_then(|value| value.to_str()) != Some(identity.module_id)
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::PermissionDenied,
                 "daemon executable is outside its fixed module identity",
             ));
@@ -186,13 +176,13 @@ impl Daemon {
             .ok()
             .filter(|value| (33..=37).contains(value))
             .ok_or_else(|| {
-                DomainError::new(
+                ToolError::new(
                     ErrorCode::CapabilityUnavailable,
                     "device SDK has no fixed helper",
                 )
             })?;
         let base = identity.state_base();
-        let store = Arc::new(initialize_store(&base)?);
+        initialize_store(&base)?;
         let recycle = Arc::new(Recycle::default());
         let pusher = Arc::new(Pusher::with_lifecycle(Arc::clone(&recycle)));
         Ok(Self {
@@ -200,7 +190,6 @@ impl Daemon {
             module_root,
             base,
             sdk_int,
-            store,
             alarm: Arc::new(crate::automation_wake::AlarmDelivery::new(Arc::clone(
                 &recycle,
             ))),
@@ -220,7 +209,7 @@ impl Daemon {
         })
     }
 
-    fn run(self: Arc<Self>, reason: DaemonStart) -> Result<IdleHandoff, DomainError> {
+    fn run(self: Arc<Self>, reason: DaemonStart) -> Result<IdleHandoff, ToolError> {
         if reason == DaemonStart::Wake {
             self.pusher.app_woke();
         }
@@ -282,7 +271,7 @@ impl Daemon {
                 if let Some(host) = host {
                     host.shutdown();
                 }
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::IoError,
                     "execution cleanup is unverified; the supervisor restarts the daemon",
                 ));
@@ -313,7 +302,7 @@ impl Daemon {
                 );
                 last_lifecycle = Some(lifecycle);
             }
-            let now = Duration::from_millis(BoottimeClock.boot_millis()?);
+            let now = boottime()?;
             if let Some(frontend) = idle.observe(now, revision, grace) {
                 if let Some(next_due) = self.try_idle_exit(frontend, &mut app_wake)? {
                     return Ok(next_due);
@@ -380,7 +369,7 @@ impl Daemon {
 
     fn refresh_file_expiry(&self, agent: &AgentHost) -> Option<SystemTime> {
         let now = SystemTime::now();
-        let next_screenshot = (|| -> Result<Option<SystemTime>, DomainError> {
+        let next_screenshot = (|| -> Result<Option<SystemTime>, ToolError> {
             let next = agent.next_screenshot_expiry()?;
             if next.is_some_and(|due| due <= now) {
                 agent.expire_screenshots()?;
@@ -410,7 +399,7 @@ impl Daemon {
 
     fn remove_expired_outputs(&self) -> Option<SystemTime> {
         let now = SystemTime::now();
-        match OutputFiles::new(&self.base).remove_expired(now, OUTPUT_FILE_LIFETIME) {
+        match tools::artifacts::expire_outputs(&self.base, now) {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("harnessgeekd: cannot expire output files: {error}");
@@ -419,7 +408,7 @@ impl Daemon {
         }
     }
 
-    fn bind_wake_socket(&self) -> Result<ActiveWakeSocket, DomainError> {
+    fn bind_wake_socket(&self) -> Result<ActiveWakeSocket, ToolError> {
         let pusher = Arc::clone(&self.pusher);
         let alarm = Arc::clone(&self.alarm);
         ActiveWakeSocket::bind(
@@ -437,7 +426,7 @@ impl Daemon {
         &self,
         frontend: u64,
         app_wake: &mut Option<ActiveWakeSocket>,
-    ) -> Result<Option<IdleHandoff>, DomainError> {
+    ) -> Result<Option<IdleHandoff>, ToolError> {
         let mut slot = self.slot();
         let Some(host) = slot.host.as_ref() else {
             return Ok(None);
@@ -556,19 +545,10 @@ impl Daemon {
             let observation = observe_module(&self.module_root, &self.identity)?;
             slot.observation = Some(observation.clone());
             observation.readiness(&self.identity, VERSION_CODE)?;
-            let owner = self.store.read_owner()?;
-            if owner.host != RuntimeHost::MagiskBackend {
-                return Err(DomainError::new(
-                    ErrorCode::StaleAuthority,
-                    "the canonical store belongs to another host",
-                ));
-            }
             MagiskHost::activate(
-                Arc::clone(&self.store),
                 &self.module_root,
                 &self.base,
                 self.sdk_int,
-                owner,
                 crate::magisk_host::HostServices {
                     recycle: Arc::clone(&self.recycle),
                     alarm: Arc::clone(&self.alarm),
@@ -636,15 +616,11 @@ impl Daemon {
             "status" => Ok(self.status()),
             "submit" => self.submit(payload),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),
-            "maintenance_state" => self.maintenance_state(),
-            "fault_files" => Ok(self.fault_files()),
-            "reset_runtime_data" => Ok(self.reset_runtime_data()),
-            "stranded_executions" => persistence::stranded_execution_count(&self.base)
-                .map(|count| json!({"count": count})),
-            "clear_stranded_executions" => Ok(self.clear_stranded_executions()),
+            "maintenance_state" => Ok(self.maintenance_state()),
+            "reset_runtime_data" => self.reset_runtime_data(),
             "update.status" | "update.check" | "update.install" => self.update.get().map_or_else(
                 || {
-                    Err(DomainError::new(
+                    Err(ToolError::new(
                         ErrorCode::CapabilityUnavailable,
                         "the updater is not ready",
                     ))
@@ -658,7 +634,7 @@ impl Daemon {
                     Ok(update.status())
                 },
             ),
-            _ => Err(DomainError::new(
+            _ => Err(ToolError::new(
                 ErrorCode::ProtocolIncompatible,
                 "unknown frontend operation",
             )),
@@ -677,7 +653,6 @@ impl Daemon {
         });
         if let Some(host) = &slot.host {
             status["runtime_instance_id"] = Value::from(host.instance_id().as_str());
-            status["root_guard_ready"] = Value::from(host.guard_ready());
             status["helper_ready"] = Value::from(host.helper_ready());
             status["module_ready"] = Value::from(host.module_ready());
         }
@@ -690,15 +665,14 @@ impl Daemon {
         status
     }
 
-    fn submit(&self, payload: &Value) -> Result<Value, DomainError> {
+    fn submit(&self, payload: &Value) -> Result<Value, ToolError> {
         let envelope = payload
             .get("envelope")
             .filter(|value| value.is_object())
             .ok_or_else(invalid_payload)?;
         let encoded = serde_json::to_vec(envelope).map_err(|_| invalid_payload())?;
-        let host = self.submitter()?;
-        let tools = host.tools()?;
-        let response = match runtime::decode_public_envelope(&encoded) {
+        let tools = self.tools()?;
+        let response = match decode_envelope(envelope, &encoded) {
             Ok(request) => {
                 let ToolInput {
                     tool,
@@ -713,7 +687,7 @@ impl Daemon {
             Err(error) => *error,
         };
         serde_json::to_value(response)
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "tool response encoding failed"))
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "tool response encoding failed"))
     }
 
     /// The Runtime session and the current host status for diagnostics.
@@ -729,148 +703,40 @@ impl Daemon {
         snapshot
     }
 
-    /// The S-SEC-005 fault files as stored, for the frontend's diagnostics export to validate.
-    fn fault_files(&self) -> Value {
-        let mut files = serde_json::Map::new();
-        for role in ["runtime", "host", "supervisor", "maintenance"] {
-            let path = self.base.join("diagnostics").join(format!("{role}.json"));
-            let read = fs::File::open(&path).and_then(|file| {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(
-                    &mut std::io::Read::take(file, FAULT_FILE_LIMIT_BYTES + 1),
-                    &mut bytes,
-                )?;
-                Ok(bytes)
-            });
-            let entry = match read {
-                Ok(bytes) if bytes.len() as u64 <= FAULT_FILE_LIMIT_BYTES => {
-                    match String::from_utf8(bytes) {
-                        Ok(content) => json!({"content": content}),
-                        Err(_) => json!({"status": "corrupt"}),
-                    }
-                }
-                Ok(_) => json!({"status": "corrupt"}),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    json!({"status": "missing"})
-                }
-                Err(_) => json!({"status": "unreadable"}),
-            };
-            files.insert(role.to_owned(), entry);
-        }
-        Value::Object(files)
-    }
-
-    fn maintenance_state(&self) -> Result<Value, DomainError> {
-        let blocker = self.store.maintenance_blocker()?;
-        let cleanup =
-            persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-        Ok(json!({
+    fn maintenance_state(&self) -> Value {
+        let slot = self.slot();
+        let corrupt = slot.failure.as_ref().is_some_and(|error| error.reason == tools::STATE_CORRUPT);
+        json!({
             "schema_version": 1,
-            "blocker": blocker.token(),
-            "cleanup": if cleanup { "verified" } else { "unverified" },
-        }))
+            "blocker": if corrupt { "store_corrupt" } else { "none" },
+            "cleanup": "verified",
+        })
     }
 
-    /// Empties the store into a fresh generation of this same host, then starts that host. A
-    /// live host is reset only once it holds no work; without one, only a corrupt store or owner
-    /// qualifies.
-    fn reset_runtime_data(&self) -> Value {
+    fn reset_runtime_data(&self) -> Result<Value, ToolError> {
         let mut slot = self.slot();
-        let reset = (|| -> Result<(), DomainError> {
-            if let Some(host) = slot.host.as_ref() {
-                let owner = self.store.read_owner()?;
-                host.record_reset_intent(&reset_intent_for(&owner)?)?;
-                if let Some(host) = slot.host.take() {
-                    host.shutdown();
-                }
-            } else {
-                let cleanup =
-                    persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-                match self.store.maintenance_blocker()? {
-                    MaintenanceBlocker::OwnerCorrupt => {
-                        self.store.reset_malformed_owner(
-                            new_uuid()?,
-                            RuntimeHost::MagiskBackend,
-                            cleanup,
-                        )?;
-                        return Ok(());
-                    }
-                    MaintenanceBlocker::StoreCorrupt => {
-                        let owner = self.store.read_owner()?;
-                        self.store.record_corrupt_store_reset_intent(
-                            &reset_intent_for(&owner)?,
-                            cleanup,
-                        )?;
-                    }
-                    MaintenanceBlocker::None
-                        if !self.base.join("runtime-reset-intent.json").exists() =>
-                    {
-                        return Err(DomainError::new(
-                            ErrorCode::HostTransitionPending,
-                            "reset needs the started Runtime or a corrupt store",
-                        ));
-                    }
-                    MaintenanceBlocker::None => {}
-                }
-            }
-            await_live_lock_release(&self.base)?;
-            let cleanup =
-                persistence::guard_cleanup_verified(&self.base, &read_boot_id()?, &ProcFacts)?;
-            self.store.recover_confirmed_reset(cleanup).map(|_| ())
-        })();
-        if let Err(error) = reset {
-            return error_payload(&error);
+        if let Some(host) = slot.host.as_ref() {
+            host.tools().stop_for_reset()?;
+            slot.host.take().expect("the host being reset exists").shutdown();
+        } else if !slot.failure.as_ref().is_some_and(|error| error.reason == tools::STATE_CORRUPT) {
+            return Err(ToolError::new(ErrorCode::HostTransitionPending, "the backend is not ready to reset"));
         }
+        let cleared = tools::clear_state(&self.base);
         slot.failures = 0;
         self.activate(&mut slot);
-        match &slot.failure {
-            None => json!({"reset": true}),
-            Some(error) => error_payload(error),
+        cleared?;
+        if let Some(error) = &slot.failure {
+            return Err(error.clone());
         }
+        Ok(json!({"schema_version": 1, "reset": true}))
     }
 
-    /// Settles the executions a lost instance left running, which keep this host from starting,
-    /// then starts it. Refused while the host is started, since its executions are not stranded.
-    fn clear_stranded_executions(&self) -> Value {
-        let mut slot = self.slot();
-        if slot.host.is_some() {
-            return error_payload(&DomainError::new(
-                ErrorCode::StaleAuthority,
-                "the started Runtime owns its executions",
-            ));
-        }
-        let cleared = runtime::AutomationClock::wall(&runtime::BoottimeClock).and_then(
-            |(ended_at, now_ms)| {
-                persistence::clear_stranded_executions(
-                    &self.base,
-                    &ended_at,
-                    now_ms,
-                    STRANDED_CLEAR_WAIT,
-                )
-            },
-        );
-        match cleared {
-            Ok(cleared) => {
-                slot.failures = 0;
-                self.activate(&mut slot);
-                json!({"cleared": cleared})
-            }
-            Err(error) => error_payload(&error),
-        }
-    }
-
-    /// The started Runtime's submitter: the agent's way into the Runtime tools.
-    fn submitter(&self) -> Result<crate::magisk_host::HostSubmitter, DomainError> {
+    fn tools(&self) -> Result<Arc<Tools>, ToolError> {
         self.slot()
             .host
             .as_ref()
-            .map(MagiskHost::submitter)
-            .ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "Magisk Runtime is not started",
-                )
-            })
+            .map(|host| Arc::clone(host.tools()))
+            .ok_or_else(|| ToolError::new(ErrorCode::CapabilityUnavailable, "Magisk Runtime is not started"))
     }
 
     fn slot(&self) -> MutexGuard<'_, HostSlot> {
@@ -903,7 +769,7 @@ impl ActiveWakeSocket {
         base: &Path,
         recycle: Arc<Recycle>,
         on_wake: impl Fn(u8) + Send + 'static,
-    ) -> Result<Self, DomainError> {
+    ) -> Result<Self, ToolError> {
         let path = base.join(ACTIVE_DAEMON_WAKE_SOCKET);
         let mut result = UnixDatagram::bind(&path);
         if result
@@ -917,7 +783,7 @@ impl ActiveWakeSocket {
                     .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
             if stale {
                 fs::remove_file(&path).map_err(|error| {
-                    DomainError::os(
+                    ToolError::os(
                         ErrorCode::IoError,
                         "cannot remove stale wake socket",
                         &error,
@@ -927,7 +793,7 @@ impl ActiveWakeSocket {
             }
         }
         let socket = result.map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot listen for forwarded App wakes",
                 &error,
@@ -952,7 +818,7 @@ impl ActiveWakeSocket {
                 }
             })
             .map_err(|error| {
-                DomainError::os(ErrorCode::IoError, "cannot start App wake receiver", &error)
+                ToolError::os(ErrorCode::IoError, "cannot start App wake receiver", &error)
             })?;
         Ok(guard)
     }
@@ -968,10 +834,10 @@ impl Drop for ActiveWakeSocket {
     }
 }
 
-fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError> {
-    fn name(path: &Path) -> Result<CString, DomainError> {
+fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> {
+    fn name(path: &Path) -> Result<CString, ToolError> {
         CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| DomainError::invalid("module watch path contains NUL"))
+            .map_err(|_| ToolError::invalid("module watch path contains NUL"))
     }
 
     const MASK: u32 = libc::IN_ATTRIB
@@ -984,7 +850,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
         | libc::IN_MOVE_SELF;
     let directory = module
         .parent()
-        .ok_or_else(|| DomainError::invalid("module has no parent"))?;
+        .ok_or_else(|| ToolError::invalid("module has no parent"))?;
     let modules = [
         name(&directory.join(ModuleIdentity::stable().module_id))?,
         name(&directory.join(ModuleIdentity::debug().module_id))?,
@@ -992,7 +858,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
     let directory = name(directory)?;
     let descriptor = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
     if descriptor < 0 {
-        return Err(DomainError::os(
+        return Err(ToolError::os(
             ErrorCode::IoError,
             "cannot initialize module watcher",
             &io::Error::last_os_error(),
@@ -1000,7 +866,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
     }
     let mut events = unsafe { fs::File::from_raw_fd(descriptor) };
     if unsafe { libc::inotify_add_watch(descriptor, directory.as_ptr(), MASK) } < 0 {
-        return Err(DomainError::os(
+        return Err(ToolError::os(
             ErrorCode::IoError,
             "cannot watch the modules directory",
             &io::Error::last_os_error(),
@@ -1019,7 +885,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
         Ok(())
     };
     update_watches(descriptor).map_err(|error| {
-        DomainError::os(ErrorCode::IoError, "cannot watch module files", &error)
+        ToolError::os(ErrorCode::IoError, "cannot watch module files", &error)
     })?;
     thread::Builder::new()
         .name("daemon-module-watch".to_owned())
@@ -1043,7 +909,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), DomainError
             }
         })
         .map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot start module watcher", &error)
+            ToolError::os(ErrorCode::IoError, "cannot start module watcher", &error)
         })?;
     Ok(())
 }
@@ -1087,10 +953,10 @@ struct DaemonRuntime {
 }
 
 impl DaemonRuntime {
-    fn daemon(&self) -> Result<Arc<Daemon>, DomainError> {
+    fn daemon(&self) -> Result<Arc<Daemon>, ToolError> {
         self.daemon
             .upgrade()
-            .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "the daemon has ended"))
+            .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "the daemon has ended"))
     }
 }
 
@@ -1105,32 +971,32 @@ impl agent::tools::ScreenLease for AgentScreenLease {
 impl RuntimePort for DaemonRuntime {
     fn acquire_screen(
         &self,
-    ) -> agent::runner::BoxFuture<'_, Result<Option<Box<dyn agent::tools::ScreenLease>>, DomainError>>
+    ) -> agent::runner::BoxFuture<'_, Result<Option<Box<dyn agent::tools::ScreenLease>>, ToolError>>
     {
         Box::pin(async move {
-            let submitter = self.daemon()?.submitter()?;
+            let tools = self.daemon()?.tools()?;
             Ok(Some(Box::new(AgentScreenLease(
-                submitter.acquire_screen().await?,
+                tools.screen.input.hold().await?,
             )) as Box<dyn agent::tools::ScreenLease>))
         })
     }
 
     fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
-        let host = self.daemon().and_then(|daemon| daemon.submitter())
-            .map_err(ToolCallError::Host)?;
-        host.tools()
+        self.daemon().and_then(|daemon| daemon.tools())
             .map_err(ToolCallError::Host)?
             .call(tool, action, input)
             .map_err(ToolCallError::Tool)
     }
 
-    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {
-        self.daemon()?.submitter()?.read_image(image_ref)
+    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), ToolError> {
+        let tools = self.daemon()?.tools()?;
+        let (bytes, mime) = tools::artifacts::read(tools.base(), image_ref)?;
+        Ok((bytes, mime.to_owned()))
     }
 
-    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, DomainError> {
+    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
         let _activity = self.frontend.reserve_activity().ok_or_else(|| {
-            DomainError::new(
+            ToolError::new(
                 ErrorCode::CapabilityUnavailable,
                 "daemon is ending its idle instance",
             )
@@ -1140,7 +1006,7 @@ impl RuntimePort for DaemonRuntime {
                 Ok(true)
             })?
             .ok_or_else(|| {
-                DomainError::new(ErrorCode::InternalError, "browser search did not start")
+                ToolError::new(ErrorCode::InternalError, "browser search did not start")
             })
     }
 }
@@ -1171,83 +1037,67 @@ impl EventPort for LinkEvents {
     }
 }
 
-fn initialize_store(base: &Path) -> Result<StateStore, DomainError> {
+fn initialize_store(base: &Path) -> Result<(), ToolError> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(base)
         .map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot create the state directory",
                 &error,
             )
         })?;
     fs::set_permissions(base, fs::Permissions::from_mode(0o700)).map_err(|error| {
-        DomainError::os(
+        ToolError::os(
             ErrorCode::IoError,
             "cannot protect the state directory",
             &error,
         )
-    })?;
-    let store = StateStore::new(base.to_path_buf());
-    if !base.join("runtime-owner.json").exists() && !base.join("runtime-state.json").exists() {
-        store.initialize(
-            &RuntimeOwner {
-                schema_version: 1,
-                runtime_epoch: new_uuid()?,
-                host: RuntimeHost::MagiskBackend,
-                host_generation: 1,
-            },
-            &CanonicalState::default(),
-        )?;
-    }
-    FaultFileStore::initialize_all_by_apk(base)?;
-    Ok(store)
-}
-
-fn reset_intent_for(owner: &RuntimeOwner) -> Result<RuntimeResetIntent, DomainError> {
-    Ok(RuntimeResetIntent {
-        schema_version: 1,
-        reset_id: new_uuid()?,
-        runtime_epoch: owner.runtime_epoch.clone(),
-        source_host_generation: owner.host_generation,
-        target_host: owner.host,
-        target_host_generation: owner.host_generation.checked_add(1).ok_or_else(|| {
-            DomainError::new(ErrorCode::ResourceLimit, "host generation exhausted")
-        })?,
     })
 }
 
-/// Waits a bounded time for the released instance's live lock, so a lingering reference fails the
-/// reset explicitly, leaving its intent for the next attempt.
-fn await_live_lock_release(base: &Path) -> Result<(), DomainError> {
-    let deadline = Instant::now() + LIVE_LOCK_RELEASE_WAIT;
-    loop {
-        if persistence::FileLock::try_acquire(&base.join("runtime-live.lock"))?.is_some() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(DomainError::new(
-                ErrorCode::IoError,
-                "the released Runtime instance still holds the live lock",
-            ));
-        }
-        thread::sleep(Duration::from_millis(20));
+fn decode_envelope(
+    value: &Value,
+    encoded: &[u8],
+) -> Result<PublicRequest<ToolInput>, Box<PublicResponse<Value>>> {
+    let rejected = |id, error| Box::new(PublicResponse::error(id, error));
+    if encoded.len() > tools::FRAME_LIMIT {
+        return Err(rejected(None, PublicError::new(ErrorCode::ResourceLimit, "contract.request")));
     }
+    let request_id = value["request_id"]
+        .as_str()
+        .and_then(|id| RequestId::parse(id.to_owned()).ok());
+    if value["protocol_version"].as_u64().is_some_and(|version| version != u64::from(contract::PROTOCOL_VERSION)) {
+        return Err(rejected(request_id, PublicError::new(ErrorCode::ProtocolIncompatible, "contract.request")));
+    }
+    serde_json::from_slice(encoded).map_err(|error| {
+        let operation = tool_schema::tool_operation(
+            value["payload"]["tool"].as_str().unwrap_or_default(),
+            value["payload"]["action"].as_str().unwrap_or_default(),
+        );
+        let (field, reason) = tool_schema::diagnose_public_request_error(value, &error.to_string());
+        rejected(request_id, PublicError::invalid_argument(operation, field, reason))
+    })
 }
 
-fn new_uuid() -> Result<UuidV4, DomainError> {
-    UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))
+fn boottime() -> Result<Duration, ToolError> {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: the output is a live writable timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+        return Err(ToolError::os(ErrorCode::IoError, "cannot read the boot clock", &io::Error::last_os_error()));
+    }
+    let seconds = u64::try_from(now.tv_sec).map_err(|_| io_error("boot clock is invalid"))?;
+    Ok(Duration::new(seconds, now.tv_nsec as u32))
 }
 
-fn invalid_payload() -> DomainError {
-    DomainError::invalid("invalid frontend request payload")
+fn invalid_payload() -> ToolError {
+    ToolError::invalid("invalid frontend request payload")
 }
 
-const fn io_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::IoError, reason)
+const fn io_error(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::IoError, reason)
 }
 
 fn resolve_lifecycle_activity(

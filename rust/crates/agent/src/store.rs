@@ -2,7 +2,7 @@
 //! `transcript.jsonl` and `blobs/`.
 
 use contract::{ErrorCode, RecordBody, TranscriptRecord, UuidV4};
-use domain::DomainError;
+use contract::ToolError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -100,18 +100,18 @@ impl SessionStore {
         }
     }
 
-    pub fn create(&self, meta: &SessionMeta) -> Result<UuidV4, DomainError> {
+    pub fn create(&self, meta: &SessionMeta) -> Result<UuidV4, ToolError> {
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "session id is invalid"))?;
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "session id is invalid"))?;
         let directory = self.directory(&id);
         create_directory(&self.base, &directory.join(BLOBS))?;
         write_json(&directory.join(META), meta)?;
         Ok(id)
     }
 
-    pub fn meta(&self, id: &UuidV4) -> Result<SessionMeta, DomainError> {
+    pub fn meta(&self, id: &UuidV4) -> Result<SessionMeta, ToolError> {
         read_json(&self.directory(id).join(META))?
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "session does not exist"))
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "session does not exist"))
     }
 
     /// Serializes metadata writes so an asynchronous title cannot overwrite a rename.
@@ -119,13 +119,13 @@ impl SessionStore {
         &self,
         id: &UuidV4,
         change: impl FnOnce(&mut SessionMeta) -> bool,
-    ) -> Result<bool, DomainError> {
+    ) -> Result<bool, ToolError> {
         let _write = self
             .meta_writes
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if !self.directory(id).join(META).is_file() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotFound,
                 "session does not exist",
             ));
@@ -138,7 +138,7 @@ impl SessionStore {
         Ok(true)
     }
 
-    pub fn set_generated_title(&self, id: &UuidV4, title: String) -> Result<bool, DomainError> {
+    pub fn set_generated_title(&self, id: &UuidV4, title: String) -> Result<bool, ToolError> {
         self.change_meta(id, |meta| {
             if meta.title_origin != TitleOrigin::Default {
                 return false;
@@ -150,7 +150,7 @@ impl SessionStore {
     }
 
     /// Every session whose metadata reads. A directory that is not a session is skipped.
-    pub fn list(&self) -> Result<Vec<(UuidV4, SessionMeta)>, DomainError> {
+    pub fn list(&self) -> Result<Vec<(UuidV4, SessionMeta)>, ToolError> {
         let entries = match fs::read_dir(&self.sessions) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -173,7 +173,7 @@ impl SessionStore {
         Ok(sessions)
     }
 
-    pub fn delete(&self, id: &UuidV4) -> Result<(), DomainError> {
+    pub fn delete(&self, id: &UuidV4) -> Result<(), ToolError> {
         let _write = self
             .meta_writes
             .lock()
@@ -182,10 +182,10 @@ impl SessionStore {
             .map_err(|error| io_error("cannot delete session", &error))
     }
 
-    pub fn open_transcript(&self, id: &UuidV4) -> Result<Transcript, DomainError> {
+    pub fn open_transcript(&self, id: &UuidV4) -> Result<Transcript, ToolError> {
         let directory = self.directory(id);
         if !directory.join(META).is_file() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotFound,
                 "session does not exist",
             ));
@@ -213,7 +213,7 @@ impl SessionStore {
         &self,
         id: &UuidV4,
         derive: impl FnOnce(&[TranscriptRecord]) -> T,
-    ) -> Result<T, DomainError> {
+    ) -> Result<T, ToolError> {
         let directory = self.directory(id);
         let transcript_len = || match fs::metadata(directory.join(TRANSCRIPT)) {
             Ok(metadata) => Ok(metadata.len()),
@@ -248,7 +248,7 @@ impl SessionStore {
 
     /// The session's records, read without opening it for writing; a torn last line is left
     /// out. For views of sessions that are not open.
-    fn read_records(&self, id: &UuidV4) -> Result<Vec<TranscriptRecord>, DomainError> {
+    fn read_records(&self, id: &UuidV4) -> Result<Vec<TranscriptRecord>, ToolError> {
         let file = match File::open(self.directory(id).join(TRANSCRIPT)) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -264,7 +264,7 @@ impl SessionStore {
                 }
                 _ if lines.peek().is_none() => break,
                 _ => {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::IoError,
                         "transcript has a corrupt record",
                     ));
@@ -280,7 +280,7 @@ impl SessionStore {
         id: &UuidV4,
         cutoff: SystemTime,
         removed: &mut bool,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         self.visit_screenshots(id, |path, modified| {
             if modified <= cutoff {
                 fs::remove_file(path)?;
@@ -293,7 +293,7 @@ impl SessionStore {
     pub(crate) fn next_screenshot_expiry(
         &self,
         retention: Duration,
-    ) -> Result<Option<SystemTime>, DomainError> {
+    ) -> Result<Option<SystemTime>, ToolError> {
         let mut earliest = None;
         for (id, _) in self.list()? {
             self.visit_screenshots(&id, |_, modified| {
@@ -310,7 +310,7 @@ impl SessionStore {
         &self,
         id: &UuidV4,
         mut visit: impl FnMut(&Path, SystemTime) -> std::io::Result<()>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let entries = match fs::read_dir(self.blobs(id)) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -343,17 +343,17 @@ impl SessionStore {
         id: &UuidV4,
         name: &str,
         offset: u64,
-    ) -> Result<(u64, Vec<u8>), DomainError> {
+    ) -> Result<(u64, Vec<u8>), ToolError> {
         let path = self.blobs(id).join(name);
         let readable = |error: std::io::Error| {
             if error.kind() == ErrorKind::NotFound {
-                DomainError::new(ErrorCode::NotFound, "the image has been cleared")
+                ToolError::new(ErrorCode::NotFound, "the image has been cleared")
             } else {
                 io_error("cannot read image blob", &error)
             }
         };
         if !fs::symlink_metadata(&path).map_err(readable)?.is_file() {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotFound,
                 "the image is not a regular file",
             ));
@@ -361,10 +361,10 @@ impl SessionStore {
         let mut file = File::open(&path).map_err(readable)?;
         let total_bytes = file.metadata().map_err(readable)?.len();
         if total_bytes == 0 {
-            return Err(DomainError::new(ErrorCode::IoError, "the image is empty"));
+            return Err(ToolError::new(ErrorCode::IoError, "the image is empty"));
         }
         if offset >= total_bytes {
-            return Err(DomainError::invalid("offset is outside the image"));
+            return Err(ToolError::invalid("offset is outside the image"));
         }
         file.seek(SeekFrom::Start(offset)).map_err(readable)?;
         let size = (total_bytes - offset).min(IMAGE_CHUNK_BYTES) as usize;
@@ -395,7 +395,7 @@ pub struct Transcript {
 impl Transcript {
     /// Loads the file. A torn last line (no newline or not a record) is cut off so the next
     /// append starts on a line of its own; a bad line before it is corruption.
-    pub fn open(path: &Path) -> Result<Self, DomainError> {
+    pub fn open(path: &Path) -> Result<Self, ToolError> {
         let mut options = OpenOptions::new();
         // Not append mode: a torn tail must be truncatable. Writes stay at the end because this
         // transcript is the file's only writer.
@@ -436,7 +436,7 @@ impl Transcript {
                         .read_until(b'\n', &mut rest)
                         .map_err(|error| io_error("cannot read transcript", &error))?;
                     if !rest.is_empty() {
-                        return Err(DomainError::new(
+                        return Err(ToolError::new(
                             ErrorCode::IoError,
                             "transcript has a corrupt record",
                         ));
@@ -477,7 +477,7 @@ impl Transcript {
         at_ms: i64,
         model: Option<String>,
         body: RecordBody,
-    ) -> Result<&TranscriptRecord, DomainError> {
+    ) -> Result<&TranscriptRecord, ToolError> {
         let record = TranscriptRecord {
             seq: self.next_seq(),
             at_ms,
@@ -489,7 +489,7 @@ impl Transcript {
                 .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
         }
         let mut line = serde_json::to_vec(&record).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "record serialization failed")
+            ToolError::new(ErrorCode::InternalError, "record serialization failed")
         })?;
         line.push(b'\n');
         if let Err(error) = self
@@ -528,7 +528,7 @@ pub fn effective(records: &[TranscriptRecord]) -> Vec<&TranscriptRecord> {
     kept
 }
 
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, DomainError> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, ToolError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -536,32 +536,32 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
     };
     serde_json::from_slice(&bytes)
         .map(Some)
-        .map_err(|_| DomainError::new(ErrorCode::IoError, "canonical JSON is corrupt"))
+        .map_err(|_| ToolError::new(ErrorCode::IoError, "canonical JSON is corrupt"))
 }
 
-pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), DomainError> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), ToolError> {
     let bytes = serde_json::to_vec(value)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
     write_bytes(path, &bytes)
 }
 
-pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     common::atomic_write(path, bytes).map_err(|error| file_error("cannot write storage file", path, &error))
 }
 
-pub(crate) fn create_directory(root: &Path, directory: &Path) -> Result<(), DomainError> {
+pub(crate) fn create_directory(root: &Path, directory: &Path) -> Result<(), ToolError> {
     common::create_private_directory(root, directory)
         .map_err(|error| file_error("cannot create storage directory", directory, &error))
 }
 
-fn file_error(reason: &'static str, path: &Path, error: &std::io::Error) -> DomainError {
+fn file_error(reason: &'static str, path: &Path, error: &std::io::Error) -> ToolError {
     let mut failure = io_error(reason, error);
     failure.peer_reason = Some(path.display().to_string());
     failure
 }
 
-fn io_error(reason: &'static str, error: &std::io::Error) -> DomainError {
-    DomainError::os(ErrorCode::IoError, reason, error)
+fn io_error(reason: &'static str, error: &std::io::Error) -> ToolError {
+    ToolError::os(ErrorCode::IoError, reason, error)
 }
 
 #[cfg(test)]

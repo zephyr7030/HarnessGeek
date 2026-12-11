@@ -333,14 +333,14 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
     val rustTargetPath = rustTarget.get().asFile.absolutePath
     val buildRust = tasks.register<Exec>("build${capitalized}MagiskRust") {
         workingDir(rootProject.file("rust"))
-        inputs.files(rootProject.fileTree("rust/crates") { include("**/*.rs", "**/Cargo.toml") })
+        inputs.files(rootProject.fileTree("rust/crates") { include("**/*.rs", "**/Cargo.toml", "daemon/src/tools/schema.json") })
         inputs.files(rootProject.file("rust/Cargo.toml"), rootProject.file("rust/Cargo.lock"))
         outputs.dir(rustTarget)
         val features = if (debugModule) listOf("--features", "daemon/debug-module") else emptyList()
         commandLine(
             listOf(
                 "cargo", "ndk", "-t", "arm64-v8a", "--platform", "33", "build", "--locked", "--release",
-                "-p", "daemon", "-p", "supervisor", "-p", "app_native", "--bins",
+                "-p", "daemon", "-p", "supervisor", "--bins",
             ) + features,
         )
         environment("ANDROID_NDK_HOME", ndkPath)
@@ -376,10 +376,6 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
         }
         from(rustTarget.map { it.file("aarch64-linux-android/release/harnessgeekd") }) {
             into("bin")
-        }
-        from(rustTarget.map { it.file("aarch64-linux-android/release/harnessgeek_exec_guard") }) {
-            into("bin")
-            rename { "harnessgeek-exec-guard" }
         }
         helperJars.forEach { (api, task) ->
             from(task.flatMap { it.archiveFile }) {

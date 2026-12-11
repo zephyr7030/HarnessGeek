@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 
-enum class MaintenanceBlocker { None, OwnerCorrupt, StoreCorrupt }
+enum class MaintenanceBlocker { None, StoreCorrupt }
 
 /** One validated S-UI-017 `getMaintenanceState` reply. */
 data class MaintenanceState(val blocker: MaintenanceBlocker, val cleanupVerified: Boolean) {
@@ -24,7 +24,6 @@ object MaintenanceReplies {
         MaintenanceState(
             blocker = when (value.string("blocker")) {
                 "none" -> MaintenanceBlocker.None
-                "owner_corrupt" -> MaintenanceBlocker.OwnerCorrupt
                 "store_corrupt" -> MaintenanceBlocker.StoreCorrupt
                 else -> error("blocker")
             },

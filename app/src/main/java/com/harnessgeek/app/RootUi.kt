@@ -25,6 +25,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
 import com.harnessgeek.ui.maintenance.MaintenanceViewModel
+import com.harnessgeek.ui.maintenance.RuntimeResetAction
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.settings.AboutRoute
 import com.harnessgeek.ui.settings.LicensesRoute
@@ -122,7 +123,6 @@ fun RootUi(
                         BackendGate(
                             state = state,
                             recheck = root::recheck,
-                            clearStranded = root::clearStranded,
                         )
                         return@entry
                     }
@@ -169,7 +169,13 @@ fun RootUi(
                         SettingsPage.SummaryModel -> ModelChoicePage(settings, "summary_model", back)
                         SettingsPage.Agents -> AgentsPage(settings, edit = { backStack.add(AgentDefinitionEdit(it)) }, back = back)
                         SettingsPage.Skills -> SkillsPage(settings, open = { backStack.add(SkillDefinition(it)) }, back = back)
-                        SettingsPage.Context, SettingsPage.Run -> NumbersPage(settings, key.page, back)
+                        SettingsPage.Context -> NumbersPage(settings, key.page, back)
+                        SettingsPage.Run -> NumbersPage(settings, key.page, back) {
+                            RuntimeResetAction(
+                                viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) },
+                                onReset = settings::loadStorage,
+                            )
+                        }
                         SettingsPage.About -> AboutRoute(
                             repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
                             openLicenses = { backStack.add(SettingsSub(SettingsPage.Licenses)) },

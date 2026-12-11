@@ -4,7 +4,7 @@ use crate::host::{AgentHost, lock};
 use crate::provider::Part;
 use crate::store::is_screenshot_blob;
 use contract::{ErrorCode, RecordBody, SessionImageChunk, SessionImageRequest, UuidV4};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -20,7 +20,7 @@ impl AgentHost {
     pub(crate) fn session_image(
         &self,
         request: SessionImageRequest,
-    ) -> Result<SessionImageChunk, DomainError> {
+    ) -> Result<SessionImageChunk, ToolError> {
         let live = self.open(&request.id)?;
         let transcript = lock(&live.transcript);
         let records = transcript.records();
@@ -37,7 +37,7 @@ impl AgentHost {
                 _ => None,
             })
             .cloned()
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the record has no such image"))?;
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the record has no such image"))?;
         drop(transcript);
         let (total_bytes, bytes) = self
             .sessions
@@ -54,11 +54,11 @@ impl AgentHost {
         id: &UuidV4,
         name: &str,
         image: bool,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         self.sessions.meta(id)?;
         let blobs = self.sessions.blobs(id);
         std::fs::create_dir_all(&blobs).map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot create the attachment folder",
                 &error,
@@ -75,7 +75,7 @@ impl AgentHost {
             safe_file_name(name)
         );
         std::fs::File::create(blobs.join(format!("{upload}.part"))).map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot start the upload", &error)
+            ToolError::os(ErrorCode::IoError, "cannot start the upload", &error)
         })?;
         Ok(json!({"upload": upload}))
     }
@@ -87,21 +87,21 @@ impl AgentHost {
         upload: &str,
         offset: u64,
         data: &[u8],
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         use std::io::Write;
         let path = self.sessions.blobs(id).join(format!("{upload}.part"));
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .map_err(|error| {
-                DomainError::os(ErrorCode::NotFound, "the upload does not exist", &error)
+                ToolError::os(ErrorCode::NotFound, "the upload does not exist", &error)
             })?;
         let size = file
             .metadata()
-            .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot read the upload", &error))?
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the upload", &error))?
             .len();
         if size != offset {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::RevisionConflict,
                 "the chunk does not continue the upload",
             ));
@@ -109,18 +109,18 @@ impl AgentHost {
         if size + data.len() as u64 > ATTACHMENT_LIMIT_BYTES {
             drop(file);
             let _ = std::fs::remove_file(&path);
-            return Err(DomainError::invalid("an attachment is limited to 20 MB"));
+            return Err(ToolError::invalid("an attachment is limited to 20 MB"));
         }
         file.write_all(data).map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "cannot write the upload", &error)
+            ToolError::os(ErrorCode::IoError, "cannot write the upload", &error)
         })?;
         Ok(json!({"size": size + data.len() as u64}))
     }
 
-    pub(crate) fn finish_upload(&self, id: &UuidV4, upload: String) -> Result<Value, DomainError> {
+    pub(crate) fn finish_upload(&self, id: &UuidV4, upload: String) -> Result<Value, ToolError> {
         let blobs = self.sessions.blobs(id);
         std::fs::rename(blobs.join(format!("{upload}.part")), blobs.join(&upload)).map_err(
-            |error| DomainError::os(ErrorCode::NotFound, "the upload does not exist", &error),
+            |error| ToolError::os(ErrorCode::NotFound, "the upload does not exist", &error),
         )?;
         Ok(json!({"name": upload}))
     }
@@ -218,12 +218,12 @@ pub(crate) fn is_upload_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-pub(crate) fn upload_name(payload: &Value) -> Result<String, DomainError> {
+pub(crate) fn upload_name(payload: &Value) -> Result<String, ToolError> {
     payload["upload"]
         .as_str()
         .filter(|name| is_upload_name(name))
         .map(str::to_owned)
-        .ok_or_else(|| DomainError::invalid("upload is missing or invalid"))
+        .ok_or_else(|| ToolError::invalid("upload is missing or invalid"))
 }
 
 #[cfg(test)]

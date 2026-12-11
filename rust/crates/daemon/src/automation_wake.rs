@@ -2,8 +2,7 @@
 
 use crate::{process::write_startup_line, recycle::Recycle};
 use common::DAEMON_ACTIVE_DUE_PREFIX;
-use domain::DomainError;
-use runtime::{AutomationWakeDue, AutomationWakeProjection, PortFuture};
+use contract::ToolError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI64, Ordering},
@@ -58,7 +57,7 @@ impl SupervisorAlarmWake {
         }
     }
 
-    pub(crate) fn project(&self, due: Option<i64>) -> Result<(), DomainError> {
+    pub(crate) fn project(&self, due: Option<i64>) -> Result<(), ToolError> {
         if let Some(due) = due {
             write_startup_line(&format!("{DAEMON_ACTIVE_DUE_PREFIX}{due}"))?;
         } else {
@@ -78,19 +77,5 @@ impl SupervisorAlarmWake {
         self.delivery.fired.notified().await;
         self.delivery.pending.store(false, Ordering::Release);
         self.acknowledge.store(true, Ordering::Release);
-    }
-}
-
-impl AutomationWakeProjection for SupervisorAlarmWake {
-    fn arm(&self, due: Option<&AutomationWakeDue>) -> Result<bool, DomainError> {
-        self.project(due.map(|due| due.unix_millis.max(1)))?;
-        Ok(true)
-    }
-
-    fn wait(&self) -> PortFuture<'_, Result<(), DomainError>> {
-        Box::pin(async {
-            self.fired().await;
-            Ok(())
-        })
     }
 }

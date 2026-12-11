@@ -7,7 +7,7 @@ use contract::{
     DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualNode,
     VisualObserveInput, VisualSource, VisualViewInput,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -61,9 +61,9 @@ struct Tree {
     sha256: String,
 }
 
-pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value, DomainError> {
+pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value, ToolError> {
     if input.include_nodes && !(1..=MAX_NODES).contains(&input.max_nodes) {
-        return Err(DomainError::invalid("visual max_nodes is out of bounds"));
+        return Err(ToolError::invalid("visual max_nodes is out of bounds"));
     }
     let since_input = lock(&tools.screen.last_input).map(|at| at.elapsed());
     if let Some(remaining) = since_input.and_then(|since| INPUT_SETTLE.checked_sub(since)) {
@@ -134,18 +134,18 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
     Ok(result)
 }
 
-pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, DomainError> {
+pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, ToolError> {
     if input
         .region
         .as_ref()
         .is_some_and(|region| region.width == 0 || region.height == 0)
     {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "visual region dimensions must be positive",
         ));
     }
     let opened =
-        |error| DomainError::os(ErrorCode::IoError, "visual file operation failed", &error);
+        |error| ToolError::os(ErrorCode::IoError, "visual file operation failed", &error);
     let source = match &input.source {
         VisualSource::ImageRef { image_ref } => {
             let path = artifacts::find(&tools.base, image_ref)?;
@@ -153,7 +153,7 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Doma
                 path.extension().and_then(|extension| extension.to_str()),
                 Some("jpg" | "png" | "heic")
             ) {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "visual image_ref is not an image artifact",
                 ));
             }
@@ -183,7 +183,7 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Doma
     Ok(json!({"image_ref": image_ref, "width": width, "height": height, "format": "jpeg"}))
 }
 
-pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Value, DomainError> {
+pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Value, ToolError> {
     let _input = tools.screen.input.admit(input.lease_id())?;
     let focused = |operation: &str| json!({"delivered": true, "operation": operation, "target": "focused", "execution_class": "magisk"});
     let result = match input {
@@ -218,7 +218,7 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
             ..
         } => {
             if !(1..=10_000).contains(duration_ms) {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "visual swipe duration is out of bounds",
                 ));
             }
@@ -252,11 +252,11 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
             ..
         } => {
             if text.len() > MAX_TEXT_BYTES {
-                return Err(DomainError::invalid("visual text is out of bounds"));
+                return Err(ToolError::invalid("visual text is out of bounds"));
             }
             hold_window(tools, observation_id.as_ref().map(|id| id.as_str()))?;
             if text.len() > 8_192 || text.contains('\0') {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::Unsupported,
                     "root focused text exceeds the input command representation",
                 ));
@@ -280,7 +280,7 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
             let modifiers = modifier_keys(*meta_state)
                 .filter(|_| *key_code >= 0)
                 .ok_or_else(|| {
-                    DomainError::new(
+                    ToolError::new(
                         ErrorCode::Unsupported,
                         "root key input cannot represent the requested meta state",
                     )
@@ -309,12 +309,12 @@ fn coordinate(operation: &str) -> Value {
     json!({"delivered": true, "operation": operation, "target": "coordinate", "execution_class": "magisk"})
 }
 
-fn run_input(arguments: &[&str]) -> Result<(), DomainError> {
+fn run_input(arguments: &[&str]) -> Result<(), ToolError> {
     run("/system/bin/input", arguments, INPUT_TIMEOUT, 1 << 20).map(|_| ())
 }
 
 /// The live observation `id` names.
-fn observation(tools: &Tools, id: &str) -> Result<Observation, DomainError> {
+fn observation(tools: &Tools, id: &str) -> Result<Observation, ToolError> {
     let mut observations = lock(&tools.screen.observations);
     match observations.get(id) {
         Some(found) if now_ms().saturating_sub(found.created_ms) < TTL_MS => Ok(found.clone()),
@@ -334,7 +334,7 @@ fn aim(
     operation: &str,
     from: (u32, u32),
     to: Option<(u32, u32)>,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let observed = observation(tools, id)?;
     let scene = observed
         .scene
@@ -342,7 +342,7 @@ fn aim(
         .ok_or_else(|| stale("visual reference expired"))?;
     for (x, y) in std::iter::once(from).chain(to) {
         if x >= observed.display.width || y >= observed.display.height {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "visual coordinate lies outside the observation",
             ));
         }
@@ -400,7 +400,7 @@ fn node_at(nodes: &[VisualNode], (x, y): (u32, u32)) -> Option<Value> {
 }
 
 /// Checks that the app in front is still the one observation `id` saw; text and keys name no node.
-fn hold_window(tools: &Tools, id: Option<&str>) -> Result<(), DomainError> {
+fn hold_window(tools: &Tools, id: Option<&str>) -> Result<(), ToolError> {
     let Some(id) = id else {
         return Ok(());
     };
@@ -416,25 +416,25 @@ fn hold_window(tools: &Tools, id: Option<&str>) -> Result<(), DomainError> {
 /// Delivers text `input text` cannot type by pasting it: the previous text clip is saved, the text
 /// is written marked sensitive so keyboards keep it out of previews and history, `KEYCODE_PASTE`
 /// is sent, and the previous clip is put back (or the clipboard cleared when it held no text).
-fn paste(tools: &Tools, text: &str) -> Result<(), DomainError> {
+fn paste(tools: &Tools, text: &str) -> Result<(), ToolError> {
     let _one = lock(&tools.screen.paste);
     let helper = &tools.helper;
-    let previous = helper.clipboard("read", &json!({}), None)?["text"]
+    let previous = helper.clipboard("read", &json!({}))?["text"]
         .as_str()
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
-    helper.clipboard("write", &json!({"text": text, "sensitive": true}), None)?;
+    helper.clipboard("write", &json!({"text": text, "sensitive": true}))?;
     let pasted = run_input(&["keyevent", KEYCODE_PASTE]);
     let restored = match previous {
-        Some(previous) => helper.clipboard("write", &json!({"text": previous}), None),
-        None => helper.clipboard("clear", &json!({}), None),
+        Some(previous) => helper.clipboard("write", &json!({"text": previous})),
+        None => helper.clipboard("clear", &json!({})),
     };
     match (pasted, restored) {
         (Err(error), _) => Err(error),
         (Ok(()), Ok(_)) => Ok(()),
         // The text reached the editor; the caller must not retry it, but must learn the
         // clipboard still holds it.
-        (Ok(()), Err(_)) => Err(DomainError::new(
+        (Ok(()), Err(_)) => Err(ToolError::new(
             ErrorCode::ExecutionFailed,
             "text was pasted but the previous clipboard could not be restored",
         )),
@@ -466,17 +466,17 @@ fn modifier_keys(meta_state: i32) -> Option<Vec<i32>> {
     (remaining == 0).then_some(keys)
 }
 
-fn display(tools: &Tools) -> Result<DisplayGeometry, DomainError> {
-    let display: DisplayGeometry = serde_json::from_value(tools.helper.display_snapshot(None)?)
+fn display(tools: &Tools) -> Result<DisplayGeometry, ToolError> {
+    let display: DisplayGeometry = serde_json::from_value(tools.helper.display_snapshot()?)
         .map_err(|_| {
-            DomainError::new(ErrorCode::IoError, "framework display snapshot is invalid")
+            ToolError::new(ErrorCode::IoError, "framework display snapshot is invalid")
         })?;
     if !(1..=16_384).contains(&display.width)
         || !(1..=16_384).contains(&display.height)
         || !matches!(display.rotation, 0 | 90 | 180 | 270)
         || display.density_dpi == Some(0)
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::IoError,
             "visual display snapshot is invalid",
         ));
@@ -485,7 +485,7 @@ fn display(tools: &Tools) -> Result<DisplayGeometry, DomainError> {
 }
 
 /// Captures the screen as PNG, checks it is the observed display and stores it as JPEG.
-fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, DomainError> {
+fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, ToolError> {
     let (png, png_path) = scratch(&tools.base, "png")?;
     let encoded = (|| {
         let ran = spawn(
@@ -496,7 +496,7 @@ fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, DomainErr
             Some(&png),
         )?;
         if !ran.status.success() {
-            return Err(DomainError::new(ErrorCode::IoError, "screencap failed"));
+            return Err(ToolError::new(ErrorCode::IoError, "screencap failed"));
         }
         let mut header = [0_u8; 24];
         std::io::Read::read_exact(&mut File::open(&png_path).map_err(io)?, &mut header)
@@ -506,14 +506,14 @@ fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, DomainErr
             u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
         };
         if !valid || (dimension(16), dimension(20)) != (display.width, display.height) {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::StaleAuthority,
                 "PNG screen capture display changed",
             ));
         }
         let (bytes, width, height) = encode(tools, &png_path, None)?;
         if (width, height) != (display.width, display.height) {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "compressed screen capture changed image dimensions",
             ));
@@ -529,19 +529,19 @@ fn encode(
     tools: &Tools,
     source: &Path,
     region: Option<&contract::Region>,
-) -> Result<(Vec<u8>, u32, u32), DomainError> {
+) -> Result<(Vec<u8>, u32, u32), ToolError> {
     let (_, output) = scratch(&tools.base, "jpg")?;
     let encoded = (|| {
         let wire = tools
             .helper
-            .image_transform(source, &output, region, None)?;
+            .image_transform(source, &output, region)?;
         let field = |name: &str| {
             wire[name]
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|value| (1..=16_384).contains(value))
                 .ok_or_else(|| {
-                    DomainError::new(ErrorCode::IoError, "framework image result is invalid")
+                    ToolError::new(ErrorCode::IoError, "framework image result is invalid")
                 })
         };
         let (width, height) = (field("width")?, field("height")?);
@@ -552,7 +552,7 @@ fn encode(
             || !bytes.starts_with(&[0xff, 0xd8])
             || !bytes.ends_with(&[0xff, 0xd9])
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "visual image bytes are invalid",
             ));
@@ -564,7 +564,7 @@ fn encode(
 }
 
 /// A new file under the data root's `tmp/` and its path.
-fn scratch(base: &Path, extension: &str) -> Result<(File, PathBuf), DomainError> {
+fn scratch(base: &Path, extension: &str) -> Result<(File, PathBuf), ToolError> {
     let directory = base.join("tmp");
     fs::create_dir_all(&directory).map_err(io)?;
     let path = directory.join(format!(
@@ -581,7 +581,7 @@ fn scratch(base: &Path, extension: &str) -> Result<(File, PathBuf), DomainError>
 }
 
 /// The current UI tree with its first `max_nodes` nodes.
-fn tree(tools: &Tools, max_nodes: u32) -> Result<Tree, DomainError> {
+fn tree(tools: &Tools, max_nodes: u32) -> Result<Tree, ToolError> {
     let output = format!(
         "/data/local/tmp/harnessgeek-ui-{}.xml",
         uuid::Uuid::new_v4().simple()
@@ -622,10 +622,10 @@ fn tree(tools: &Tools, max_nodes: u32) -> Result<Tree, DomainError> {
 /// Parses the bounded `uiautomator dump` vocabulary: an optional declaration, one `hierarchy`
 /// holding `node`s, attributes and nothing else. Anything malformed fails the whole tree, so a
 /// partial tree is never taken for the screen.
-fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, DomainError> {
-    let invalid = || DomainError::new(ErrorCode::IoError, "privileged hierarchy is invalid");
+fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
+    let invalid = || ToolError::new(ErrorCode::IoError, "privileged hierarchy is invalid");
     if xml.is_empty() || xml.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "privileged hierarchy exceeds its bound",
         ));
@@ -815,12 +815,12 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
     bounded.then_some(node)
 }
 
-fn stale(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::StaleReference, reason)
+fn stale(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::StaleReference, reason)
 }
 
-fn io(error: std::io::Error) -> DomainError {
-    DomainError::os(ErrorCode::IoError, "visual file operation failed", &error)
+fn io(error: std::io::Error) -> ToolError {
+    ToolError::os(ErrorCode::IoError, "visual file operation failed", &error)
 }
 
 fn instant(ms: u64) -> String {

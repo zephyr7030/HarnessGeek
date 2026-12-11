@@ -8,7 +8,7 @@ use contract::{
     ErrorCode, SKILL_DELETE, SKILL_IMPORT_ABORT, SKILL_IMPORT_APPEND, SKILL_IMPORT_BEGIN,
     SKILL_IMPORT_FINISH, SKILL_READ, SkillImportChunk, SkillImportTicket, UuidV4,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
@@ -34,7 +34,7 @@ struct SkillUpload {
 }
 
 impl CatalogWrites {
-    pub(crate) fn discard_interrupted_import(base: &Path) -> Result<(), DomainError> {
+    pub(crate) fn discard_interrupted_import(base: &Path) -> Result<(), ToolError> {
         let skills = base.join("skills");
         if file_exists(&skills)? {
             check_directory(&skills)?;
@@ -49,7 +49,7 @@ impl CatalogWrites {
         module: &Path,
         operation: &str,
         payload: &Value,
-    ) -> Option<Result<Value, DomainError>> {
+    ) -> Option<Result<Value, ToolError>> {
         let agent_files = base.join("agents");
         let skill_files = base.join("skills");
         let stage = skill_files.join(STAGING_DIR);
@@ -77,7 +77,7 @@ impl CatalogWrites {
             SKILL_DELETE => name().and_then(|name| {
                 let skill = find_skill(&skill_files, module, &name)?;
                 if skill.source != SkillSource::User {
-                    return Err(DomainError::new(
+                    return Err(ToolError::new(
                         ErrorCode::PermissionDenied,
                         "the bundled skill cannot be deleted",
                     ));
@@ -102,13 +102,13 @@ impl CatalogWrites {
         })
     }
 
-    fn begin(&mut self, base: &Path, skills: &Path, stage: &Path) -> Result<Value, DomainError> {
+    fn begin(&mut self, base: &Path, skills: &Path, stage: &Path) -> Result<Value, ToolError> {
         self.import = None;
         ensure_directory(base, skills)?;
         discard_stage(stage)?;
         ensure_directory(base, &stage.join("files"))?;
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "cannot create upload id"))?;
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot create upload id"))?;
         let ticket = json!(SkillImportTicket { id: id.clone() });
         self.import = Some(SkillUpload {
             id,
@@ -118,7 +118,7 @@ impl CatalogWrites {
         Ok(ticket)
     }
 
-    fn append(&mut self, stage: &Path, chunk: SkillImportChunk) -> Result<Value, DomainError> {
+    fn append(&mut self, stage: &Path, chunk: SkillImportChunk) -> Result<Value, ToolError> {
         let upload = self
             .import
             .as_mut()
@@ -138,15 +138,15 @@ impl CatalogWrites {
         upload: &mut SkillUpload,
         stage: &Path,
         chunk: SkillImportChunk,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let relative = archive_path(&chunk.path)?;
         let data = base64::engine::general_purpose::STANDARD
             .decode(chunk.data)
-            .map_err(|_| DomainError::invalid("skill data is not base64"))?;
+            .map_err(|_| ToolError::invalid("skill data is not base64"))?;
         if data.len() > IMPORT_CHUNK_BYTES
             || upload.bytes + data.len() as u64 > ATTACHMENT_LIMIT_BYTES
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::ResourceLimit,
                 "the skill exceeds the upload size limit",
             ));
@@ -158,7 +158,7 @@ impl CatalogWrites {
         let parent = target.parent().expect("a skill file is inside the upload");
         let mut file = if chunk.offset == 0 {
             if upload.files >= IMPORT_ENTRY_LIMIT {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::ResourceLimit,
                     "the skill has too many files",
                 ));
@@ -180,7 +180,7 @@ impl CatalogWrites {
             check_parents(&files, parent)?;
             let size = regular_file(&target)?.len();
             if size != chunk.offset || data.is_empty() {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "the skill upload offset does not match the file",
                 ));
             }
@@ -195,7 +195,7 @@ impl CatalogWrites {
         Ok(json!({"offset": chunk.offset + data.len() as u64}))
     }
 
-    fn finish(&mut self, skills: &Path, stage: &Path, id: &UuidV4) -> Result<Value, DomainError> {
+    fn finish(&mut self, skills: &Path, stage: &Path, id: &UuidV4) -> Result<Value, ToolError> {
         if self.import.as_ref().is_none_or(|upload| &upload.id != id) {
             return Err(upload_missing());
         }
@@ -215,7 +215,7 @@ fn save_agent(
     module: &Path,
     user_files: &Path,
     input: AgentSaveRequest,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     check_text_size(&input.text)?;
     let agent = catalog::parse_agent(
         &input.text,
@@ -228,14 +228,14 @@ fn save_agent(
     if let Some(source) = input.original {
         let current = read_agent(user_files, &builtin, &source.name)?;
         if current.builtin != source.document.builtin || current.text != source.document.text {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::RevisionConflict,
                 "the agent changed after it was opened",
             ));
         }
     } else if file_exists(&user_files.join(&file_name))? || file_exists(&builtin.join(&file_name))?
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::AlreadyExists,
             "an agent already has this name",
         ));
@@ -249,7 +249,7 @@ fn read_agent(
     user_files: &Path,
     builtin_files: &Path,
     name: &str,
-) -> Result<CatalogDocument, DomainError> {
+) -> Result<CatalogDocument, ToolError> {
     let file_name = agent_file_name(name)?;
     let user = user_files.join(&file_name);
     if file_exists(&user)? {
@@ -267,7 +267,7 @@ fn read_agent(
     }
 }
 
-fn remove_agent(user_files: &Path, name: &str) -> Result<(), DomainError> {
+fn remove_agent(user_files: &Path, name: &str) -> Result<(), ToolError> {
     let file_name = agent_file_name(name)?;
     check_directory(user_files)?;
     let file = user_files.join(file_name);
@@ -275,7 +275,7 @@ fn remove_agent(user_files: &Path, name: &str) -> Result<(), DomainError> {
     fs::remove_file(file).map_err(|error| file_error("cannot delete user agent", &error))
 }
 
-fn find_skill(skills: &Path, module: &Path, name: &str) -> Result<Skill, DomainError> {
+fn find_skill(skills: &Path, module: &Path, name: &str) -> Result<Skill, ToolError> {
     let (found, _) = catalog::skills(&[
         (skills.to_path_buf(), SkillSource::User),
         (module.join("skills"), SkillSource::Builtin),
@@ -283,13 +283,13 @@ fn find_skill(skills: &Path, module: &Path, name: &str) -> Result<Skill, DomainE
     let skill = found
         .into_iter()
         .find(|skill| skill.name == name)
-        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "the skill does not exist"))?;
+        .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the skill does not exist"))?;
     check_directory(skill.dir.parent().expect("skill has a source directory"))?;
     check_directory(&skill.dir)?;
     Ok(skill)
 }
 
-fn install_skill(skills: &Path, files: &Path) -> Result<Value, DomainError> {
+fn install_skill(skills: &Path, files: &Path) -> Result<Value, ToolError> {
     check_directory(skills)?;
     check_directory(files.parent().expect("staged files have a parent"))?;
     check_directory(files)?;
@@ -299,12 +299,12 @@ fn install_skill(skills: &Path, files: &Path) -> Result<Value, DomainError> {
         let mut entries = fs::read_dir(files)
             .map_err(|error| file_error("cannot list imported skill", &error))?;
         let Some(entry) = entries.next() else {
-            return Err(DomainError::invalid("the import does not contain SKILL.md"));
+            return Err(ToolError::invalid("the import does not contain SKILL.md"));
         };
         let entry =
             entry.map_err(|error| file_error("cannot read imported skill directory", &error))?;
         if entries.next().is_some() {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "the archive must contain one skill with SKILL.md",
             ));
         }
@@ -318,7 +318,7 @@ fn install_skill(skills: &Path, files: &Path) -> Result<Value, DomainError> {
     let target = skills.join(&skill.name);
     let (existing, _) = catalog::skills(&[(skills.to_path_buf(), SkillSource::User)]);
     if file_exists(&target)? || existing.iter().any(|existing| existing.name == skill.name) {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::AlreadyExists,
             "a user skill already has this name",
         ));
@@ -329,7 +329,7 @@ fn install_skill(skills: &Path, files: &Path) -> Result<Value, DomainError> {
 }
 
 // https://agentskills.io/specification#frontmatter
-fn validate_import_header(skill: &Skill) -> Result<(), DomainError> {
+fn validate_import_header(skill: &Skill) -> Result<(), ToolError> {
     let name = &skill.name;
     if !valid_segment(name)
         || name.chars().count() > 64
@@ -340,12 +340,12 @@ fn validate_import_header(skill: &Skill) -> Result<(), DomainError> {
             character != '-' && (!character.is_alphanumeric() || character.is_uppercase())
         })
     {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "the skill name must use lowercase letters, numbers and single hyphens (up to 64 characters)",
         ));
     }
     if skill.description.is_empty() || skill.description.chars().count() > 1024 {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "the skill needs a description of 1 to 1024 characters",
         ));
     }
@@ -360,25 +360,25 @@ fn valid_segment(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
-fn agent_file_name(name: &str) -> Result<String, DomainError> {
+fn agent_file_name(name: &str) -> Result<String, ToolError> {
     if !valid_segment(name) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "the agent name is not a valid file name",
         ));
     }
     Ok(format!("{name}.md"))
 }
 
-fn archive_path(raw: &str) -> Result<PathBuf, DomainError> {
+fn archive_path(raw: &str) -> Result<PathBuf, ToolError> {
     if raw.len() > 2048 || !raw.split('/').all(valid_segment) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "the archive contains an invalid file path",
         ));
     }
     Ok(PathBuf::from(raw))
 }
 
-fn read_definition(path: &Path) -> Result<String, DomainError> {
+fn read_definition(path: &Path) -> Result<String, ToolError> {
     regular_file(path)?;
     let mut text = String::new();
     File::open(path)
@@ -391,9 +391,9 @@ fn read_definition(path: &Path) -> Result<String, DomainError> {
     Ok(text)
 }
 
-fn check_text_size(text: &str) -> Result<(), DomainError> {
+fn check_text_size(text: &str) -> Result<(), ToolError> {
     if text.len() > DEFINITION_LIMIT {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "the definition is larger than 256 KiB",
         ));
@@ -401,10 +401,10 @@ fn check_text_size(text: &str) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn ensure_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
+fn ensure_directory(base: &Path, directory: &Path) -> Result<(), ToolError> {
     let relative = directory
         .strip_prefix(base)
-        .map_err(|_| DomainError::invalid("catalog path is outside its directory"))?;
+        .map_err(|_| ToolError::invalid("catalog path is outside its directory"))?;
     let mut parent = base.to_path_buf();
     for component in relative.components() {
         let next = parent.join(component);
@@ -417,18 +417,18 @@ fn ensure_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn check_parents(base: &Path, directory: &Path) -> Result<(), DomainError> {
+fn check_parents(base: &Path, directory: &Path) -> Result<(), ToolError> {
     for ancestor in directory.ancestors().take_while(|path| *path != base) {
         check_directory(ancestor)?;
     }
     Ok(())
 }
 
-fn check_directory(path: &Path) -> Result<(), DomainError> {
+fn check_directory(path: &Path) -> Result<(), ToolError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| file_error("cannot open catalog directory", &error))?;
     if !metadata.is_dir() {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::PermissionDenied,
             "catalog directory must be a regular directory",
         ));
@@ -436,11 +436,11 @@ fn check_directory(path: &Path) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn regular_file(path: &Path) -> Result<fs::Metadata, DomainError> {
+fn regular_file(path: &Path) -> Result<fs::Metadata, ToolError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| file_error("cannot open catalog file", &error))?;
     if !metadata.is_file() {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::PermissionDenied,
             "catalog file must be a regular file",
         ));
@@ -448,7 +448,7 @@ fn regular_file(path: &Path) -> Result<fs::Metadata, DomainError> {
     Ok(metadata)
 }
 
-fn file_exists(path: &Path) -> Result<bool, DomainError> {
+fn file_exists(path: &Path) -> Result<bool, ToolError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
@@ -456,7 +456,7 @@ fn file_exists(path: &Path) -> Result<bool, DomainError> {
     }
 }
 
-fn discard_stage(path: &Path) -> Result<(), DomainError> {
+fn discard_stage(path: &Path) -> Result<(), ToolError> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -464,28 +464,28 @@ fn discard_stage(path: &Path) -> Result<(), DomainError> {
     }
 }
 
-fn decode<T: DeserializeOwned>(payload: &Value) -> Result<T, DomainError> {
+fn decode<T: DeserializeOwned>(payload: &Value) -> Result<T, ToolError> {
     serde_json::from_value(payload.clone())
-        .map_err(|_| DomainError::invalid("invalid catalog request"))
+        .map_err(|_| ToolError::invalid("invalid catalog request"))
 }
 
-fn upload_missing() -> DomainError {
-    DomainError::new(ErrorCode::NotFound, "the skill upload has ended")
+fn upload_missing() -> ToolError {
+    ToolError::new(ErrorCode::NotFound, "the skill upload has ended")
 }
 
-fn definition_error(reason: &'static str, detail: String) -> DomainError {
-    let mut error = DomainError::invalid(reason);
+fn definition_error(reason: &'static str, detail: String) -> ToolError {
+    let mut error = ToolError::invalid(reason);
     error.peer_reason = Some(detail);
     error
 }
 
-fn file_error(reason: &'static str, error: &std::io::Error) -> DomainError {
+fn file_error(reason: &'static str, error: &std::io::Error) -> ToolError {
     let code = match error.kind() {
         ErrorKind::NotFound => ErrorCode::NotFound,
         ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
         _ => ErrorCode::IoError,
     };
-    DomainError::os(code, reason, error)
+    ToolError::os(code, reason, error)
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use contract::{ErrorCode, UuidV4};
-use domain::DomainError;
+use contract::ToolError;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -28,10 +28,10 @@ pub(crate) enum AdmittedInput {
 }
 
 impl ScreenQueue {
-    pub(crate) async fn hold(&self) -> Result<Arc<ScreenPermit>, DomainError> {
+    pub(crate) async fn hold(&self) -> Result<Arc<ScreenPermit>, ToolError> {
         let guard = Arc::clone(&self.queue).lock_owned().await;
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "UUID generation failed"))?;
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))?;
         let permit = Arc::new(ScreenPermit { id, _guard: guard });
         *self
             .lease
@@ -41,14 +41,14 @@ impl ScreenQueue {
     }
 
     /// Holds the lock until the admitted input returns, even if its caller stops waiting.
-    pub(crate) fn admit(&self, presented: Option<&UuidV4>) -> Result<AdmittedInput, DomainError> {
+    pub(crate) fn admit(&self, presented: Option<&UuidV4>) -> Result<AdmittedInput, ToolError> {
         let held = self
             .lease
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .upgrade();
         let denied = || {
-            DomainError::new(
+            ToolError::new(
                 ErrorCode::PermissionDenied,
                 "screen input is leased to another caller",
             )
@@ -58,7 +58,7 @@ impl ScreenQueue {
                 .try_lock_owned()
                 .map(|guard| AdmittedInput::Direct { _guard: guard })
                 .map_err(|_| denied()),
-            (None, Some(_)) => Err(DomainError::new(
+            (None, Some(_)) => Err(ToolError::new(
                 ErrorCode::StaleReference,
                 "visual lease expired or was not issued",
             )),

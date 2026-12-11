@@ -5,7 +5,7 @@ use crate::images::{is_upload, is_upload_name};
 use crate::runner::{self, SessionState};
 use crate::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
 use contract::{ErrorCode, SESSION_BLOBS_CHANGED, TranscriptRecord, UserSource, UuidV4};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -25,7 +25,7 @@ const APP_OUTPUT_PREVIEW: usize = 4096;
 impl AgentHost {
     /// Every session. One that is not open is read without being kept; one that cannot be
     /// read is listed with its reason instead of failing the list.
-    pub(crate) fn list(&self) -> Result<Value, DomainError> {
+    pub(crate) fn list(&self) -> Result<Value, ToolError> {
         let mut sessions = Vec::new();
         for (id, meta) in self.sessions.list()? {
             let open = lock(&self.live).get(id.as_str()).cloned();
@@ -72,7 +72,7 @@ impl AgentHost {
         agent: Option<String>,
         model: Option<String>,
         title: Option<String>,
-    ) -> Result<UuidV4, DomainError> {
+    ) -> Result<UuidV4, ToolError> {
         let meta = SessionMeta {
             title_origin: if title.as_ref().is_some_and(|title| !title.is_empty()) {
                 TitleOrigin::Manual
@@ -91,7 +91,7 @@ impl AgentHost {
         Ok(id)
     }
 
-    pub(crate) fn mark_read(&self, id: &UuidV4, seq: u64) -> Result<Value, DomainError> {
+    pub(crate) fn mark_read(&self, id: &UuidV4, seq: u64) -> Result<Value, ToolError> {
         let mut effective_seq = self.sessions.meta(id)?.read_seq.unwrap_or(0);
         let mut changed = false;
         self.sessions.change_meta(id, |meta| {
@@ -116,7 +116,7 @@ impl AgentHost {
         id: &UuidV4,
         agent: Option<&str>,
         model: Option<Option<&str>>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let run = lock(&live.run);
         if run.is_none()
@@ -125,7 +125,7 @@ impl AgentHost {
                 SessionState::Waiting { .. }
             )
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::RevisionConflict,
                 "answer or stop the question before switching",
             ));
@@ -144,7 +144,7 @@ impl AgentHost {
         &self,
         id: &UuidV4,
         change: impl FnOnce(&mut SessionMeta),
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         self.sessions.change_meta(id, |meta| {
             change(meta);
             true
@@ -153,19 +153,19 @@ impl AgentHost {
         Ok(json!({"saved": true}))
     }
 
-    pub(crate) fn rename(&self, id: &UuidV4, title: String) -> Result<Value, DomainError> {
+    pub(crate) fn rename(&self, id: &UuidV4, title: String) -> Result<Value, ToolError> {
         self.update_meta(id, |meta| {
             meta.title = title;
             meta.title_origin = TitleOrigin::Manual;
         })
     }
 
-    pub(crate) fn delete(&self, id: &UuidV4) -> Result<Value, DomainError> {
+    pub(crate) fn delete(&self, id: &UuidV4) -> Result<Value, ToolError> {
         let mut live = lock(&self.live);
         {
             let run = live.get(id.as_str()).map(|session| lock(&session.run));
             if run.as_ref().is_some_and(|run| run.is_some()) {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::RevisionConflict,
                     "stop the run before deleting the session",
                 ));
@@ -181,7 +181,7 @@ impl AgentHost {
     /// What HarnessGeek keeps on the phone, by kind (ui.md §4 运行): screenshots and attachments
     /// in the sessions, the conversations themselves, and the Runtime's own cache, which expires
     /// by itself within a day and is shown only.
-    pub(crate) fn storage_usage(&self) -> Result<Value, DomainError> {
+    pub(crate) fn storage_usage(&self) -> Result<Value, ToolError> {
         let mut screenshots = Usage::default();
         let mut attachments = Usage::default();
         let mut conversations = Usage::default();
@@ -221,7 +221,7 @@ impl AgentHost {
 
     /// Runs on daemon startup and during maintenance. A queued or running turn may still
     /// be using its screenshots, so the next sweep handles that session once it is idle.
-    pub fn expire_screenshots(&self) -> Result<(), DomainError> {
+    pub fn expire_screenshots(&self) -> Result<(), ToolError> {
         let Some(cutoff) = SystemTime::now().checked_sub(self.screenshot_retention()?) else {
             return Ok(());
         };
@@ -239,20 +239,20 @@ impl AgentHost {
         Ok(())
     }
 
-    pub fn next_screenshot_expiry(&self) -> Result<Option<SystemTime>, DomainError> {
+    pub fn next_screenshot_expiry(&self) -> Result<Option<SystemTime>, ToolError> {
         self.sessions
             .next_screenshot_expiry(self.screenshot_retention()?)
     }
 
-    fn screenshot_retention(&self) -> Result<Duration, DomainError> {
+    fn screenshot_retention(&self) -> Result<Duration, ToolError> {
         let days = u64::from(self.config.settings()?.screenshot_retention_days);
         Ok(Duration::from_secs(days * 86_400))
     }
 
     /// Clears one kind from every session that is not running; a running session keeps its files.
-    pub(crate) fn storage_clear(&self, kind: &str) -> Result<Value, DomainError> {
+    pub(crate) fn storage_clear(&self, kind: &str) -> Result<Value, ToolError> {
         if !matches!(kind, "screenshots" | "attachments" | "conversations") {
-            return Err(DomainError::invalid("unknown storage kind"));
+            return Err(ToolError::invalid("unknown storage kind"));
         }
         let mut removed = Usage::default();
         let mut skipped = 0;
@@ -292,7 +292,7 @@ impl AgentHost {
         Ok(json!({"removed": removed, "skipped_running": skipped}))
     }
 
-    pub(crate) fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, DomainError> {
+    pub(crate) fn snapshot(&self, id: &UuidV4, before_seq: Option<u64>) -> Result<Value, ToolError> {
         let meta = self.sessions.meta(id)?;
         let live = self.open(id)?;
         let state = self.state_name(&live);
@@ -332,7 +332,7 @@ impl AgentHost {
         }))
     }
 
-    pub(crate) fn record_for_app(&self, id: &UuidV4, seq: u64) -> Result<Value, DomainError> {
+    pub(crate) fn record_for_app(&self, id: &UuidV4, seq: u64) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let transcript = lock(&live.transcript);
         transcript
@@ -340,7 +340,7 @@ impl AgentHost {
             .iter()
             .find(|record| record.seq == seq)
             .map(|record| json!(record))
-            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no record has that seq"))
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "no record has that seq"))
     }
 
     /// `session.read`: the latest summary and up to the last 50 records before `before_seq`,
@@ -352,7 +352,7 @@ impl AgentHost {
         id: &UuidV4,
         before_seq: Option<u64>,
         seq: Option<u64>,
-    ) -> Result<Value, DomainError> {
+    ) -> Result<Value, ToolError> {
         const RECORDS: usize = 50;
         const LIMIT_BYTES: usize = 65_536;
         /// A summary is cut to this much, leaving the rest for records.
@@ -365,7 +365,7 @@ impl AgentHost {
                 .records()
                 .iter()
                 .find(|record| record.seq == seq)
-                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "no record has that seq"))?;
+                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "no record has that seq"))?;
             return Ok(json!({"record": shrink_record(json!(record), LIMIT_BYTES)}));
         }
         let records = crate::store::effective(transcript.records());
@@ -409,7 +409,7 @@ impl AgentHost {
     /// The session's live state, loading and recovering its transcript on first use. Beyond
     /// [LIVE_CACHE] open sessions, the ones nothing uses are closed again: no run, and no other
     /// holder, which keeps one writer per transcript.
-    pub(crate) fn open(&self, id: &UuidV4) -> Result<Arc<Live>, DomainError> {
+    pub(crate) fn open(&self, id: &UuidV4) -> Result<Arc<Live>, ToolError> {
         let mut live = lock(&self.live);
         if let Some(session) = live.get(id.as_str()) {
             return Ok(Arc::clone(session));

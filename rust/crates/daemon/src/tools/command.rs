@@ -4,7 +4,7 @@
 
 use super::{Tools, tasks::Control};
 use contract::{CommandRunInput, ErrorCode, MotherTool, RunAs};
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -29,7 +29,7 @@ const GUARD_SETTLE: Duration = Duration::from_secs(6);
 /// The module ships no command-line tools: commands see the system's own (architecture.md §8).
 const PATH: &str = "/system/bin:/system/xbin:/vendor/bin:/product/bin:/system_ext/bin:/odm/bin";
 
-pub(super) fn run(tools: &Arc<Tools>, input: CommandRunInput) -> Result<Value, DomainError> {
+pub(super) fn run(tools: &Arc<Tools>, input: CommandRunInput) -> Result<Value, ToolError> {
     validate(&input)?;
     if input.as_task {
         let runner = Arc::clone(tools);
@@ -43,27 +43,27 @@ pub(super) fn run(tools: &Arc<Tools>, input: CommandRunInput) -> Result<Value, D
     execute(tools, &input, None, &|_, _| {})
 }
 
-fn validate(input: &CommandRunInput) -> Result<(), DomainError> {
+fn validate(input: &CommandRunInput) -> Result<(), ToolError> {
     if input.command.is_empty()
         || input.command.len() > MAX_COMMAND_BYTES
         || input.command.contains('\0')
     {
-        return Err(DomainError::invalid("command.run command is out of bounds"));
+        return Err(ToolError::invalid("command.run command is out of bounds"));
     }
     if let Some(cwd) = &input.cwd
         && (!cwd.starts_with('/') || cwd.len() > MAX_CWD_BYTES || cwd.contains('\0'))
     {
-        return Err(DomainError::invalid("command.run cwd is out of bounds"));
+        return Err(ToolError::invalid("command.run cwd is out of bounds"));
     }
     if input
         .stdin
         .as_ref()
         .is_some_and(|stdin| stdin.len() > MAX_STDIN_BYTES)
     {
-        return Err(DomainError::invalid("command.run stdin is out of bounds"));
+        return Err(ToolError::invalid("command.run stdin is out of bounds"));
     }
     if !(1_024..=1_048_576).contains(&input.max_output_bytes) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "command.run max_output_bytes is out of bounds",
         ));
     }
@@ -73,12 +73,12 @@ fn validate(input: &CommandRunInput) -> Result<(), DomainError> {
         150_000
     };
     if !(1_000..=timeout_max).contains(&input.timeout_ms) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "command.run timeout_ms is out of bounds",
         ));
     }
     if input.run_as != RunAs::Root {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::RunAsUnavailable,
             "only the root identity is available on the root host",
         ));
@@ -98,9 +98,9 @@ fn execute(
     input: &CommandRunInput,
     control: Option<&Arc<Control>>,
     record_group: &dyn Fn(i32, u64),
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     if tools.unclean.load(Ordering::Acquire) {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::ResourceLimit,
             "an earlier command's cleanup was not verified; restart the daemon",
         ));
@@ -109,7 +109,7 @@ fn execute(
         crate::validate_working_directory(Path::new(cwd))?;
     }
     let started = Instant::now();
-    let failed = |reason| DomainError::new(ErrorCode::ExecutionFailed, reason);
+    let failed = |reason| ToolError::new(ErrorCode::ExecutionFailed, reason);
     let (status_read, status_write) = pipe()?;
     let (lifetime_read, lifetime_write) = pipe()?;
     let mut command = Command::new(
@@ -149,7 +149,7 @@ fn execute(
         });
     }
     let mut child = command.spawn().map_err(|error| {
-        DomainError::os(
+        ToolError::os(
             ErrorCode::ExecutionFailed,
             "cannot launch the root execution guard",
             &error,
@@ -210,7 +210,7 @@ fn execute(
     {
         record_group(group, ticks);
     }
-    let verified_exit = reap(&mut child, input.timeout_ms, control);
+    let verified_exit = reap(&mut child, input.timeout_ms, control, &tools.resetting);
     let mut status_lines = String::new();
     let _ = status.read_line(&mut status_lines);
     drop(lifetime_write);
@@ -225,20 +225,20 @@ fn execute(
     let (cause, code) = status_lines.trim().split_once(' ').unwrap_or_default();
     if !verified_exit || cause.is_empty() {
         tools.unclean.store(true, Ordering::Release);
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::IoError,
             "command process cleanup is unverified",
         ));
     }
     let (state, failure_code, exit_code) = match cause {
         "cancelled" => {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Cancelled,
                 "the command was cancelled",
             ));
         }
         "owner_lost" => {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "command process lost its owner before verified cleanup",
             ));
@@ -269,7 +269,7 @@ fn execute(
         let (preview, spill) = preview(&stream.bytes, budget);
         result[name] = json!(preview);
         if spill {
-            let path = tools.base.join("tmp/outputs").join(format!("{id}.{name}"));
+            let path = super::artifacts::outputs(&tools.base).join(format!("{id}.{name}"));
             super::write_atomically(&path, &stream.bytes)?;
             result[format!("{name}_path")] = json!(path.to_string_lossy());
         }
@@ -279,7 +279,12 @@ fn execute(
 
 /// Waits for the guard, signalling it at the deadline (SIGALRM) or on cancellation (SIGTERM);
 /// false when the guard itself had to be killed, which leaves the group's end unproven.
-fn reap(child: &mut Child, timeout_ms: u64, control: Option<&Arc<Control>>) -> bool {
+fn reap(
+    child: &mut Child,
+    timeout_ms: u64,
+    control: Option<&Arc<Control>>,
+    resetting: &std::sync::atomic::AtomicBool,
+) -> bool {
     let pid = child.id() as i32;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut signalled: Option<Instant> = None;
@@ -291,7 +296,8 @@ fn reap(child: &mut Child, timeout_ms: u64, control: Option<&Arc<Control>>) -> b
         }
         let now = Instant::now();
         if signalled.is_none() {
-            let cancelled = control.is_some_and(|control| control.cancelled());
+            let cancelled = resetting.load(Ordering::Acquire)
+                || control.is_some_and(|control| control.cancelled());
             if cancelled || now >= deadline {
                 // SAFETY: signals the guard this function started.
                 unsafe {
@@ -336,11 +342,11 @@ fn preview(bytes: &[u8], budget: usize) -> (String, bool) {
     (format!("{head}{GAP}{}", &rest[tail_start..]), true)
 }
 
-fn pipe() -> Result<(File, File), DomainError> {
+fn pipe() -> Result<(File, File), ToolError> {
     let mut ends = [0_i32; 2];
     // SAFETY: pipe2 fills both descriptors, which are then owned here.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(DomainError::os(
+        return Err(ToolError::os(
             ErrorCode::ExecutionFailed,
             "cannot create root command pipe",
             &std::io::Error::last_os_error(),

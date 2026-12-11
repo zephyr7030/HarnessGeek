@@ -13,11 +13,9 @@
     <string name="action_retry">Retry</string>
     <string name="action_save">Save</string>
     <string name="app_name" translatable="false">HarnessGeek</string>
-    <string name="data_reset_runtime_data">Reset Runtime data</string>
-    <string name="dialog_reset_host_body">Runtime host fencing will be re-created for APK Runtime. Runtime data is preserved. Unverified execution cleanup cannot be bypassed.</string>
-    <string name="dialog_reset_host_title">Reset Runtime host to APK?</string>
-    <string name="dialog_reset_runtime_body">Tasks, automations, artifacts and Runtime state will be deleted. Installed module data is not changed.</string>
-    <string name="dialog_reset_runtime_title">Reset Runtime data?</string>
+    <string name="data_reset_runtime_data">Reset backend data</string>
+    <string name="dialog_reset_runtime_body">Stops all running tasks and clears task history, automations, and backend cache.</string>
+    <string name="dialog_reset_runtime_title">Reset backend data?</string>
     <string name="licenses_empty">No third-party licenses</string>
     <string name="licenses_title">Licenses</string>
     <string name="maintenance_recovery_title">Maintenance recovery</string>

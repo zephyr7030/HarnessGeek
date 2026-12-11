@@ -9,7 +9,7 @@ use contract::{
     FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult,
     ManageOperation, Replacement, True,
 };
-use domain::DomainError;
+use contract::ToolError;
 use rustix::{
     fs::{CWD, RenameFlags, XattrFlags, fchmod, fchown, fsetxattr, getxattr, renameat_with},
     io::Errno,
@@ -29,12 +29,12 @@ const READ_BUDGET: usize = crate::tools::FRAME_LIMIT - 1_024;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn inspect(input: FilesystemInspectInput) -> Result<Value, DomainError> {
+pub(super) fn inspect(input: FilesystemInspectInput) -> Result<Value, ToolError> {
     if !(1..=5_000).contains(&input.max_entries)
         || !(1..=16).contains(&input.max_depth)
         || (!input.recursive && input.max_depth != 1)
     {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "filesystem.inspect input is out of bounds",
         ));
     }
@@ -80,7 +80,7 @@ fn list(
     limit: usize,
     output: &mut Vec<FileEntry>,
     truncated: &mut bool,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let mut children = fs::read_dir(root.join(relative))
         .map_err(fs_error)?
         .collect::<Result<Vec<_>, _>>()
@@ -110,9 +110,9 @@ fn list(
     Ok(())
 }
 
-pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, DomainError> {
+pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, ToolError> {
     if !(1..=1_048_576).contains(&input.max_bytes) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "filesystem.read input is out of bounds",
         ));
     }
@@ -124,7 +124,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
         let file = File::open(absolute(&input.target)?).map_err(fs_error)?;
         let metadata = file.metadata().map_err(fs_error)?;
         if metadata.is_dir() {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "filesystem.read source is a directory",
             ));
         }
@@ -155,7 +155,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
                     std::str::from_utf8(&selected[..error.valid_up_to()]).unwrap_or_default()
                 }
                 Err(_) => {
-                    return Err(DomainError::invalid(
+                    return Err(ToolError::invalid(
                         "filesystem.read requires UTF-8 at the requested offset; use base64 for arbitrary bytes",
                     ));
                 }
@@ -165,7 +165,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
         }
     };
     if size == 0 && observed != 0 {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "filesystem.read max_bytes is too small for the next UTF-8 character",
         ));
     }
@@ -182,7 +182,7 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, D
     })
 }
 
-pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, DomainError> {
+pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, ToolError> {
     let (target, bytes, create) = match input {
         FilesystemWriteInput::Create {
             target,
@@ -206,7 +206,7 @@ pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, DomainError> {
     let path = mutable(&target)?;
     write_atomically(&path, &bytes, create)?;
     if fs::read(&path).map_err(fs_error)? != bytes {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::IoError,
             "filesystem.write postcondition failed",
         ));
@@ -217,28 +217,28 @@ pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, DomainError> {
     })
 }
 
-fn decode(content: &str, encoding: DataEncoding) -> Result<Vec<u8>, DomainError> {
+fn decode(content: &str, encoding: DataEncoding) -> Result<Vec<u8>, ToolError> {
     match encoding {
         DataEncoding::Utf8 => Ok(content.as_bytes().to_vec()),
         DataEncoding::Base64 => BASE64
             .decode(content)
-            .map_err(|_| DomainError::invalid("filesystem content is not canonical base64")),
+            .map_err(|_| ToolError::invalid("filesystem content is not canonical base64")),
     }
 }
 
 /// Applies each replacement once; every `old` must occur exactly once and none may overlap.
-fn replace(original: &str, replacements: &[Replacement]) -> Result<String, DomainError> {
+fn replace(original: &str, replacements: &[Replacement]) -> Result<String, ToolError> {
     if replacements.is_empty() || replacements.len() > 100 {
-        return Err(DomainError::invalid("edit replacement count is invalid"));
+        return Err(ToolError::invalid("edit replacement count is invalid"));
     }
     let mut matches = Vec::with_capacity(replacements.len());
     for replacement in replacements {
         if replacement.old.is_empty() {
-            return Err(DomainError::invalid("edit match must not be empty"));
+            return Err(ToolError::invalid("edit match must not be empty"));
         }
         let mut found = original.match_indices(&replacement.old);
         let (Some((start, _)), None) = (found.next(), found.next()) else {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "edit match must occur exactly once in original content",
             ));
         };
@@ -250,7 +250,7 @@ fn replace(original: &str, replacements: &[Replacement]) -> Result<String, Domai
     }
     matches.sort_by_key(|found| found.0);
     if matches.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-        return Err(DomainError::invalid("edit replacements overlap"));
+        return Err(ToolError::invalid("edit replacements overlap"));
     }
     let mut output = String::with_capacity(original.len());
     let mut cursor = 0;
@@ -265,23 +265,23 @@ fn replace(original: &str, replacements: &[Replacement]) -> Result<String, Domai
 
 /// Writes `bytes` to a sibling and renames it over `path`, keeping an existing file's owner,
 /// mode and SELinux label. `create` refuses an existing path; otherwise the path must exist.
-fn write_atomically(path: &Path, bytes: &[u8], create: bool) -> Result<(), DomainError> {
+fn write_atomically(path: &Path, bytes: &[u8], create: bool) -> Result<(), ToolError> {
     let existing = metadata_no_follow(path)?;
     match (&existing, create) {
         (Some(_), true) => {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::AlreadyExists,
                 "filesystem target already exists",
             ));
         }
         (None, false) => {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotFound,
                 "filesystem target does not exist",
             ));
         }
         (Some(metadata), false) if !metadata.file_type().is_file() => {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Unsupported,
                 "filesystem target is not a regular file",
             ));
@@ -297,7 +297,7 @@ pub(super) fn publish(
     input: &mut impl Read,
     destination: &Path,
     existing: Option<&fs::Metadata>,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let parent = existing_parent(destination)?;
     let temporary = sibling(destination)?;
     let outcome = (|| {
@@ -336,7 +336,7 @@ pub(super) fn publish(
     outcome
 }
 
-fn copy_label(source: &Path, target: &File) -> Result<(), DomainError> {
+fn copy_label(source: &Path, target: &File) -> Result<(), ToolError> {
     let mut value = vec![0_u8; 4_096];
     let length = match getxattr(source, "security.selinux", &mut value) {
         Ok(length) => length,
@@ -352,7 +352,7 @@ fn copy_label(source: &Path, target: &File) -> Result<(), DomainError> {
     }
 }
 
-pub(super) fn manage(input: FilesystemManageInput) -> Result<Value, DomainError> {
+pub(super) fn manage(input: FilesystemManageInput) -> Result<Value, ToolError> {
     let result = |operation, target, source, destination| FilesystemManageResult {
         operation,
         completed: True,
@@ -395,7 +395,7 @@ pub(super) fn manage(input: FilesystemManageInput) -> Result<Value, DomainError>
         } => {
             let (from, to) = pair(&source, &destination)?;
             if fs::symlink_metadata(&from).map_err(fs_error)?.is_dir() && !recursive {
-                return Err(DomainError::new(
+                return Err(ToolError::new(
                     ErrorCode::NotEmpty,
                     "recursive move is required for a directory",
                 ));
@@ -418,10 +418,10 @@ pub(super) fn manage(input: FilesystemManageInput) -> Result<Value, DomainError>
     })
 }
 
-fn pair(source: &FileTarget, destination: &FileTarget) -> Result<(PathBuf, PathBuf), DomainError> {
+fn pair(source: &FileTarget, destination: &FileTarget) -> Result<(PathBuf, PathBuf), ToolError> {
     let (from, to) = (absolute(source)?, absolute(destination)?);
     if to.starts_with(&from) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "filesystem destination cannot be the source or its descendant",
         ));
     }
@@ -434,10 +434,10 @@ fn replaceable(
     source: &Path,
     destination: &Path,
     overwrite: bool,
-) -> Result<Option<fs::Metadata>, DomainError> {
+) -> Result<Option<fs::Metadata>, ToolError> {
     let existing = metadata_no_follow(destination)?;
     if existing.is_some() && !overwrite {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::AlreadyExists,
             "filesystem destination already exists",
         ));
@@ -445,7 +445,7 @@ fn replaceable(
     if existing.as_ref().is_some_and(fs::Metadata::is_dir)
         && !fs::symlink_metadata(source).map_err(fs_error)?.is_dir()
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "filesystem replacement cannot implicitly remove a directory",
         ));
@@ -458,7 +458,7 @@ fn copy(
     destination: &Path,
     recursive: bool,
     overwrite: bool,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     let metadata = fs::symlink_metadata(source).map_err(fs_error)?;
     let existing = replaceable(source, destination, overwrite)?;
     if metadata.is_file() {
@@ -466,7 +466,7 @@ fn copy(
             .as_ref()
             .is_some_and(|existing| !existing.is_file())
         {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Unsupported,
                 "filesystem file publication cannot replace a non-file",
             ));
@@ -478,7 +478,7 @@ fn copy(
         )?;
     } else if metadata.file_type().is_symlink() || metadata.is_dir() {
         if metadata.is_dir() && !recursive {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::NotEmpty,
                 "recursive copy is required for a directory",
             ));
@@ -491,7 +491,7 @@ fn copy(
         }
         copied?;
     } else {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "special filesystem entry cannot be copied",
         ));
@@ -500,7 +500,7 @@ fn copy(
 }
 
 /// Copies `source` — a link, file or directory tree — to the new path `destination`.
-fn copy_tree(source: &Path, destination: &Path) -> Result<(), DomainError> {
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), ToolError> {
     let metadata = fs::symlink_metadata(source).map_err(fs_error)?;
     if metadata.file_type().is_symlink() {
         std::os::unix::fs::symlink(fs::read_link(source).map_err(fs_error)?, destination)
@@ -522,14 +522,14 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), DomainError> {
             .and_then(|file| file.sync_all())
             .map_err(fs_error)
     } else {
-        Err(DomainError::new(
+        Err(ToolError::new(
             ErrorCode::Unsupported,
             "special filesystem entry cannot be copied",
         ))
     }
 }
 
-fn remove(path: &Path, recursive: bool) -> Result<(), DomainError> {
+fn remove(path: &Path, recursive: bool) -> Result<(), ToolError> {
     let metadata = fs::symlink_metadata(path).map_err(fs_error)?;
     if !metadata.is_dir() {
         return fs::remove_file(path).map_err(fs_error);
@@ -539,21 +539,21 @@ fn remove(path: &Path, recursive: bool) -> Result<(), DomainError> {
     }
     fs::remove_dir(path).map_err(|error| match error.kind() {
         std::io::ErrorKind::DirectoryNotEmpty => {
-            DomainError::new(ErrorCode::NotEmpty, "filesystem directory is not empty")
+            ToolError::new(ErrorCode::NotEmpty, "filesystem directory is not empty")
         }
         _ => fs_error(error),
     })
 }
 
 /// Renames `temporary` to `destination`, which must not exist.
-fn rename_new(temporary: &Path, destination: &Path) -> Result<(), DomainError> {
+fn rename_new(temporary: &Path, destination: &Path) -> Result<(), ToolError> {
     renameat_with(CWD, temporary, CWD, destination, RenameFlags::NOREPLACE).map_err(|error| {
         match error {
-            Errno::XDEV | Errno::NOTSUP | Errno::NOSYS => DomainError::new(
+            Errno::XDEV | Errno::NOTSUP | Errno::NOSYS => ToolError::new(
                 ErrorCode::Unsupported,
                 "filesystem destination does not support exclusive publication",
             ),
-            Errno::EXIST => DomainError::new(
+            Errno::EXIST => ToolError::new(
                 ErrorCode::AlreadyExists,
                 "filesystem destination already exists",
             ),
@@ -564,19 +564,19 @@ fn rename_new(temporary: &Path, destination: &Path) -> Result<(), DomainError> {
 
 /// Moves `source` to `destination` in one step. An existing destination is exchanged with the
 /// source and removed afterwards; if it changed in between, the exchange is undone.
-fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), DomainError> {
+fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), ToolError> {
     let Some(expected) = replaceable(source, destination, overwrite)? else {
         rename_new(source, destination)?;
         return sync_parent(source).and_then(|()| sync_parent(destination));
     };
     renameat_with(CWD, source, CWD, destination, RenameFlags::EXCHANGE).map_err(
         |error| match error {
-            Errno::XDEV => DomainError::new(
+            Errno::XDEV => ToolError::new(
                 ErrorCode::Unsupported,
                 "filesystem source and destination are on different filesystems",
             ),
             // FUSE — shared storage is the one on this device — answers an exchange with EINVAL.
-            Errno::NOTSUP | Errno::NOSYS | Errno::INVAL => DomainError::new(
+            Errno::NOTSUP | Errno::NOSYS | Errno::INVAL => ToolError::new(
                 ErrorCode::Unsupported,
                 "filesystem destination does not support atomic publication",
             ),
@@ -587,7 +587,7 @@ fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), Doma
     let displaced = fs::symlink_metadata(source);
     if !matches!(&displaced, Ok(found) if (found.dev(), found.ino()) == (expected.dev(), expected.ino()))
     {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::IoError,
             if undo().is_ok() {
                 "filesystem destination changed before publication"
@@ -600,7 +600,7 @@ fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), Doma
         return Err(if undo().is_ok() {
             error
         } else {
-            DomainError::new(
+            ToolError::new(
                 ErrorCode::IoError,
                 "filesystem replacement cleanup and rollback failed",
             )
@@ -609,36 +609,36 @@ fn rename(source: &Path, destination: &Path, overwrite: bool) -> Result<(), Doma
     sync_parent(source).and_then(|()| sync_parent(destination))
 }
 
-pub(super) fn absolute(target: &FileTarget) -> Result<PathBuf, DomainError> {
+pub(super) fn absolute(target: &FileTarget) -> Result<PathBuf, ToolError> {
     if target.target_type != FileTargetType::Path {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "a content URI can only be inspected or read",
         ));
     }
     let value = target.value.as_str();
     if value.is_empty() || value.contains('\0') {
-        return Err(DomainError::invalid("path is empty or contains NUL"));
+        return Err(ToolError::invalid("path is empty or contains NUL"));
     }
     if !value.starts_with('/') || value.len() > 4_096 {
-        return Err(DomainError::invalid("path must be a bounded absolute path"));
+        return Err(ToolError::invalid("path must be a bounded absolute path"));
     }
     let mut normalized = PathBuf::from("/");
     for component in Path::new(value).components() {
         match component {
             Component::Normal(name) => normalized.push(name),
             Component::RootDir => {}
-            _ => return Err(DomainError::invalid("path contains an invalid component")),
+            _ => return Err(ToolError::invalid("path contains an invalid component")),
         }
     }
     Ok(normalized)
 }
 
 /// A path whose content may be replaced: not under the kernel's virtual filesystems.
-fn mutable(target: &FileTarget) -> Result<PathBuf, DomainError> {
+fn mutable(target: &FileTarget) -> Result<PathBuf, ToolError> {
     let path = absolute(target)?;
     if path.starts_with("/proc") || path.starts_with("/sys") {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "virtual filesystem mutation has no atomic regular-file semantics",
         ));
@@ -646,7 +646,7 @@ fn mutable(target: &FileTarget) -> Result<PathBuf, DomainError> {
     Ok(path)
 }
 
-pub(super) fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, DomainError> {
+pub(super) fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, ToolError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -654,12 +654,12 @@ pub(super) fn metadata_no_follow(path: &Path) -> Result<Option<fs::Metadata>, Do
     }
 }
 
-pub(super) fn existing_parent(path: &Path) -> Result<PathBuf, DomainError> {
+pub(super) fn existing_parent(path: &Path) -> Result<PathBuf, ToolError> {
     let parent = path
         .parent()
-        .ok_or_else(|| DomainError::invalid("filesystem target has no parent"))?;
+        .ok_or_else(|| ToolError::invalid("filesystem target has no parent"))?;
     if !parent.is_dir() {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::NotFound,
             "filesystem parent does not exist",
         ));
@@ -667,10 +667,10 @@ pub(super) fn existing_parent(path: &Path) -> Result<PathBuf, DomainError> {
     Ok(parent.to_path_buf())
 }
 
-fn sibling(path: &Path) -> Result<PathBuf, DomainError> {
+fn sibling(path: &Path) -> Result<PathBuf, ToolError> {
     let name = path
         .file_name()
-        .ok_or_else(|| DomainError::invalid("filesystem target has no name"))?
+        .ok_or_else(|| ToolError::invalid("filesystem target has no name"))?
         .to_string_lossy();
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     Ok(existing_parent(path)?.join(format!(
@@ -708,37 +708,37 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn sync_parent(path: &Path) -> Result<(), DomainError> {
+fn sync_parent(path: &Path) -> Result<(), ToolError> {
     path.parent().map_or(Ok(()), sync)
 }
 
-fn sync(directory: &Path) -> Result<(), DomainError> {
+fn sync(directory: &Path) -> Result<(), ToolError> {
     File::open(directory)
         .and_then(|directory| directory.sync_all())
         .map_err(fs_error)
 }
 
-fn encode(value: impl serde::Serialize) -> Result<Value, DomainError> {
+fn encode(value: impl serde::Serialize) -> Result<Value, ToolError> {
     serde_json::to_value(value).map_err(|_| {
-        DomainError::new(
+        ToolError::new(
             ErrorCode::InternalError,
             "filesystem result encoding failed",
         )
     })
 }
 
-fn postcondition() -> DomainError {
-    DomainError::new(
+fn postcondition() -> ToolError {
+    ToolError::new(
         ErrorCode::IoError,
         "filesystem operation postcondition was not established",
     )
 }
 
-fn errno(error: Errno) -> DomainError {
+fn errno(error: Errno) -> ToolError {
     fs_error(error.into())
 }
 
-pub(super) fn fs_error(error: std::io::Error) -> DomainError {
+pub(super) fn fs_error(error: std::io::Error) -> ToolError {
     let code = match error.kind() {
         std::io::ErrorKind::NotFound => ErrorCode::NotFound,
         std::io::ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
@@ -746,7 +746,7 @@ pub(super) fn fs_error(error: std::io::Error) -> DomainError {
         std::io::ErrorKind::DirectoryNotEmpty => ErrorCode::NotEmpty,
         _ => ErrorCode::IoError,
     };
-    DomainError::new(code, "filesystem operation failed")
+    ToolError::new(code, "filesystem operation failed")
 }
 
 /// `filesystem.download` as a task: the body goes to a file under `tmp/` while it is hashed, and
@@ -760,22 +760,22 @@ pub(super) fn download(
         let destination = absolute(&input.destination)?;
         existing_parent(&destination)?;
         if destination.exists() && !input.overwrite {
-            return Err(DomainError::new(ErrorCode::AlreadyExists, "download destination already exists"));
+            return Err(ToolError::new(ErrorCode::AlreadyExists, "download destination already exists"));
         }
         if !(1_000..=3_600_000).contains(&input.timeout_ms) {
-            return Err(DomainError::invalid("download timeout is out of bounds"));
+            return Err(ToolError::invalid("download timeout is out of bounds"));
         }
         let temporary = base.join("tmp/tasks").join(format!("{task_id}.download.part"));
         fs::create_dir_all(temporary.parent().unwrap_or(&base)).map_err(fs_error)?;
         let fetched = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| DomainError::new(ErrorCode::InternalError, "cannot start the download"))?
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot start the download"))?
             .block_on(fetch(&input.url, input.timeout_ms, &temporary, control));
         let published = fetched.and_then(|(size, sha256)| {
             let existing = metadata_no_follow(&destination)?;
             if existing.as_ref().is_some_and(|existing| !existing.is_file()) {
-                return Err(DomainError::new(ErrorCode::Unsupported, "filesystem file publication cannot replace a non-file"));
+                return Err(ToolError::new(ErrorCode::Unsupported, "filesystem file publication cannot replace a non-file"));
             }
             publish(&mut File::open(&temporary).map_err(fs_error)?, &destination, existing.as_ref())?;
             if fs::metadata(&destination).map_err(fs_error)?.len() != size {
@@ -794,20 +794,20 @@ async fn fetch(
     timeout_ms: u64,
     temporary: &Path,
     control: &super::tasks::Control,
-) -> Result<(u64, String), DomainError> {
+) -> Result<(u64, String), ToolError> {
     use std::io::Write;
     let transport = |error: reqwest::Error| {
         if error.is_timeout() {
-            DomainError::new(ErrorCode::Timeout, "download timed out")
+            ToolError::new(ErrorCode::Timeout, "download timed out")
         } else {
-            DomainError::new(ErrorCode::IoError, "download transport failed")
+            ToolError::new(ErrorCode::IoError, "download transport failed")
         }
     };
-    let cancelled = || DomainError::new(ErrorCode::Cancelled, "the download was cancelled");
+    let cancelled = || ToolError::new(ErrorCode::Cancelled, "the download was cancelled");
     let mut current =
-        reqwest::Url::parse(url).map_err(|_| DomainError::invalid("download URL is invalid"))?;
+        reqwest::Url::parse(url).map_err(|_| ToolError::invalid("download URL is invalid"))?;
     if !matches!(current.scheme(), "http" | "https") {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "download URL scheme is unsupported",
         ));
@@ -832,7 +832,7 @@ async fn fetch(
         if !response.status().is_redirection() {
             break response;
         }
-        let invalid = || DomainError::new(ErrorCode::IoError, "download redirect is invalid");
+        let invalid = || ToolError::new(ErrorCode::IoError, "download redirect is invalid");
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
@@ -840,19 +840,19 @@ async fn fetch(
             .ok_or_else(invalid)?;
         let next = current.join(location).map_err(|_| invalid())?;
         if !matches!(next.scheme(), "http" | "https") {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::Unsupported,
                 "download redirect URL scheme is unsupported",
             ));
         }
         if next == current {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "download redirect loop detected",
             ));
         }
         if redirects == 10 {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::IoError,
                 "download redirect limit exceeded",
             ));
@@ -861,7 +861,7 @@ async fn fetch(
         current = next;
     };
     if !response.status().is_success() {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::IoError,
             "download HTTP status is not successful",
         ));

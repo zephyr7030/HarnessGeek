@@ -5,7 +5,7 @@
 use super::Tools;
 use crate::network::{
     CaptureActivation, CaptureBackend, LinkFacts, MagiskCaptureBackend, MagiskNetworkSource,
-    NetworkHostSource, SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot,
+    PCAP_LINKTYPE_ETHERNET, SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot,
     interface_entries, link_facts, looked_up_route, parse_sockets, route_entries, route_prefix,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -15,7 +15,7 @@ use contract::{
     NetworkDiagnoseResult, NetworkScope, PacketDecodeResult, PacketDecodeSource, PacketSource,
     TcpHeader, TransportBuild, UdpHeader,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -32,20 +32,19 @@ const PAYLOAD_PREVIEW_BYTES: usize = 4_096;
 const MAX_PACKET_BYTES: usize = 131_072;
 const MAX_INJECT_COUNT: u32 = 100;
 const MAX_INJECT_INTERVAL_MS: u64 = 60_000;
-const PCAP_LINKTYPE_ETHERNET: u32 = 1;
 const TCP_FLAG_ORDER: [&str; 8] = ["fin", "syn", "rst", "psh", "ack", "urg", "ece", "cwr"];
 
 pub(super) fn inspect(
     tools: &Tools,
     scope: NetworkScope,
     max_entries: u32,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     if !(1..=MAX_SCOPE_ENTRIES).contains(&max_entries) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.inspect max_entries is out of bounds",
         ));
     }
-    let source = MagiskNetworkSource::new(tools.helper.clone());
+    let source = MagiskNetworkSource;
     let families: &[&str] = match scope {
         NetworkScope::Interfaces => &["interfaces"],
         NetworkScope::Routes => &["routes"],
@@ -147,7 +146,7 @@ pub(super) fn inspect(
             }
         }
         if !progressed {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::ResourceLimit,
                 "network.inspect result exceeds the protocol frame limit",
             ));
@@ -171,24 +170,24 @@ fn dns_servers(tools: &Tools) -> Option<Vec<String>> {
     dns_servers_from_snapshot(&tools.helper.network_dns().ok()?)
 }
 
-pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Value, DomainError> {
+pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Value, ToolError> {
     let named = |value: &str, reason| {
         if value.is_empty() || value.contains('\0') {
-            Err(DomainError::invalid(reason))
+            Err(ToolError::invalid(reason))
         } else {
             Ok(())
         }
     };
     let timeout = |port: u16, timeout_ms: u64, reason| {
         if port == 0 || !(100..=60_000).contains(&timeout_ms) {
-            Err(DomainError::invalid(reason))
+            Err(ToolError::invalid(reason))
         } else {
             Ok(Duration::from_millis(timeout_ms))
         }
     };
     let started = Instant::now();
-    let source = MagiskNetworkSource::new(tools.helper.clone());
-    let links = || -> Result<Vec<LinkFacts>, DomainError> {
+    let source = MagiskNetworkSource;
+    let links = || -> Result<Vec<LinkFacts>, ToolError> {
         let (links, addresses) = (source.link_dump()?, source.address_dump()?);
         link_facts(
             complete_prefix(&links.bytes),
@@ -287,7 +286,7 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
                 "network.diagnose tls parameters are out of bounds",
             )?;
             let name = server_name.clone().unwrap_or_else(|| host.clone());
-            let invalid = || DomainError::invalid("network.diagnose tls server name is invalid");
+            let invalid = || ToolError::invalid("network.diagnose tls server name is invalid");
             let target =
                 rustls::pki_types::ServerName::try_from(name.clone()).map_err(|_| invalid())?;
             let (outcome, remote_ip, certificate_verified) = match connect(host, *port, budget) {
@@ -329,7 +328,7 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
                 "network.diagnose destination_ip is out of bounds",
             )?;
             let target = destination_ip.parse::<IpAddr>().map_err(|_| {
-                DomainError::invalid("network.diagnose route destination_ip is not an IP address")
+                ToolError::invalid("network.diagnose route destination_ip is not an IP address")
             })?;
             let links = links()?;
             let route = looked_up_route(complete_prefix(&source.route_lookup(target)?), &links)?;
@@ -348,7 +347,7 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
         }
     };
     serde_json::to_value(result)
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "network result encoding failed"))
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "network result encoding failed"))
 }
 
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ()> {
@@ -403,13 +402,13 @@ pub(super) fn build(
     network: &NetworkBuild,
     transport: &TransportBuild,
     payload_base64: Option<&str>,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     let payload = match payload_base64 {
         Some(encoded) => base64(encoded, "network.packet build payload_base64 is invalid")?,
         None => Vec::new(),
     };
     if payload.len() > MAX_PACKET_BYTES {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet build payload is out of bounds",
         ));
     }
@@ -432,7 +431,7 @@ pub(super) fn build(
             let mut header =
                 etherparse::Ipv4Header::new(0, *ttl, ip_number, src.octets(), dst.octets())
                     .map_err(|_| {
-                        DomainError::invalid("network.packet build ipv4 header is out of bounds")
+                        ToolError::invalid("network.packet build ipv4 header is out of bounds")
                     })?;
             header.identification = *identification;
             header.dont_fragment = *dont_fragment;
@@ -480,10 +479,10 @@ pub(super) fn build(
                     .iter()
                     .position(|known| known == flag)
                     .ok_or_else(|| {
-                        DomainError::invalid("network.packet build tcp flags are invalid")
+                        ToolError::invalid("network.packet build tcp flags are invalid")
                     })?;
                 if std::mem::replace(&mut set[index], true) {
-                    return Err(DomainError::invalid(
+                    return Err(ToolError::invalid(
                         "network.packet build tcp flags are not unique",
                     ));
                 }
@@ -510,7 +509,7 @@ pub(super) fn build(
                 .write_to_vec(&mut buffer, &payload),
         },
     };
-    built.map_err(|_| DomainError::invalid("network.packet build packet is not representable"))?;
+    built.map_err(|_| ToolError::invalid("network.packet build packet is not representable"))?;
     let file = packet_file(&tools.base, &uuid::Uuid::new_v4().hyphenated().to_string());
     write_private(&file, &buffer)?;
     Ok(json!({
@@ -520,7 +519,7 @@ pub(super) fn build(
     }))
 }
 
-pub(super) fn decode(tools: &Tools, source: &PacketDecodeSource) -> Result<Value, DomainError> {
+pub(super) fn decode(tools: &Tools, source: &PacketDecodeSource) -> Result<Value, ToolError> {
     let bytes = match source {
         PacketDecodeSource::Raw { raw_base64 } => {
             base64(raw_base64, "network.packet decode raw_base64 is invalid")?
@@ -534,16 +533,16 @@ pub(super) fn decode(tools: &Tools, source: &PacketDecodeSource) -> Result<Value
             .find(|record| record.index == *index)
             .map(|record| record.bytes)
             .ok_or_else(|| {
-                DomainError::new(ErrorCode::NotFound, "capture packet index is not present")
+                ToolError::new(ErrorCode::NotFound, "capture packet index is not present")
             })?,
     };
     if !(1..=MAX_PACKET_BYTES).contains(&bytes.len()) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet decode packet length is out of bounds",
         ));
     }
     serde_json::to_value(decode_packet(&bytes))
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "network result encoding failed"))
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "network result encoding failed"))
 }
 
 /// Sends one packet `count` times through libpcap; the result is local send-path acceptance only.
@@ -553,19 +552,19 @@ pub(super) fn inject(
     packet: &PacketSource,
     count: u32,
     interval_ms: u64,
-) -> Result<Value, DomainError> {
+) -> Result<Value, ToolError> {
     if interface.is_empty() || interface.contains('\0') {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet inject interface is out of bounds",
         ));
     }
     if !(1..=MAX_INJECT_COUNT).contains(&count) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet inject count is out of bounds",
         ));
     }
     if interval_ms > MAX_INJECT_INTERVAL_MS {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet inject interval_ms is out of bounds",
         ));
     }
@@ -576,11 +575,11 @@ pub(super) fn inject(
         PacketSource::File { packet_file } => read_packet_file(tools, packet_file)?,
     };
     if !(1..=MAX_PACKET_BYTES).contains(&packet.len()) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet inject packet length is out of bounds",
         ));
     }
-    let device_failure = |reason| DomainError::new(ErrorCode::CaptureFailed, reason);
+    let device_failure = |reason| ToolError::new(ErrorCode::CaptureFailed, reason);
     let mut device = MagiskCaptureBackend
         .open(interface, None)
         .map_err(|_| device_failure("capture device cannot be opened"))?;
@@ -602,7 +601,7 @@ pub(super) fn inject(
                 json!({"requested_packets": count, "accepted_packets": count, "bytes_accepted": bytes_accepted}),
             )
         })(),
-        Ok(_) => Err(DomainError::new(
+        Ok(_) => Err(ToolError::new(
             ErrorCode::Unsupported,
             "packet injection requires an Ethernet interface",
         )),
@@ -610,7 +609,7 @@ pub(super) fn inject(
     };
     let closed = device.close();
     let sent = sent?;
-    closed.map_err(|_| DomainError::new(ErrorCode::IoError, "capture device cannot be closed"))?;
+    closed.map_err(|_| ToolError::new(ErrorCode::IoError, "capture device cannot be closed"))?;
     Ok(sent)
 }
 
@@ -765,11 +764,11 @@ fn link_layer(bytes: &[u8]) -> Option<bool> {
 }
 
 fn packet_file(base: &Path, id: &str) -> PathBuf {
-    base.join("tmp/outputs").join(format!("{id}.packet"))
+    super::artifacts::outputs(base).join(format!("{id}.packet"))
 }
 
 /// A packet file `build` wrote: only those, so the tool reads no other file through it.
-fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, DomainError> {
+fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, ToolError> {
     let path = Path::new(&target.value);
     let named = path
         .file_stem()
@@ -779,7 +778,7 @@ fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, Domai
             target.target_type == FileTargetType::Path && path == packet_file(&tools.base, stem)
         });
     if !named {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "packet_file must name a file returned by network.packet build",
         ));
     }
@@ -793,10 +792,10 @@ fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, Domai
                 .read_to_end(&mut bytes)
         })
         .map_err(|error| {
-            DomainError::os(ErrorCode::IoError, "packet file cannot be read", &error)
+            ToolError::os(ErrorCode::IoError, "packet file cannot be read", &error)
         })?;
     if bytes.len() > MAX_PACKET_BYTES {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "network.packet packet length is out of bounds",
         ));
     }
@@ -804,11 +803,11 @@ fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, Domai
 }
 
 /// Writes `bytes` to `path` in one step, readable by root alone.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
     let failed =
-        |error| DomainError::os(ErrorCode::IoError, "output file cannot be written", &error);
+        |error| ToolError::os(ErrorCode::IoError, "output file cannot be written", &error);
     let directory = path.parent().ok_or_else(|| {
-        DomainError::new(ErrorCode::InternalError, "output file has no directory")
+        ToolError::new(ErrorCode::InternalError, "output file has no directory")
     })?;
     fs::create_dir_all(directory).map_err(failed)?;
     let temporary = path.with_extension("packet.tmp");
@@ -826,21 +825,21 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn base64(encoded: &str, reason: &'static str) -> Result<Vec<u8>, DomainError> {
+fn base64(encoded: &str, reason: &'static str) -> Result<Vec<u8>, ToolError> {
     BASE64
         .decode(encoded)
-        .map_err(|_| DomainError::invalid(reason))
+        .map_err(|_| ToolError::invalid(reason))
 }
 
-fn parse<T: std::str::FromStr>(value: &str, reason: &'static str) -> Result<T, DomainError> {
-    value.parse().map_err(|_| DomainError::invalid(reason))
+fn parse<T: std::str::FromStr>(value: &str, reason: &'static str) -> Result<T, ToolError> {
+    value.parse().map_err(|_| ToolError::invalid(reason))
 }
 
-fn mac(value: &str, reason: &'static str) -> Result<[u8; 6], DomainError> {
+fn mac(value: &str, reason: &'static str) -> Result<[u8; 6], ToolError> {
     let parts = value.split(':').collect::<Vec<_>>();
     let mut mac = [0; 6];
     if parts.len() != 6 {
-        return Err(DomainError::invalid(reason));
+        return Err(ToolError::invalid(reason));
     }
     for (byte, part) in mac.iter_mut().zip(parts) {
         if part.len() != 2
@@ -848,9 +847,9 @@ fn mac(value: &str, reason: &'static str) -> Result<[u8; 6], DomainError> {
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         {
-            return Err(DomainError::invalid(reason));
+            return Err(ToolError::invalid(reason));
         }
-        *byte = u8::from_str_radix(part, 16).map_err(|_| DomainError::invalid(reason))?;
+        *byte = u8::from_str_radix(part, 16).map_err(|_| ToolError::invalid(reason))?;
     }
     Ok(mac)
 }

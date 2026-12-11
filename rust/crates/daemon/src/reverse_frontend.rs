@@ -1,7 +1,7 @@
 use crate::frontend::{FrontendRequest, Pusher};
 use contract::ErrorCode;
 use common::ModuleIdentity;
-use domain::DomainError;
+use contract::ToolError;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -51,8 +51,8 @@ impl ReverseFrontend {
         operation: &str,
         payload: impl Serialize,
         timeout: Duration,
-        eligible: impl Fn() -> Result<bool, DomainError>,
-    ) -> Result<Option<T>, DomainError> {
+        eligible: impl Fn() -> Result<bool, ToolError>,
+    ) -> Result<Option<T>, ToolError> {
         if !eligible()? {
             return Ok(None);
         }
@@ -63,9 +63,9 @@ impl ReverseFrontend {
             .users += 1;
         let _service = ServiceLease(self);
         let payload = serde_json::to_value(payload).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "cannot encode frontend request")
+            ToolError::new(ErrorCode::InternalError, "cannot encode frontend request")
         })?;
-        let send = || -> Result<Option<Value>, DomainError> {
+        let send = || -> Result<Option<Value>, ToolError> {
             self.pusher.wait_for_connection(deadline)?;
             if !eligible()? {
                 return Ok(None);
@@ -85,7 +85,7 @@ impl ReverseFrontend {
         reply.map(decode_reply).transpose()
     }
 
-    fn ensure_service(&self, reconnecting: bool) -> Result<(), DomainError> {
+    fn ensure_service(&self, reconnecting: bool) -> Result<(), ToolError> {
         let mut state = self.service.lock().unwrap_or_else(PoisonError::into_inner);
         if self.pusher.connected() || (state.started && !reconnecting) {
             return Ok(());
@@ -100,7 +100,7 @@ impl ReverseFrontend {
         Ok(())
     }
 
-    fn service_command(&self, action: &str) -> Result<(), DomainError> {
+    fn service_command(&self, action: &str) -> Result<(), ToolError> {
         run_frontend_command(
             "/system/bin/am",
             &[
@@ -141,23 +141,23 @@ impl Drop for ServiceLease<'_> {
     }
 }
 
-fn decode_reply<T: DeserializeOwned>(reply: Value) -> Result<T, DomainError> {
+fn decode_reply<T: DeserializeOwned>(reply: Value) -> Result<T, ToolError> {
     if let Some(error) = reply.get("error") {
         let code =
             serde_json::from_value(error["code"].clone()).unwrap_or(ErrorCode::InternalError);
-        let mut refusal = DomainError::new(code, "frontend refused the request");
+        let mut refusal = ToolError::new(code, "frontend refused the request");
         refusal.peer_reason = error["reason"].as_str().map(str::to_owned);
         return Err(refusal);
     }
     serde_json::from_value(reply).map_err(|_| {
-        DomainError::new(
+        ToolError::new(
             ErrorCode::ProtocolIncompatible,
             "invalid frontend reverse reply",
         )
     })
 }
 
-pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), DomainError> {
+pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), ToolError> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -165,7 +165,7 @@ pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), D
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| {
-            DomainError::os(
+            ToolError::os(
                 ErrorCode::IoError,
                 "cannot start Android frontend command",
                 &error,
@@ -177,7 +177,7 @@ pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), D
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let mut error =
-                    DomainError::new(ErrorCode::IoError, "Android frontend command failed");
+                    ToolError::new(ErrorCode::IoError, "Android frontend command failed");
                 error.peer_reason = Some(status.to_string());
                 return Err(error);
             }
@@ -186,13 +186,13 @@ pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), D
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(match result {
-                    Err(error) => DomainError::os(
+                    Err(error) => ToolError::os(
                         ErrorCode::IoError,
                         "cannot wait for Android frontend command",
                         &error,
                     ),
                     Ok(_) => {
-                        DomainError::new(ErrorCode::Timeout, "Android frontend command timed out")
+                        ToolError::new(ErrorCode::Timeout, "Android frontend command timed out")
                     }
                 });
             }

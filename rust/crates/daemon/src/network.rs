@@ -1,56 +1,39 @@
-//! The Magisk execution surface's Network primitive port (S-AUTH-NET-001, S-NET-001..005).
-//!
-//! This host owns every field family: interfaces, addresses and routes come from this
-//! daemon's own netlink queries, sockets from its own `/proc/net/{tcp,tcp6,udp,udp6}` reads
-//! and DNS from the authenticated APK companion's `LinkProperties` facts. Raw capture and
-//! injection run over the bundled static libpcap through one private FFI module, and the
-//! capture bytes stay in the classic-PCAP little-endian microsecond format the Runtime owns,
-//! so no second capture abstraction and no second PCAP owner exists.
-//!
-//! Everything above the syscall/FFI seam is portable and is driven by the two seams a test
-//! supplies: `NetworkHostSource` for the observation bytes and `CaptureBackend` for a device.
+//! Kernel network observations and the native packet-capture backend.
 
 use contract::{
-    CaptureId, DiagnosticOutcome, DnsEntry, ErrorCode, FileTarget, FileTargetType,
-    FrameworkDefaultNetwork, InterfaceAddress, InterfaceEntry, NetworkDiagnoseInput,
-    NetworkDiagnoseResult, NetworkScope, PacketInjectResult, RouteEntry, SocketEntry,
+    ErrorCode, FrameworkDefaultNetwork, InterfaceAddress, InterfaceEntry, RouteEntry, SocketEntry,
     SocketProtocol,
 };
-use domain::DomainError;
-use runtime::{
-    AdmittedExecution, CaptureSettlement, Established, ExecutionFailure, LocalExecutionClaim,
-    NETWORK_MAX_CAPTURE_BYTES, NetworkDefaultChangedEvent, NetworkFamily, NetworkFamilyPlan,
-    NetworkInspectSettlement, NetworkPrimitiveOutcome, NetworkPrimitivePort,
-    NetworkPrimitiveRequest, NetworkPrimitiveSettlement, NetworkSourcePlan, OutputFiles,
-    OutputKind, PCAP_FILE_HEADER_BYTES, PCAP_LINKTYPE_ETHERNET, PCAP_RECORD_HEADER_BYTES,
-    PCAP_SNAPLEN, network_dns_probe, network_tcp_probe, network_tls_probe, pcap_file_header,
-    pcap_record_header, read_capture_file, scope_families,
-};
-
-use std::{
-    collections::HashMap,
-    fs,
-    io::Write as _,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
+use contract::ToolError;
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
 use std::{
-    io::Read as _,
+    fs,
+    io::{Read as _, Write as _},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::net::UnixStream,
     thread::JoinHandle,
 };
-
 // ---------------------------------------------------------------------------------------
 // Netlink reply parsing (S-NET-001): portable over the reply bytes, so a test drives it with
 // scripted vectors and the syscall layer only has to produce those bytes.
 // ---------------------------------------------------------------------------------------
+
+#[cfg(unix)]
+pub(crate) const PCAP_SNAPLEN: u32 = 65_535;
+#[cfg(unix)]
+pub(crate) const PCAP_LINKTYPE_ETHERNET: u32 = 1;
+#[cfg(target_os = "android")]
+const PCAP_LINKTYPE_RAW: u32 = 101;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DefaultNetwork {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+}
 
 const NLMSG_HEADER_BYTES: usize = 16;
 const NLMSG_ERROR: u16 = 2;
@@ -110,58 +93,14 @@ pub struct SourceDump {
 /// a test supplies scripted byte vectors. A method that cannot establish its fact says so here,
 /// and the inspect settlement turns that into the R-NET-002 `unknown` state with the family's
 /// data omitted.
-pub trait NetworkHostSource: Send + Sync {
-    fn link_dump(&self) -> Result<SourceDump, DomainError>;
-    fn address_dump(&self) -> Result<SourceDump, DomainError>;
-    fn route_dump(&self) -> Result<SourceDump, DomainError>;
-    /// The kernel's own `RTM_GETROUTE` lookup reply for one destination.
-    fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, DomainError>;
-    /// `/proc/net/<table>` text, or `None` when this host cannot see that table at all.
-    fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError>;
-    /// The companion's `LinkProperties` DNS servers, or `None` while no companion answers.
-    /// The query is an S-ANDROID-001 primitive of `execution`, so it carries that execution's
-    /// own fence rather than an identity this host invents.
-    fn dns_servers(
-        &self,
-        execution: &AdmittedExecution,
-    ) -> Result<Option<Vec<String>>, DomainError>;
+fn malformed(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::InternalError, reason)
 }
 
-fn malformed(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::InternalError, reason)
+fn io_error(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::IoError, reason)
 }
 
-fn io_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::IoError, reason)
-}
-
-fn pre_start(error: DomainError) -> ExecutionFailure {
-    ExecutionFailure {
-        error,
-        cleanup_verified: true,
-    }
-}
-
-/// R-NET-010's `CAPTURE_FAILED`, with the stable reason this host established it from. A
-/// device's own error text is dynamic, so it stays on the device seam where it can be read.
-fn device_failure(reason: &'static str) -> ExecutionFailure {
-    ExecutionFailure {
-        error: DomainError::new(ErrorCode::CaptureFailed, reason),
-        cleanup_verified: true,
-    }
-}
-
-/// One failure settled from the claim's own cleanup fact, so a caller never reports verified
-/// cleanup it has not established.
-fn failure(code: ErrorCode, reason: &'static str, claim: &LocalExecutionClaim) -> ExecutionFailure {
-    ExecutionFailure {
-        error: DomainError::new(code, reason),
-        cleanup_verified: claim.cleanup_is_verified(),
-    }
-}
-
-/// The reason one `NLMSG_ERROR` reply carries. A code this table does not name still reports
-/// that the kernel refused the request rather than being read as an empty reply.
 fn netlink_error_reason(body: &[u8]) -> &'static str {
     if body.len() < 4 {
         return "netlink reply reported an error";
@@ -180,8 +119,8 @@ fn netlink_error_reason(body: &[u8]) -> &'static str {
 /// rejected instead of being parsed as a guessed prefix.
 fn walk_netlink<'a>(
     bytes: &'a [u8],
-    mut visit: impl FnMut(u16, &'a [u8]) -> Result<(), DomainError>,
-) -> Result<(), DomainError> {
+    mut visit: impl FnMut(u16, &'a [u8]) -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
     let mut offset = 0usize;
     while offset < bytes.len() {
         if bytes.len() - offset < NLMSG_HEADER_BYTES {
@@ -198,7 +137,7 @@ fn walk_netlink<'a>(
             return Ok(());
         }
         if kind == NLMSG_ERROR {
-            return Err(DomainError::new(
+            return Err(ToolError::new(
                 ErrorCode::InternalError,
                 netlink_error_reason(body),
             ));
@@ -247,7 +186,7 @@ pub fn complete_prefix(bytes: &[u8]) -> &[u8] {
 fn for_each_attribute<'a>(
     mut body: &'a [u8],
     mut visit: impl FnMut(u16, &'a [u8]),
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     while body.len() >= 4 {
         let length = u16::from_ne_bytes([body[0], body[1]]) as usize;
         let kind = u16::from_ne_bytes([body[2], body[3]]);
@@ -318,7 +257,7 @@ fn route_destination(family: u8, prefix_length: u8, destination: Option<&[u8]>) 
 }
 
 /// The interfaces, addresses and MTU facts of one `RTM_GETLINK` and one `RTM_GETADDR` reply.
-pub fn link_facts(link_reply: &[u8], address_reply: &[u8]) -> Result<Vec<LinkFacts>, DomainError> {
+pub fn link_facts(link_reply: &[u8], address_reply: &[u8]) -> Result<Vec<LinkFacts>, ToolError> {
     let mut links = Vec::new();
     walk_netlink(link_reply, |kind, body| {
         if kind != RTM_NEWLINK {
@@ -401,7 +340,7 @@ pub fn interface_entries(links: &[LinkFacts]) -> Vec<InterfaceEntry> {
 pub fn route_entries(
     route_reply: &[u8],
     links: &[LinkFacts],
-) -> Result<Vec<RouteEntry>, DomainError> {
+) -> Result<Vec<RouteEntry>, ToolError> {
     let mut routes = Vec::new();
     walk_netlink(route_reply, |kind, body| {
         if kind != RTM_NEWROUTE {
@@ -472,7 +411,7 @@ pub struct RouteChoice {
 pub fn looked_up_route(
     reply: &[u8],
     links: &[LinkFacts],
-) -> Result<Option<RouteChoice>, DomainError> {
+) -> Result<Option<RouteChoice>, ToolError> {
     if reply.len() >= NLMSG_HEADER_BYTES + 4
         && u16::from_ne_bytes([reply[4], reply[5]]) == NLMSG_ERROR
     {
@@ -608,183 +547,6 @@ pub fn parse_sockets(table: &str, text: &str) -> Vec<SocketEntry> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------------------
-// Capture bounds, registry and the PCAP stream.
-// ---------------------------------------------------------------------------------------
-
-/// One capture's public bounds (R-NET-003). `max_bytes` bounds the complete classic-PCAP
-/// stream, which is exactly the artifact S-ART-002 caps at the same number.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CaptureLimits {
-    pub max_packets: u64,
-    pub max_bytes: u64,
-    pub max_duration_ms: u64,
-}
-
-/// One capture's progress. `bytes` counts the captured packet bytes and `stream_bytes` counts
-/// the record bytes written, so `admits` bounds the artifact by the file header plus that.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CaptureProgress {
-    pub packets: u64,
-    pub bytes: u64,
-    pub stream_bytes: u64,
-}
-
-impl CaptureProgress {
-    /// Whether one more record of `packet_bytes` still fits inside the capture's bounds. The
-    /// file header is part of the artifact, so it is accounted here and `max_bytes` never
-    /// admits a stream whose artifact would exceed it.
-    pub fn admits(&self, limits: CaptureLimits, packet_bytes: usize) -> bool {
-        self.packets < limits.max_packets
-            && self
-                .stream_bytes
-                .saturating_add(PCAP_FILE_HEADER_BYTES as u64)
-                .saturating_add(PCAP_RECORD_HEADER_BYTES as u64)
-                .saturating_add(packet_bytes as u64)
-                <= limits.max_bytes
-    }
-}
-
-/// One running capture. The stop request is the only signal a `capture.stop` may send it: the
-/// R-NET-004 stop asks the capture to settle, while an execution cancellation reaches it
-/// through its own execution claim instead.
-pub struct CaptureSlot {
-    limits: CaptureLimits,
-    started: Instant,
-    stop_requested: AtomicBool,
-    progress: Mutex<CaptureProgress>,
-}
-
-impl CaptureSlot {
-    fn new(limits: CaptureLimits) -> Self {
-        Self {
-            limits,
-            started: Instant::now(),
-            stop_requested: AtomicBool::new(false),
-            progress: Mutex::new(CaptureProgress::default()),
-        }
-    }
-
-    pub fn limits(&self) -> CaptureLimits {
-        self.limits
-    }
-
-    pub fn elapsed_ms(&self) -> u64 {
-        elapsed_ms(self.started)
-    }
-
-    pub fn progress(&self) -> CaptureProgress {
-        self.progress.lock().map(|state| *state).unwrap_or_default()
-    }
-
-    pub fn stop_requested(&self) -> bool {
-        self.stop_requested.load(Ordering::Acquire)
-    }
-
-    /// R-NET-004 makes stop a request for termination, and the settle that follows publishes
-    /// what the capture holds before it stops, so a requested stop is not a cancellation.
-    pub fn request_stop(&self) {
-        self.stop_requested.store(true, Ordering::Release);
-    }
-
-    fn record(&self, packet_bytes: usize) {
-        if let Ok(mut progress) = self.progress.lock() {
-            progress.packets = progress.packets.saturating_add(1);
-            progress.bytes = progress.bytes.saturating_add(packet_bytes as u64);
-            progress.stream_bytes = progress
-                .stream_bytes
-                .saturating_add(PCAP_RECORD_HEADER_BYTES as u64)
-                .saturating_add(packet_bytes as u64);
-        }
-    }
-}
-
-/// The daemon's only owner of its running captures (S-NET-003). One `capture_id` binds to one
-/// capture, so a stop request and the capture it addresses meet through exactly one identity.
-#[derive(Default)]
-pub struct CaptureRegistry {
-    running: Mutex<HashMap<String, Arc<CaptureSlot>>>,
-}
-
-impl CaptureRegistry {
-    /// One capture identity, one running capture. A second registration is refused rather than
-    /// aliasing two captures onto one identity.
-    pub fn register(
-        &self,
-        capture_id: &CaptureId,
-        limits: CaptureLimits,
-    ) -> Result<Arc<CaptureSlot>, DomainError> {
-        let mut running = self
-            .running
-            .lock()
-            .map_err(|_| malformed("capture registry state is unavailable"))?;
-        if running.contains_key(capture_id.as_str()) {
-            return Err(DomainError::new(
-                ErrorCode::CaptureFailed,
-                "capture identity already owns a running capture",
-            ));
-        }
-        let slot = Arc::new(CaptureSlot::new(limits));
-        running.insert(capture_id.as_str().to_owned(), Arc::clone(&slot));
-        Ok(slot)
-    }
-
-    /// The running capture one stop request addresses. An identity this daemon does not hold is
-    /// `NOT_FOUND` (R-NET-004).
-    pub fn running(&self, capture_id: &CaptureId) -> Result<Arc<CaptureSlot>, DomainError> {
-        self.running
-            .lock()
-            .map_err(|_| malformed("capture registry state is unavailable"))?
-            .get(capture_id.as_str())
-            .cloned()
-            .ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::NotFound,
-                    "capture identity does not name a running capture",
-                )
-            })
-    }
-
-    fn retire(&self, capture_id: &CaptureId) {
-        if let Ok(mut running) = self.running.lock() {
-            running.remove(capture_id.as_str());
-        }
-    }
-}
-
-/// One classic-PCAP little-endian microsecond stream. The Runtime owns that format (S-NET-005),
-/// so this only concatenates the headers the Runtime supplies.
-#[derive(Default)]
-struct PcapStream {
-    bytes: Vec<u8>,
-    records: u64,
-}
-
-impl PcapStream {
-    fn new(link_type: u32) -> Self {
-        Self {
-            bytes: pcap_file_header(link_type).to_vec(),
-            records: 0,
-        }
-    }
-
-    fn push(&mut self, seconds: u32, microseconds: u32, original_len: u32, packet: &[u8]) {
-        let captured = &packet[..packet.len().min(PCAP_SNAPLEN as usize)];
-        self.bytes.extend_from_slice(&pcap_record_header(
-            seconds,
-            microseconds,
-            captured.len() as u32,
-            original_len,
-        ));
-        self.bytes.extend_from_slice(captured);
-        self.records += 1;
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// The device seam under the capture registry.
-// ---------------------------------------------------------------------------------------
-
 /// One capture device step. `Timeout` is the device's own read window expiring with nothing to
 /// report, which is what lets the capture loop re-check its bounds while it waits.
 #[derive(Debug)]
@@ -870,7 +632,7 @@ mod pcap_ffi {
         CAPTURE_READ_SLICE_MS, CaptureActivation, CaptureBackend, CaptureDevice, CaptureStep,
         PCAP_SNAPLEN,
     };
-    use runtime::{PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW};
+    use super::{PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW};
     use std::{
         ffi::{CStr, CString, c_char, c_int, c_uchar, c_uint, c_void},
         os::fd::RawFd,
@@ -1205,31 +967,21 @@ const NETLINK_REPLY_BYTES: usize = 262_144;
 #[cfg(unix)]
 const SOCKET_TABLE_BYTES: u64 = 8 * 1024 * 1024;
 
-/// The Magisk host's own observation source. Interfaces, addresses and routes are this daemon's
-/// own netlink queries as S-NET-001 fixes them, sockets are its own `/proc/net` reads, and DNS
-/// is the default network's `LinkProperties` read by its own framework helper. Shizuku is never
-/// consulted for a family already assigned to Magisk.
+/// The daemon's own netlink and socket observations.
 #[cfg(unix)]
-#[derive(Clone)]
-pub struct MagiskNetworkSource {
-    helper: crate::android::HelperPort,
-}
+pub(crate) struct MagiskNetworkSource;
 
 #[cfg(unix)]
 impl MagiskNetworkSource {
-    pub(crate) fn new(helper: crate::android::HelperPort) -> Self {
-        Self { helper }
-    }
-
     /// One `RTM_GETLINK`/`RTM_GETADDR`/`RTM_GETROUTE` dump.
-    fn dump(kind: u16) -> Result<SourceDump, DomainError> {
+    fn dump(kind: u16) -> Result<SourceDump, ToolError> {
         Self::exchange(&netlink_dump_request(kind), false)
     }
 
     /// One netlink request and its reply: a dump ends with its end-of-dump message, a [single]
     /// request with its one answer. Every raw syscall pointer stays inside this function; its
     /// result is bounded Rust-owned bytes plus the completeness fact the caller reports.
-    fn exchange(request: &[u8], single: bool) -> Result<SourceDump, DomainError> {
+    fn exchange(request: &[u8], single: bool) -> Result<SourceDump, ToolError> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
         let descriptor = unsafe {
@@ -1325,7 +1077,7 @@ impl MagiskNetworkSource {
 
     /// `/proc/net/<table>`. A table this host cannot see leaves its family unestablished rather
     /// than reporting an empty one.
-    fn table(name: &str) -> Result<Option<String>, DomainError> {
+    fn table(name: &str) -> Result<Option<String>, ToolError> {
         let mut text = String::new();
         match fs::File::open(format!("/proc/net/{name}")) {
             Ok(file) => {
@@ -1355,26 +1107,26 @@ pub const DEFAULT_NETWORK_PROBES: [IpAddr; 2] = [
 /// table with its own default route, so the dumped tables cannot say which one is in use.
 pub fn native_default_event_from_lookups(
     links: &[LinkFacts],
-    mut lookup: impl FnMut(IpAddr) -> Result<Vec<u8>, DomainError>,
-) -> Result<NetworkDefaultChangedEvent, DomainError> {
+    mut lookup: impl FnMut(IpAddr) -> Result<Vec<u8>, ToolError>,
+) -> Result<DefaultNetwork, ToolError> {
     for target in DEFAULT_NETWORK_PROBES {
         let reply = lookup(target)?;
         if let Some(route) = looked_up_route(complete_prefix(&reply), links)? {
             let interface = route
                 .interface
                 .ok_or_else(|| io_error("default route interface is unavailable"))?;
-            return Ok(NetworkDefaultChangedEvent::new(Some(interface), None));
+            return Ok(DefaultNetwork { network_id: Some(interface), transport: None });
         }
     }
-    Ok(NetworkDefaultChangedEvent::new(None, None))
+    Ok(DefaultNetwork::default())
 }
 
 /// Enriches a kernel-verified default-network observation with framework transport when the
 /// helper names the same interface; helper failures remain non-fatal so kernel route facts stand.
 pub fn enrich_native_default_transport(
-    observed: &mut NetworkDefaultChangedEvent,
-    lookup_framework: impl FnOnce() -> Result<FrameworkDefaultNetwork, DomainError>,
-) -> Option<DomainError> {
+    observed: &mut DefaultNetwork,
+    lookup_framework: impl FnOnce() -> Result<FrameworkDefaultNetwork, ToolError>,
+) -> Option<ToolError> {
     let interface = observed.network_id.as_ref()?;
     match lookup_framework() {
         Ok(framework) => {
@@ -1390,7 +1142,7 @@ pub fn enrich_native_default_transport(
 #[cfg(unix)]
 fn observe_native_default(
     helper: &crate::android::HelperPort,
-) -> Result<(NetworkDefaultChangedEvent, Option<DomainError>), DomainError> {
+) -> Result<(DefaultNetwork, Option<ToolError>), ToolError> {
     let links = MagiskNetworkSource::dump(RTM_GETLINK)?;
     let addresses = MagiskNetworkSource::dump(RTM_GETADDR)?;
     if links.truncated || addresses.truncated {
@@ -1406,7 +1158,7 @@ fn observe_native_default(
 }
 
 #[cfg(unix)]
-fn open_route_observer() -> Result<OwnedFd, DomainError> {
+fn open_route_observer() -> Result<OwnedFd, ToolError> {
     let descriptor = unsafe {
         libc::socket(
             libc::AF_NETLINK,
@@ -1438,7 +1190,7 @@ fn open_route_observer() -> Result<OwnedFd, DomainError> {
 fn run_route_observer(
     socket: OwnedFd,
     mut stop: UnixStream,
-    sink: impl Fn(NetworkDefaultChangedEvent) -> Result<(), DomainError>,
+    sink: impl Fn(DefaultNetwork) -> Result<(), ToolError>,
     helper: crate::android::HelperPort,
 ) {
     let mut notification = [0u8; 8192];
@@ -1548,8 +1300,8 @@ struct NativeRouteObserver {
 #[cfg(unix)]
 pub(crate) fn watch_default_network(
     helper: crate::android::HelperPort,
-    sink: impl Fn(NetworkDefaultChangedEvent) + Send + 'static,
-) -> Result<RouteWatch, DomainError> {
+    sink: impl Fn(DefaultNetwork) + Send + 'static,
+) -> Result<RouteWatch, ToolError> {
     let socket = open_route_observer()?;
     let (observed, transport_error) = observe_native_default(&helper)?;
     if let Some(error) = transport_error {
@@ -1592,40 +1344,29 @@ impl Drop for RouteWatch {
 }
 
 #[cfg(unix)]
-impl NetworkHostSource for MagiskNetworkSource {
-    fn link_dump(&self) -> Result<SourceDump, DomainError> {
+impl MagiskNetworkSource {
+    pub(crate) fn link_dump(&self) -> Result<SourceDump, ToolError> {
         Self::dump(RTM_GETLINK)
     }
 
-    fn address_dump(&self) -> Result<SourceDump, DomainError> {
+    pub(crate) fn address_dump(&self) -> Result<SourceDump, ToolError> {
         Self::dump(RTM_GETADDR)
     }
 
-    fn route_dump(&self) -> Result<SourceDump, DomainError> {
+    pub(crate) fn route_dump(&self) -> Result<SourceDump, ToolError> {
         Self::dump(RTM_GETROUTE)
     }
 
-    fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, DomainError> {
+    pub(crate) fn route_lookup(&self, target: IpAddr) -> Result<Vec<u8>, ToolError> {
         let reply = Self::exchange(&netlink_route_lookup_request(target), true)?;
         Ok(reply.bytes)
     }
 
-    fn socket_text(&self, table: &str) -> Result<Option<String>, DomainError> {
+    pub(crate) fn socket_text(&self, table: &str) -> Result<Option<String>, ToolError> {
         Self::table(table)
     }
 
-    /// S-NET-001 assigns `dns` to Android's `LinkProperties.getDnsServers()`, which the framework
-    /// helper reads for the default network. A helper that cannot answer, or an answer this host
-    /// cannot read, leaves the family unestablished.
-    fn dns_servers(
-        &self,
-        _execution: &AdmittedExecution,
-    ) -> Result<Option<Vec<String>>, DomainError> {
-        let Ok(reply) = self.helper.network_dns() else {
-            return Ok(None);
-        };
-        Ok(dns_servers_from_snapshot(&reply))
-    }
+
 }
 
 /// `LinkProperties` DNS servers, in the `{"dns":[{"server":"..."}]}` reply shape the APK surface
@@ -1690,583 +1431,3 @@ fn netlink_route_lookup_request(target: IpAddr) -> Vec<u8> {
 const NLM_F_REQUEST: u16 = 0x1;
 #[cfg(unix)]
 const NLM_F_DUMP: u16 = 0x300;
-
-// ---------------------------------------------------------------------------------------
-// The port.
-// ---------------------------------------------------------------------------------------
-
-/// The Magisk execution surface's Network primitive port. It owns every field family's
-/// provider and the capture registry. Default-network events use the separate S-NET-006
-/// source and event plane rather than an inspect side effect.
-#[derive(Clone)]
-pub struct NativeNetworkPort<S, B> {
-    source: S,
-    backend: B,
-    outputs: OutputFiles,
-    captures: Arc<CaptureRegistry>,
-}
-
-impl<S, B> NativeNetworkPort<S, B> {
-    pub fn new(source: S, backend: B, outputs: OutputFiles) -> Self {
-        Self {
-            source,
-            backend,
-            outputs,
-            captures: Arc::new(CaptureRegistry::default()),
-        }
-    }
-}
-
-impl<S, B> NetworkPrimitivePort for NativeNetworkPort<S, B>
-where
-    S: NetworkHostSource,
-    B: CaptureBackend,
-{
-    fn run(
-        &self,
-        execution: &AdmittedExecution,
-        request: NetworkPrimitiveRequest,
-        claim: &LocalExecutionClaim,
-    ) -> Result<NetworkPrimitiveSettlement, ExecutionFailure> {
-        let _ = execution;
-        let outcome = match request {
-            NetworkPrimitiveRequest::Inspect { plan, scope, .. } => {
-                NetworkPrimitiveOutcome::Inspect(self.inspect(execution, plan, scope))
-            }
-            NetworkPrimitiveRequest::Diagnose(input, _) => {
-                NetworkPrimitiveOutcome::Diagnose(self.diagnose(execution, input)?)
-            }
-            NetworkPrimitiveRequest::CaptureStart {
-                capture_id,
-                interface,
-                filter,
-                max_packets,
-                max_bytes,
-                max_duration_ms,
-                persist_to,
-            } => NetworkPrimitiveOutcome::CaptureSettled(self.capture(
-                &capture_id,
-                &interface,
-                filter.as_deref(),
-                CaptureLimits {
-                    max_packets,
-                    max_bytes,
-                    max_duration_ms,
-                },
-                persist_to.as_ref(),
-                claim,
-            )?),
-            NetworkPrimitiveRequest::CaptureStop { capture_id } => {
-                self.captures
-                    .running(&capture_id)
-                    .map_err(pre_start)?
-                    .request_stop();
-                NetworkPrimitiveOutcome::CaptureStopRequested
-            }
-            NetworkPrimitiveRequest::CaptureFileBytes { target } => {
-                let bytes = read_capture_file(&target).map_err(|mut error| {
-                    if error.code == ErrorCode::NotFound {
-                        error.code = ErrorCode::IoError;
-                    }
-                    pre_start(error)
-                })?;
-                NetworkPrimitiveOutcome::CaptureFileBytes(bytes)
-            }
-            NetworkPrimitiveRequest::PacketInject {
-                interface,
-                packet,
-                count,
-                interval_ms,
-            } => NetworkPrimitiveOutcome::PacketInjected(self.inject(
-                &interface,
-                &packet,
-                count,
-                interval_ms,
-                claim,
-            )?),
-        };
-        Ok(NetworkPrimitiveSettlement {
-            outcome,
-            cleanup_verified: claim.cleanup_is_verified(),
-        })
-    }
-}
-
-impl<S: NetworkHostSource, B> NativeNetworkPort<S, B> {
-    /// R-NET-002. Every requested family whose plan assigns this host a provider is observed; a
-    /// family the plan leaves unavailable, or a provider that could not establish its fact,
-    /// contributes `None`, which the Runtime reports as `unavailable` or `unknown` with the data
-    /// omitted.
-    fn inspect(
-        &self,
-        execution: &AdmittedExecution,
-        plan: NetworkSourcePlan,
-        scope: NetworkScope,
-    ) -> NetworkInspectSettlement {
-        let mut settlement = NetworkInspectSettlement::default();
-        for family in scope_families(scope) {
-            if !matches!(plan.family(*family), NetworkFamilyPlan::Source(_)) {
-                continue;
-            }
-            match family {
-                NetworkFamily::Interfaces => settlement.interfaces = self.interfaces(),
-                NetworkFamily::Routes => settlement.routes = self.routes(),
-                NetworkFamily::Dns => settlement.dns = self.dns(execution),
-                NetworkFamily::Sockets => settlement.sockets = self.sockets(),
-            }
-        }
-        settlement
-    }
-
-    fn interfaces(&self) -> Option<Established<InterfaceEntry>> {
-        let links = self.source.link_dump().ok()?;
-        let addresses = self.source.address_dump().ok()?;
-        let facts = link_facts(
-            complete_prefix(&links.bytes),
-            complete_prefix(&addresses.bytes),
-        )
-        .ok()?;
-        Some(Established {
-            entries: interface_entries(&facts),
-            truncated: links.truncated || addresses.truncated,
-        })
-    }
-
-    fn routes(&self) -> Option<Established<RouteEntry>> {
-        let reply = self.source.route_dump().ok()?;
-        let links = self.source.link_dump().ok()?;
-        let facts = link_facts(complete_prefix(&links.bytes), &[]).ok()?;
-        let entries = route_entries(complete_prefix(&reply.bytes), &facts).ok()?;
-        Some(Established {
-            entries,
-            truncated: reply.truncated,
-        })
-    }
-
-    fn dns(&self, execution: &AdmittedExecution) -> Option<Established<DnsEntry>> {
-        let servers = self.source.dns_servers(execution).ok()??;
-        Some(Established {
-            entries: servers
-                .into_iter()
-                .map(|server| DnsEntry { server })
-                .collect(),
-            truncated: false,
-        })
-    }
-
-    /// S-NET-001's socket family is the union of the four tables. A table this host cannot read
-    /// leaves the union incomplete rather than silently shortened, so the family is
-    /// unestablished only when no table at all could be read.
-    fn sockets(&self) -> Option<Established<SocketEntry>> {
-        let mut entries = Vec::new();
-        let mut read_any = false;
-        let mut incomplete = false;
-        for table in SOCKET_TABLES {
-            match self.source.socket_text(table) {
-                Ok(Some(text)) => {
-                    read_any = true;
-                    entries.extend(parse_sockets(table, &text));
-                }
-                Ok(None) | Err(_) => incomplete = true,
-            }
-        }
-        read_any.then_some(Established {
-            entries,
-            truncated: incomplete,
-        })
-    }
-}
-
-impl<S, B> NativeNetworkPort<S, B>
-where
-    S: NetworkHostSource,
-    B: CaptureBackend,
-{
-    /// R-NET-009. `connectivity` and `route` consume this host's own observed facts; `dns`,
-    /// `tcp` and `tls` are the one shared blocking probe implementation the Runtime owns,
-    /// executed here in `harnessgeekd`, which is what S-NET-002 fixes as this host's diagnose
-    /// path.
-    fn diagnose(
-        &self,
-        execution: &AdmittedExecution,
-        input: NetworkDiagnoseInput,
-    ) -> Result<NetworkDiagnoseResult, ExecutionFailure> {
-        match input {
-            NetworkDiagnoseInput::Connectivity {} => self.connectivity(execution),
-            NetworkDiagnoseInput::Dns { name, record_type } => {
-                Ok(network_dns_probe(&name, record_type))
-            }
-            NetworkDiagnoseInput::Tcp {
-                host,
-                port,
-                timeout_ms,
-            } => Ok(network_tcp_probe(&host, port, timeout_ms)),
-            NetworkDiagnoseInput::Tls {
-                host,
-                port,
-                server_name,
-                timeout_ms,
-            } => network_tls_probe(&host, port, server_name.as_deref(), timeout_ms)
-                .map_err(pre_start),
-            NetworkDiagnoseInput::Route { destination_ip } => self.route(&destination_ip),
-        }
-    }
-
-    fn observed_links(&self) -> Result<Vec<LinkFacts>, ExecutionFailure> {
-        let links = self.source.link_dump().map_err(pre_start)?;
-        let addresses = self.source.address_dump().map_err(pre_start)?;
-        link_facts(
-            complete_prefix(&links.bytes),
-            complete_prefix(&addresses.bytes),
-        )
-        .map_err(pre_start)
-    }
-
-    fn observed_routes(&self, links: &[LinkFacts]) -> Result<Vec<RouteEntry>, ExecutionFailure> {
-        let reply = self.source.route_dump().map_err(pre_start)?;
-        route_entries(complete_prefix(&reply.bytes), links).map_err(pre_start)
-    }
-
-    /// R-NET-009 `connectivity` consumes exactly this host's own observed facts: the links that
-    /// are up, are not loopback and carry at least one address establish
-    /// `active_network_present`; the routing table's default route establishes
-    /// `default_route_present`; and the companion's `LinkProperties` answer establishes
-    /// `dns_configured`, which is omitted while no companion can answer. A probe that ran is
-    /// `completed`, so a negative network outcome stays an outcome rather than an error.
-    fn connectivity(
-        &self,
-        execution: &AdmittedExecution,
-    ) -> Result<NetworkDiagnoseResult, ExecutionFailure> {
-        let started = Instant::now();
-        let links = self.observed_links()?;
-        let routes = self.observed_routes(&links)?;
-        let active = links
-            .iter()
-            .any(|link| link.up && !link.loopback && !link.addresses.is_empty());
-        let default_route = routes
-            .iter()
-            .any(|route| route_prefix(&route.destination) == Some(0));
-        let dns_configured = self
-            .source
-            .dns_servers(execution)
-            .ok()
-            .flatten()
-            .map(|servers| !servers.is_empty());
-        let outcome = if default_route {
-            DiagnosticOutcome::Success
-        } else if active {
-            // An interface is up but the routing table holds no way out.
-            DiagnosticOutcome::NoRoute
-        } else {
-            DiagnosticOutcome::Unreachable
-        };
-        Ok(NetworkDiagnoseResult::Connectivity {
-            outcome,
-            duration_ms: elapsed_ms(started),
-            active_network_present: Some(active),
-            default_route_present: Some(default_route),
-            dns_configured,
-        })
-    }
-
-    /// R-NET-009 `route` asks the kernel which route it takes to the destination, policy rules
-    /// included. A destination the kernel has no route to is `no_route` rather than an error.
-    fn route(&self, destination_ip: &str) -> Result<NetworkDiagnoseResult, ExecutionFailure> {
-        let started = Instant::now();
-        let target = destination_ip.parse::<IpAddr>().map_err(|_| {
-            pre_start(DomainError::invalid(
-                "network.diagnose route destination_ip is not an IP address",
-            ))
-        })?;
-        let links = self.observed_links()?;
-        let reply = self.source.route_lookup(target).map_err(pre_start)?;
-        let matched = looked_up_route(complete_prefix(&reply), &links).map_err(pre_start)?;
-        let (outcome, interface, gateway) = match matched {
-            Some(route) => (DiagnosticOutcome::Success, route.interface, route.gateway),
-            None => (DiagnosticOutcome::NoRoute, None, None),
-        };
-        Ok(NetworkDiagnoseResult::Route {
-            outcome,
-            duration_ms: elapsed_ms(started),
-            destination_ip: destination_ip.to_owned(),
-            interface,
-            gateway,
-        })
-    }
-
-    /// S-NET-003. The capture Task owns the device for this call's whole lifetime and closes it
-    /// on every path, and the terminal settlement publishes what the capture holds: a requested
-    /// stop settles the capture, while a cancelled execution publishes nothing.
-    fn capture(
-        &self,
-        capture_id: &CaptureId,
-        interface: &str,
-        filter: Option<&str>,
-        limits: CaptureLimits,
-        persist_to: Option<&FileTarget>,
-        claim: &LocalExecutionClaim,
-    ) -> Result<CaptureSettlement, ExecutionFailure> {
-        let slot = self
-            .captures
-            .register(capture_id, limits)
-            .map_err(pre_start)?;
-        let outcome = self.run_capture(&slot, interface, filter, claim);
-        self.captures.retire(capture_id);
-        let (cancelled, stream) = outcome?;
-        let progress = slot.progress();
-        let destination = match (cancelled, stream) {
-            // Even a zero-packet capture has a PCAP header carrying the device link type.
-            (false, Some(stream)) => Some(
-                claim
-                    .publish(|| {
-                        if stream.bytes.len() as u64 > NETWORK_MAX_CAPTURE_BYTES {
-                            return Err(DomainError::new(
-                                ErrorCode::ResourceLimit,
-                                "encoded PCAP exceeds the capture file size bound",
-                            ));
-                        }
-                        match persist_to {
-                            Some(target) => persist_capture(target, capture_id, &stream.bytes),
-                            None => {
-                                let target =
-                                    self.outputs.target(capture_id, OutputKind::Capture)?;
-                                self.outputs.write(
-                                    capture_id,
-                                    OutputKind::Capture,
-                                    &stream.bytes,
-                                )?;
-                                Ok(target)
-                            }
-                        }
-                    })
-                    .map_err(|error| ExecutionFailure {
-                        error,
-                        cleanup_verified: claim.cleanup_is_verified(),
-                    })?,
-            ),
-            _ => None,
-        };
-        Ok(CaptureSettlement {
-            cancelled,
-            packets_captured: progress.packets,
-            bytes_captured: progress.bytes,
-            destination,
-            cleanup_verified: claim.cleanup_is_verified(),
-        })
-    }
-
-    /// `Ok((cancelled, stream))`. A device failure is reported with the device's own error text,
-    /// and the device is closed exactly once on every path.
-    #[allow(clippy::type_complexity)]
-    fn run_capture(
-        &self,
-        slot: &Arc<CaptureSlot>,
-        interface: &str,
-        filter: Option<&str>,
-        claim: &LocalExecutionClaim,
-    ) -> Result<(bool, Option<PcapStream>), ExecutionFailure> {
-        let limits = slot.limits();
-        let mut device = match self.backend.open(interface, filter) {
-            Ok(device) => device,
-            Err(_) => return Err(device_failure("capture device cannot be opened")),
-        };
-        let outcome = match device.activate() {
-            Ok(CaptureActivation::Active(link_type)) => {
-                self.read_device(slot, limits, device.as_mut(), claim, link_type)
-            }
-            Ok(CaptureActivation::NoPcapLinkType) => Err(failure(
-                ErrorCode::Unsupported,
-                "capture interface link type has no classic-PCAP representation",
-                claim,
-            )),
-            Err(_) => Err(device_failure("capture device cannot be activated")),
-        };
-        if device.close().is_err() {
-            claim.mark_cleanup_unverified();
-        }
-        // A settled failure reports the cleanup fact as it stands after the close, never the value
-        // read before it.
-        outcome.map_err(|mut failed| {
-            failed.cleanup_verified = claim.cleanup_is_verified();
-            failed
-        })
-    }
-
-    #[allow(clippy::type_complexity)]
-    fn read_device(
-        &self,
-        slot: &CaptureSlot,
-        limits: CaptureLimits,
-        device: &mut dyn CaptureDevice,
-        claim: &LocalExecutionClaim,
-        link_type: u32,
-    ) -> Result<(bool, Option<PcapStream>), ExecutionFailure> {
-        let mut stream = PcapStream::new(link_type);
-        loop {
-            // A cancellation is the execution owner's decision, and it publishes nothing.
-            if claim.checkpoint().is_err() {
-                device.break_loop();
-                return Ok((true, None));
-            }
-            if slot.stop_requested()
-                || slot.elapsed_ms() >= limits.max_duration_ms
-                || !slot.progress().admits(limits, 0)
-            {
-                return Ok((false, Some(stream)));
-            }
-            match device.next_packet() {
-                CaptureStep::Packet {
-                    seconds,
-                    microseconds,
-                    original_len,
-                    bytes,
-                } => {
-                    // The bound stops the capture at the first packet that would exceed it, so
-                    // the stream never grows past the bound either.
-                    if !slot.progress().admits(limits, bytes.len()) {
-                        return Ok((false, Some(stream)));
-                    }
-                    stream.push(seconds, microseconds, original_len, &bytes);
-                    slot.record(bytes.len());
-                }
-                CaptureStep::Timeout => {}
-                CaptureStep::End => return Ok((false, Some(stream))),
-                CaptureStep::Failed => {
-                    return Err(device_failure("capture device failed to read a packet"));
-                }
-            }
-        }
-    }
-
-    /// R-NET-008. Each requested repetition is one `pcap_inject` of the already-admitted bytes,
-    /// and the result reports local send-path acceptance only. A cancellation stops the remaining
-    /// repetitions and reports itself as one, and a device failure is a structured error rather
-    /// than a partially accepted success.
-    fn inject(
-        &self,
-        interface: &str,
-        packet: &[u8],
-        count: u32,
-        interval_ms: u64,
-        claim: &LocalExecutionClaim,
-    ) -> Result<PacketInjectResult, ExecutionFailure> {
-        let mut device = self
-            .backend
-            .open(interface, None)
-            .map_err(|_| device_failure("capture device cannot be opened"))?;
-        // A capture file describes its own link type, while injection writes the caller's bytes
-        // into the device's framing, so injection stays on the one framing those bytes are
-        // admitted for (S-NET-004).
-        let outcome = match device.activate() {
-            Ok(CaptureActivation::Active(PCAP_LINKTYPE_ETHERNET)) => {
-                self.send_repetitions(device.as_mut(), packet, count, interval_ms, claim)
-            }
-            Ok(_) => Err(failure(
-                ErrorCode::Unsupported,
-                "packet injection requires an Ethernet interface",
-                claim,
-            )),
-            Err(_) => Err(device_failure("capture device cannot be activated")),
-        };
-        if device.close().is_err() {
-            claim.mark_cleanup_unverified();
-        }
-        // Same rule as a capture: the reported cleanup fact is read after the close.
-        outcome.map_err(|mut failed| {
-            failed.cleanup_verified = claim.cleanup_is_verified();
-            failed
-        })
-    }
-
-    fn send_repetitions(
-        &self,
-        device: &mut dyn CaptureDevice,
-        packet: &[u8],
-        count: u32,
-        interval_ms: u64,
-        claim: &LocalExecutionClaim,
-    ) -> Result<PacketInjectResult, ExecutionFailure> {
-        let mut accepted = 0u64;
-        let mut bytes_accepted = 0u64;
-        for repetition in 0..count {
-            if claim.checkpoint().is_err() {
-                return Err(ExecutionFailure {
-                    error: DomainError::new(ErrorCode::Cancelled, "execution was cancelled"),
-                    cleanup_verified: claim.cleanup_is_verified(),
-                });
-            }
-            if repetition > 0 && interval_ms > 0 {
-                std::thread::sleep(Duration::from_millis(interval_ms));
-            }
-            let written = device
-                .inject(packet)
-                .map_err(|_| device_failure("capture device cannot send a packet"))?;
-            accepted += 1;
-            bytes_accepted = bytes_accepted.saturating_add(written as u64);
-        }
-        Ok(PacketInjectResult {
-            requested_packets: u64::from(count),
-            accepted_packets: accepted,
-            bytes_accepted,
-        })
-    }
-}
-
-/// R-NET-003's `persist_to`. The stream is written beside its destination, fsynced and renamed
-/// into place, so a partially written capture never appears at the caller's path.
-fn persist_capture(
-    target: &FileTarget,
-    capture_id: &CaptureId,
-    bytes: &[u8],
-) -> Result<FileTarget, DomainError> {
-    if target.target_type != FileTargetType::Path {
-        return Err(DomainError::invalid(
-            "network.capture persist_to requires a path target",
-        ));
-    }
-    let destination = runtime::normalize_absolute_path(&target.value)?;
-    let directory = destination
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| DomainError::invalid("network.capture persist_to has no directory"))?;
-    if !directory.is_dir() {
-        return Err(io_error("capture destination directory does not exist"));
-    }
-    let temporary = directory.join(format!(".{}.pcap.tmp", capture_id.as_str()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|_| io_error("capture destination stage cannot be created"))?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(io_error("capture destination write failed"));
-    }
-    if fs::rename(&temporary, &destination).is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(io_error("capture destination rename failed"));
-    }
-    sync_directory(directory)?;
-    Ok(target.clone())
-}
-
-/// A directory-entry rename is only durable once the directory itself is synced.
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), DomainError> {
-    fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|_| io_error("capture destination directory cannot be synced"))
-}
-
-/// No target outside unix runs this daemon, and none of them keeps a directory-entry sync; the
-/// rename itself stays the ordering point there.
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<(), DomainError> {
-    Ok(())
-}
-
-fn elapsed_ms(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-}

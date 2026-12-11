@@ -49,6 +49,5 @@ class I11_UiContractTest {
         // MaintenanceRecovery never shows its blocker token, only the S-UI-017 reason resources.
         assertEquals(R.string.reason_cleanup_unverified, reason(MaintenanceState(MaintenanceBlocker.StoreCorrupt, cleanupVerified = false)))
         assertEquals(R.string.reason_store_unavailable, reason(MaintenanceState(MaintenanceBlocker.StoreCorrupt, cleanupVerified = true)))
-        assertEquals(R.string.reason_runtime_unavailable, reason(MaintenanceState(MaintenanceBlocker.OwnerCorrupt, cleanupVerified = true)))
     }
 }

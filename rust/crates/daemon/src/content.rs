@@ -9,7 +9,7 @@
 use crate::tools::spawn;
 use contract::{ErrorCode, FileEntry, FileTarget, FileTargetType, FileType};
 use contract::{FilesystemInspectInput, FilesystemInspectResult};
-use domain::DomainError;
+use contract::ToolError;
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
@@ -36,7 +36,7 @@ const DOCUMENT_COLUMNS: [&str; 5] = [
 ];
 const OPENABLE_COLUMNS: [&str; 2] = ["_size", "_display_name"];
 
-fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, DomainError> {
+fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolError> {
     let projection = columns.join(":");
     let ran = spawn(
         "/system/bin/content",
@@ -49,7 +49,7 @@ fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, Domain
     parse_rows(&ran.stdout, columns)
 }
 
-fn metadata(uri: &ContentUri) -> Result<ContentMetadata, DomainError> {
+fn metadata(uri: &ContentUri) -> Result<ContentMetadata, ToolError> {
     if uri.is_tree() || uri.is_document() {
         let target = if uri.is_tree() {
             uri.tree_document_uri()?
@@ -78,7 +78,7 @@ fn metadata(uri: &ContentUri) -> Result<ContentMetadata, DomainError> {
 /// `filesystem.inspect` of a content URI; only a document tree has entries.
 pub(crate) fn inspect(
     input: FilesystemInspectInput,
-) -> Result<FilesystemInspectResult, DomainError> {
+) -> Result<FilesystemInspectResult, ToolError> {
     let uri = ContentUri::parse(&input.target)?;
     let metadata = metadata(&uri)?;
     if !metadata.directory {
@@ -92,7 +92,7 @@ pub(crate) fn inspect(
         });
     }
     if !uri.is_tree() {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             ErrorCode::Unsupported,
             "only a document tree URI can be listed",
         ));
@@ -152,14 +152,14 @@ pub(crate) fn inspect(
 }
 
 /// The whole content stream of `target`, in an unlinked file under the data root's `tmp/`.
-pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, DomainError> {
+pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, ToolError> {
     let uri = ContentUri::parse(target)?;
     let directory = base.join("tmp");
     std::fs::create_dir_all(&directory)
-        .map_err(|error| DomainError::os(ErrorCode::IoError, "cannot create tmp", &error))?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot create tmp", &error))?;
     let path = directory.join(format!("content-{}", uuid::Uuid::new_v4().simple()));
     let created = |error: std::io::Error| {
-        DomainError::os(ErrorCode::IoError, "cannot create a content file", &error)
+        ToolError::os(ErrorCode::IoError, "cannot create a content file", &error)
     };
     let writer = OpenOptions::new()
         .write(true)
@@ -182,7 +182,7 @@ pub(crate) fn open(target: &FileTarget, base: &Path) -> Result<File, DomainError
 }
 
 /// The provider's verdict from the command's standard error, which is empty on success.
-fn provider_verdict(stderr: &[u8]) -> Result<(), DomainError> {
+fn provider_verdict(stderr: &[u8]) -> Result<(), ToolError> {
     let text = String::from_utf8_lossy(stderr);
     let text = text.trim();
     if text.is_empty() {
@@ -210,7 +210,7 @@ fn provider_verdict(stderr: &[u8]) -> Result<(), DomainError> {
     } else {
         (ErrorCode::IoError, "content command failed")
     };
-    let mut error = DomainError::new(code, reason);
+    let mut error = ToolError::new(code, reason);
     error.peer_reason = Some(bounded_reason(text));
     Err(error)
 }
@@ -230,7 +230,7 @@ fn bounded_reason(text: &str) -> String {
 }
 
 /// Splits the command's rows into the requested columns, `None` for a null value.
-fn parse_rows(stdout: &[u8], columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, DomainError> {
+fn parse_rows(stdout: &[u8], columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolError> {
     let text =
         std::str::from_utf8(stdout).map_err(|_| io_error("content query output is not UTF-8"))?;
     let text = text.strip_suffix('\n').unwrap_or(text);
@@ -252,7 +252,7 @@ fn parse_rows(stdout: &[u8], columns: &[&str]) -> Result<Vec<Vec<Option<String>>
     rows.iter().map(|row| split_row(row, columns)).collect()
 }
 
-fn split_row(row: &str, columns: &[&str]) -> Result<Vec<Option<String>>, DomainError> {
+fn split_row(row: &str, columns: &[&str]) -> Result<Vec<Option<String>>, ToolError> {
     let mut rest = row
         .strip_prefix(&format!("{}=", columns[0]))
         .ok_or_else(|| io_error("content row does not match its projection"))?;
@@ -285,7 +285,7 @@ struct ContentMetadata {
     modified_at: Option<String>,
 }
 
-fn document_metadata(mut row: Vec<Option<String>>) -> Result<ContentMetadata, DomainError> {
+fn document_metadata(mut row: Vec<Option<String>>) -> Result<ContentMetadata, ToolError> {
     if row.len() != DOCUMENT_COLUMNS.len() {
         return Err(io_error("content document row is incomplete"));
     }
@@ -313,7 +313,7 @@ fn size(value: &str) -> Option<u64> {
     value.parse().ok()
 }
 
-fn safe_document_name(value: &str) -> Result<&str, DomainError> {
+fn safe_document_name(value: &str) -> Result<&str, ToolError> {
     if value.is_empty()
         || value == "."
         || value == ".."
@@ -335,17 +335,17 @@ struct ContentUri {
 }
 
 impl ContentUri {
-    fn parse(target: &FileTarget) -> Result<Self, DomainError> {
+    fn parse(target: &FileTarget) -> Result<Self, ToolError> {
         let value = &target.value;
         let rest = value
             .strip_prefix("content://")
             .filter(|_| target.target_type == FileTargetType::ContentUri)
             .filter(|_| value.len() <= MAX_URI_BYTES && !value.contains('\0'))
-            .ok_or_else(|| DomainError::invalid("target is not a bounded content URI"))?;
+            .ok_or_else(|| ToolError::invalid("target is not a bounded content URI"))?;
         let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         if authority.is_empty() {
-            return Err(DomainError::invalid("content URI has no authority"));
+            return Err(ToolError::invalid("content URI has no authority"));
         }
         let segments = path
             .split('/')
@@ -368,17 +368,17 @@ impl ContentUri {
     }
 
     /// `DocumentsContract.getDocumentId`, falling back to the tree's own document.
-    fn tree_document_id(&self) -> Result<String, DomainError> {
+    fn tree_document_id(&self) -> Result<String, ToolError> {
         match self.segments.as_slice() {
             [tree, _, document, id, ..] if tree == "tree" && document == "document" => {
                 Ok(id.clone())
             }
             [tree, id, ..] if tree == "tree" => Ok(id.clone()),
-            _ => Err(DomainError::invalid("content URI is not a document tree")),
+            _ => Err(ToolError::invalid("content URI is not a document tree")),
         }
     }
 
-    fn tree_document_uri(&self) -> Result<String, DomainError> {
+    fn tree_document_uri(&self) -> Result<String, ToolError> {
         Ok(format!(
             "content://{}/tree/{}/document/{}",
             self.authority,
@@ -387,9 +387,9 @@ impl ContentUri {
         ))
     }
 
-    fn children_uri(&self, document_id: &str) -> Result<String, DomainError> {
+    fn children_uri(&self, document_id: &str) -> Result<String, ToolError> {
         if !self.is_tree() {
-            return Err(DomainError::invalid("content URI is not a document tree"));
+            return Err(ToolError::invalid("content URI is not a document tree"));
         }
         Ok(format!(
             "content://{}/tree/{}/document/{}/children",
@@ -413,7 +413,7 @@ fn percent_encode(value: &str) -> String {
     encoded
 }
 
-fn percent_decode(value: &str) -> Result<String, DomainError> {
+fn percent_decode(value: &str) -> Result<String, ToolError> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -423,7 +423,7 @@ fn percent_decode(value: &str) -> Result<String, DomainError> {
                 .get(index + 1..index + 3)
                 .and_then(|pair| std::str::from_utf8(pair).ok())
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or_else(|| DomainError::invalid("content URI has an invalid escape"))?;
+                .ok_or_else(|| ToolError::invalid("content URI has an invalid escape"))?;
             decoded.push(pair);
             index += 3;
         } else {
@@ -431,15 +431,15 @@ fn percent_decode(value: &str) -> Result<String, DomainError> {
             index += 1;
         }
     }
-    String::from_utf8(decoded).map_err(|_| DomainError::invalid("content URI is not UTF-8"))
+    String::from_utf8(decoded).map_err(|_| ToolError::invalid("content URI is not UTF-8"))
 }
 
-fn not_found() -> DomainError {
-    DomainError::new(ErrorCode::NotFound, "content provider returned no row")
+fn not_found() -> ToolError {
+    ToolError::new(ErrorCode::NotFound, "content provider returned no row")
 }
 
-const fn io_error(reason: &'static str) -> DomainError {
-    DomainError::new(ErrorCode::IoError, reason)
+const fn io_error(reason: &'static str) -> ToolError {
+    ToolError::new(ErrorCode::IoError, reason)
 }
 
 #[cfg(test)]

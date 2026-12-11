@@ -12,7 +12,7 @@ use crate::{compact, context};
 use contract::{
     ErrorCode, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource,
 };
-use domain::DomainError;
+use contract::ToolError;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -263,14 +263,14 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn append(&self, model: Option<&str>, body: RecordBody) -> Result<(), DomainError> {
+    fn append(&self, model: Option<&str>, body: RecordBody) -> Result<(), ToolError> {
         let mut transcript = lock(self.transcript);
         let record = transcript.append(now_ms(), model.map(str::to_owned), body)?;
         self.events.record(record);
         Ok(())
     }
 
-    fn end(&self, status: TurnEndStatus, error: Option<String>) -> Result<(), DomainError> {
+    fn end(&self, status: TurnEndStatus, error: Option<String>) -> Result<(), ToolError> {
         self.end_with(status, error, None)
     }
 
@@ -279,7 +279,7 @@ impl Session<'_> {
         status: TurnEndStatus,
         error: Option<String>,
         cause: Option<Failure>,
-    ) -> Result<(), DomainError> {
+    ) -> Result<(), ToolError> {
         let cause = cause.map(|failure| failure.code().to_owned());
         self.append(
             None,
@@ -300,7 +300,7 @@ pub async fn run_turn(
     model: &dyn Model,
     summary_model: &dyn Model,
     tools: &dyn Tools,
-) -> Result<TurnOutcome, DomainError> {
+) -> Result<TurnOutcome, ToolError> {
     let model_ref = Some(setup.model_ref.as_str());
     // A request the model refused as too long gets one fallback summary and one more try.
     let mut summarize_now = false;
@@ -504,7 +504,7 @@ async fn compact_if_needed(
     setup: &TurnSetup,
     summary_model: &dyn Model,
     force: bool,
-) -> Result<Result<u64, String>, DomainError> {
+) -> Result<Result<u64, String>, ToolError> {
     let thresholds = &setup.thresholds;
     let (cleared, pending) = {
         let transcript = lock(session.transcript);
@@ -559,7 +559,7 @@ async fn request_model(
     setup: &TurnSetup,
     model: &dyn Model,
     messages: &[Message],
-) -> Result<Requested, DomainError> {
+) -> Result<Requested, ToolError> {
     let model_ref = Some(setup.model_ref.as_str());
     let mut budget = RetryBudget::default();
     loop {
@@ -615,7 +615,7 @@ fn record_partial(
     session: &Session<'_>,
     model_ref: Option<&str>,
     partial: &Completion,
-) -> Result<(), DomainError> {
+) -> Result<(), ToolError> {
     if partial.text.is_empty() && partial.thinking.is_empty() {
         return Ok(());
     }
@@ -742,7 +742,7 @@ fn open_calls(records: &[TranscriptRecord]) -> (bool, Vec<(String, bool)>) {
 /// Makes a loaded transcript valid again after the process ended mid-turn: open calls get a
 /// cancelled result and the turn ends interrupted, unless it was waiting for an answer
 /// (architecture.md §4.2).
-pub fn recover(transcript: &mut Transcript) -> Result<SessionState, DomainError> {
+pub fn recover(transcript: &mut Transcript) -> Result<SessionState, ToolError> {
     if let SessionState::Interrupted { open_calls } = session_state(transcript.records()) {
         for call_id in open_calls {
             transcript.append(now_ms(), None, cancelled_result(&call_id))?;
@@ -766,7 +766,7 @@ pub fn recover(transcript: &mut Transcript) -> Result<SessionState, DomainError>
 pub fn answer_record(
     session_records: &[TranscriptRecord],
     text: String,
-) -> Result<RecordBody, DomainError> {
+) -> Result<RecordBody, ToolError> {
     match session_state(session_records) {
         SessionState::Waiting { call_id } => Ok(RecordBody::User {
             text,
@@ -775,7 +775,7 @@ pub fn answer_record(
             answers_call: Some(call_id),
             config: None,
         }),
-        _ => Err(DomainError::new(
+        _ => Err(ToolError::new(
             ErrorCode::StaleReference,
             "the session is not waiting for an answer",
         )),

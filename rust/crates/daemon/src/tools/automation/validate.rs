@@ -1,18 +1,17 @@
-use crate::DomainError;
+use contract::ToolError;
 use contract::{
     AndroidClipboardInput, AndroidLaunchInput, Automation, AutomationAction, AutomationAndroidCall,
     AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput,
-    AutomationFilesystemCall, AutomationId, AutomationNetworkCall, AutomationTrigger,
-    AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation, ExecutionId,
+    AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger,
+    AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation,
     FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, RunAs,
-    ScalarValue, TaskId, VisualInteractInput,
+    ScalarValue, VisualInteractInput,
 };
 use std::collections::BTreeMap;
 
 pub const MAX_AUTOMATION_DEPTH: u32 = 16;
 pub const MAX_AUTOMATION_NODES: u32 = 512;
 pub const MAX_EXPANDED_VISITS: u64 = 10_000;
-pub const AUTOMATION_BUDGET_MS: u64 = 3_600_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AutomationMetrics {
@@ -21,24 +20,24 @@ pub struct AutomationMetrics {
     pub expanded_visits: u64,
 }
 
-fn bounded(value: &str, min: usize, max: usize, reason: &'static str) -> Result<(), DomainError> {
+fn bounded(value: &str, min: usize, max: usize, reason: &'static str) -> Result<(), ToolError> {
     if value.len() < min || value.len() > max || value.contains('\0') {
-        Err(DomainError::invalid(reason))
+        Err(ToolError::invalid(reason))
     } else {
         Ok(())
     }
 }
 
-fn scalar(value: &ScalarValue) -> Result<(), DomainError> {
+fn scalar(value: &ScalarValue) -> Result<(), ToolError> {
     if let ScalarValue::String(value) = value {
         bounded(value, 0, 4096, "Automation scalar string is out of bounds")?;
     }
     Ok(())
 }
 
-fn state(state: &BTreeMap<String, ScalarValue>) -> Result<(), DomainError> {
+fn state(state: &BTreeMap<String, ScalarValue>) -> Result<(), ToolError> {
     if state.len() > 64 {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             contract::ErrorCode::ResourceLimit,
             "Automation state contains more than 64 keys",
         ));
@@ -50,19 +49,19 @@ fn state(state: &BTreeMap<String, ScalarValue>) -> Result<(), DomainError> {
     Ok(())
 }
 
-fn target(target: &FileTarget) -> Result<(), DomainError> {
+fn target(target: &FileTarget) -> Result<(), ToolError> {
     bounded(&target.value, 1, 4096, "file target is out of bounds")
 }
 
-fn package(value: &str) -> Result<(), DomainError> {
+fn package(value: &str) -> Result<(), ToolError> {
     bounded(value, 1, 255, "package_name is out of bounds")
 }
 
-fn class(value: &str) -> Result<(), DomainError> {
+fn class(value: &str) -> Result<(), ToolError> {
     bounded(value, 1, 512, "class_name is out of bounds")
 }
 
-fn validate_manage(input: &FilesystemManageInput) -> Result<(), DomainError> {
+fn validate_manage(input: &FilesystemManageInput) -> Result<(), ToolError> {
     match input {
         FilesystemManageInput::Mkdir { target: value, .. }
         | FilesystemManageInput::Delete { target: value, .. } => target(value),
@@ -82,21 +81,21 @@ fn validate_manage(input: &FilesystemManageInput) -> Result<(), DomainError> {
     }
 }
 
-fn validate_download(input: &FilesystemDownloadInput) -> Result<(), DomainError> {
+fn validate_download(input: &FilesystemDownloadInput) -> Result<(), ToolError> {
     bounded(&input.url, 1, 4096, "download URL is out of bounds")?;
     target(&input.destination)?;
     if !(1000..=3_600_000).contains(&input.timeout_ms) {
-        return Err(DomainError::invalid("download timeout is out of bounds"));
+        return Err(ToolError::invalid("download timeout is out of bounds"));
     }
     Ok(())
 }
 
-fn validate_command(input: &CommandRunInput) -> Result<(), DomainError> {
+fn validate_command(input: &CommandRunInput) -> Result<(), ToolError> {
     bounded(&input.command, 1, 32_768, "command is out of bounds")?;
     if let Some(cwd) = &input.cwd {
         bounded(cwd, 1, 4096, "cwd is out of bounds")?;
         if !cwd.starts_with('/') {
-            return Err(DomainError::invalid("cwd must be absolute"));
+            return Err(ToolError::invalid("cwd must be absolute"));
         }
     }
     if input
@@ -104,24 +103,24 @@ fn validate_command(input: &CommandRunInput) -> Result<(), DomainError> {
         .as_ref()
         .is_some_and(|value| value.len() > 65_536)
     {
-        return Err(DomainError::invalid("stdin is out of bounds"));
+        return Err(ToolError::invalid("stdin is out of bounds"));
     }
     let maximum_timeout = match input.run_as {
         RunAs::App | RunAs::Shell => 150_000,
         RunAs::Root => 3_600_000,
     };
     if !(1000..=maximum_timeout).contains(&input.timeout_ms) {
-        return Err(DomainError::invalid("command timeout is out of bounds"));
+        return Err(ToolError::invalid("command timeout is out of bounds"));
     }
     if !(1024..=1_048_576).contains(&input.max_output_bytes) {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "command output limit is out of bounds",
         ));
     }
     Ok(())
 }
 
-fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), DomainError> {
+fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), ToolError> {
     match input {
         NetworkDiagnoseInput::Connectivity {} => Ok(()),
         NetworkDiagnoseInput::Dns { name, .. } => {
@@ -134,7 +133,7 @@ fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), DomainError> {
         } => {
             bounded(host, 1, 4096, "TCP host is out of bounds")?;
             if *port == 0 || !(100..=60_000).contains(timeout_ms) {
-                return Err(DomainError::invalid("TCP parameters are out of bounds"));
+                return Err(ToolError::invalid("TCP parameters are out of bounds"));
             }
             Ok(())
         }
@@ -149,7 +148,7 @@ fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), DomainError> {
                 bounded(server_name, 1, 4096, "TLS server_name is out of bounds")?;
             }
             if *port == 0 || !(100..=60_000).contains(timeout_ms) {
-                return Err(DomainError::invalid("TLS parameters are out of bounds"));
+                return Err(ToolError::invalid("TLS parameters are out of bounds"));
             }
             Ok(())
         }
@@ -159,12 +158,12 @@ fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), DomainError> {
     }
 }
 
-fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
+fn validate_visual(input: &VisualInteractInput) -> Result<(), ToolError> {
     match input {
         VisualInteractInput::Tap { .. } | VisualInteractInput::LongPress { .. } => Ok(()),
         VisualInteractInput::Swipe { duration_ms, .. } => {
             if !(1..=10_000).contains(duration_ms) {
-                return Err(DomainError::invalid("swipe duration is out of bounds"));
+                return Err(ToolError::invalid("swipe duration is out of bounds"));
             }
             Ok(())
         }
@@ -178,7 +177,7 @@ fn validate_visual(input: &VisualInteractInput) -> Result<(), DomainError> {
 /// Longest wait an element step may observe for; the execution budget still bounds the whole run.
 pub const MAX_ELEMENT_WAIT_MS: u64 = 60_000;
 
-fn validate_element(input: &AutomationElementInput) -> Result<(), DomainError> {
+fn validate_element(input: &AutomationElementInput) -> Result<(), ToolError> {
     bounded(
         &input.value,
         1,
@@ -190,22 +189,22 @@ fn validate_element(input: &AutomationElementInput) -> Result<(), DomainError> {
             bounded(text, 0, 65_536, "element text is out of bounds")?;
         }
         (ElementOperation::Text, None) => {
-            return Err(DomainError::invalid("element text operation requires text"));
+            return Err(ToolError::invalid("element text operation requires text"));
         }
         (_, Some(_)) => {
-            return Err(DomainError::invalid(
+            return Err(ToolError::invalid(
                 "element text is accepted only for the text operation",
             ));
         }
         (_, None) => {}
     }
     if input.wait_ms > MAX_ELEMENT_WAIT_MS {
-        return Err(DomainError::invalid("element wait is out of bounds"));
+        return Err(ToolError::invalid("element wait is out of bounds"));
     }
     Ok(())
 }
 
-fn validate_launch(input: &AndroidLaunchInput) -> Result<(), DomainError> {
+fn validate_launch(input: &AndroidLaunchInput) -> Result<(), ToolError> {
     match input {
         AndroidLaunchInput::Package { package_name } => package(package_name),
         AndroidLaunchInput::Component {
@@ -218,16 +217,16 @@ fn validate_launch(input: &AndroidLaunchInput) -> Result<(), DomainError> {
     }
 }
 
-fn validate_clipboard(input: &AndroidClipboardInput) -> Result<(), DomainError> {
+fn validate_clipboard(input: &AndroidClipboardInput) -> Result<(), ToolError> {
     match input {
         AndroidClipboardInput::Write { text } if text.len() > 65_536 => {
-            Err(DomainError::invalid("clipboard text is out of bounds"))
+            Err(ToolError::invalid("clipboard text is out of bounds"))
         }
         _ => Ok(()),
     }
 }
 
-fn validate_call(call: &AutomationCompatibleCall) -> Result<(), DomainError> {
+fn validate_call(call: &AutomationCompatibleCall) -> Result<(), ToolError> {
     match call {
         AutomationCompatibleCall::Filesystem {
             call: AutomationFilesystemCall::Manage(input),
@@ -256,7 +255,7 @@ fn validate_call(call: &AutomationCompatibleCall) -> Result<(), DomainError> {
     }
 }
 
-fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), DomainError> {
+fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), ToolError> {
     bounded(
         &condition.key,
         1,
@@ -266,10 +265,10 @@ fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), D
     match (condition.operator, &condition.value) {
         (ConditionOperator::Exists, None) => Ok(()),
         (ConditionOperator::Exists, Some(_)) => {
-            Err(DomainError::invalid("exists condition must omit its value"))
+            Err(ToolError::invalid("exists condition must omit its value"))
         }
         (_, Some(value)) => scalar(value),
-        (_, None) => Err(DomainError::invalid(
+        (_, None) => Err(ToolError::invalid(
             "non-exists condition requires a value",
         )),
     }
@@ -278,9 +277,9 @@ fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), D
 const LEGACY_VISUAL_AUTOMATION_REASON: &str =
     "replace legacy visual node targets before running this Automation";
 
-pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), DomainError> {
+pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), ToolError> {
     if matches!(action, AutomationAction::LegacyVisual { .. }) {
-        return Err(DomainError::new(
+        return Err(ToolError::new(
             contract::ErrorCode::Unsupported,
             LEGACY_VISUAL_AUTOMATION_REASON,
         ));
@@ -288,7 +287,7 @@ pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(
     Ok(())
 }
 
-fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
+fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
     let leaf = || AutomationMetrics {
         depth: 1,
         nodes: 1,
@@ -296,7 +295,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
     };
     let metrics = match action {
         AutomationAction::LegacyVisual { .. } => {
-            return Err(DomainError::invalid(LEGACY_VISUAL_AUTOMATION_REASON));
+            return Err(ToolError::invalid(LEGACY_VISUAL_AUTOMATION_REASON));
         }
         AutomationAction::Call { call, .. } => {
             validate_call(call)?;
@@ -304,7 +303,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
         }
         AutomationAction::Agent { agent, prompt } => {
             if agent.trim().is_empty() || prompt.trim().is_empty() {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "an automation agent step needs an agent and prompt",
                 ));
             }
@@ -312,7 +311,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
         }
         AutomationAction::Delay { duration_ms } => {
             if !(1..=86_400_000).contains(duration_ms) {
-                return Err(DomainError::invalid("Automation delay is out of bounds"));
+                return Err(ToolError::invalid("Automation delay is out of bounds"));
             }
             leaf()
         }
@@ -323,7 +322,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
         }
         AutomationAction::Sequence { children } => {
             if !(1..=64).contains(&children.len()) {
-                return Err(DomainError::invalid(
+                return Err(ToolError::invalid(
                     "Automation sequence child count is out of bounds",
                 ));
             }
@@ -332,16 +331,16 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
                 let child = walk(child)?;
                 result.depth =
                     result.depth.max(child.depth.checked_add(1).ok_or_else(|| {
-                        DomainError::invalid("Automation depth arithmetic overflow")
+                        ToolError::invalid("Automation depth arithmetic overflow")
                     })?);
                 result.nodes = result
                     .nodes
                     .checked_add(child.nodes)
-                    .ok_or_else(|| DomainError::invalid("Automation node arithmetic overflow"))?;
+                    .ok_or_else(|| ToolError::invalid("Automation node arithmetic overflow"))?;
                 result.expanded_visits = result
                     .expanded_visits
                     .checked_add(child.expanded_visits)
-                    .ok_or_else(|| DomainError::invalid("Automation visit arithmetic overflow"))?;
+                    .ok_or_else(|| ToolError::invalid("Automation visit arithmetic overflow"))?;
             }
             result
         }
@@ -360,7 +359,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
             AutomationMetrics {
                 depth: 1_u32
                     .checked_add(then_metrics.depth.max(else_metrics.depth))
-                    .ok_or_else(|| DomainError::invalid("Automation depth arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation depth arithmetic overflow"))?,
                 nodes: 1_u32
                     .checked_add(then_metrics.nodes)
                     .and_then(|value| {
@@ -370,14 +369,14 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
                             0
                         })
                     })
-                    .ok_or_else(|| DomainError::invalid("Automation node arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation node arithmetic overflow"))?,
                 expanded_visits: 1_u64
                     .checked_add(then_metrics.expanded_visits.max(if else_action.is_some() {
                         else_metrics.expanded_visits
                     } else {
                         0
                     }))
-                    .ok_or_else(|| DomainError::invalid("Automation visit arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation visit arithmetic overflow"))?,
             }
         }
         AutomationAction::Repeat {
@@ -386,23 +385,23 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
             delay_ms,
         } => {
             if !(1..=1000).contains(count) || *delay_ms > 86_400_000 {
-                return Err(DomainError::invalid("Automation repeat is out of bounds"));
+                return Err(ToolError::invalid("Automation repeat is out of bounds"));
             }
             let child = walk(action)?;
             AutomationMetrics {
                 depth: child
                     .depth
                     .checked_add(1)
-                    .ok_or_else(|| DomainError::invalid("Automation depth arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation depth arithmetic overflow"))?,
                 nodes: child
                     .nodes
                     .checked_add(1)
-                    .ok_or_else(|| DomainError::invalid("Automation node arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation node arithmetic overflow"))?,
                 expanded_visits: child
                     .expanded_visits
                     .checked_mul(u64::from(*count))
                     .and_then(|value| value.checked_add(1))
-                    .ok_or_else(|| DomainError::invalid("Automation visit arithmetic overflow"))?,
+                    .ok_or_else(|| ToolError::invalid("Automation visit arithmetic overflow"))?,
             }
         }
     };
@@ -410,17 +409,17 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, DomainError> {
         || metrics.nodes > MAX_AUTOMATION_NODES
         || metrics.expanded_visits > MAX_EXPANDED_VISITS
     {
-        return Err(DomainError::invalid(
+        return Err(ToolError::invalid(
             "Automation action tree exceeds structural bounds",
         ));
     }
     Ok(metrics)
 }
 
-pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics, DomainError> {
+pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics, ToolError> {
     bounded(&automation.name, 1, 128, "Automation name is out of bounds")?;
     if automation.revision == 0 {
-        return Err(DomainError::invalid("Automation revision must start at 1"));
+        return Err(ToolError::invalid("Automation revision must start at 1"));
     }
     state(&automation.state)?;
     match &automation.trigger {
@@ -429,7 +428,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
         }
         AutomationTrigger::Interval { every_ms } => {
             if !(60_000..=2_592_000_000).contains(every_ms) {
-                return Err(DomainError::invalid("Automation interval is out of bounds"));
+                return Err(ToolError::invalid("Automation interval is out of bounds"));
             }
         }
         AutomationTrigger::Rrule { rrule, timezone } => {
@@ -438,11 +437,11 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
         }
         AutomationTrigger::Event { name, r#match } => {
             if !matches!(name.as_str(), "runtime.ready" | "network.default_changed") {
-                return Err(DomainError::invalid("Automation event is not registered"));
+                return Err(ToolError::invalid("Automation event is not registered"));
             }
             if let Some(values) = r#match {
                 if values.len() > 32 {
-                    return Err(DomainError::invalid(
+                    return Err(ToolError::invalid(
                         "Automation event match contains more than 32 fields",
                     ));
                 }
@@ -458,7 +457,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
             require_runnable_automation_action(&automation.action)?;
         }
         if !original_action.is_object() {
-            return Err(DomainError::invalid("legacy Automation action must be an object"));
+            return Err(ToolError::invalid("legacy Automation action must be an object"));
         }
         return Ok(AutomationMetrics {
             depth: 1,
@@ -494,239 +493,5 @@ pub fn evaluate_condition(
             }
             _ => false,
         },
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExecutionSnapshot {
-    pub automation_id: AutomationId,
-    pub execution_id: ExecutionId,
-    pub task_id: TaskId,
-    pub revision: u64,
-    pub trigger: AutomationTrigger,
-    pub action: AutomationAction,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum AdmissionDecision {
-    Admitted(Box<ExecutionSnapshot>),
-    BusyDropped,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeleteDisposition {
-    RemovedImmediately,
-    Tombstoned,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SettlementDisposition {
-    Retained,
-    PurgedTombstone,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AutomationSlot {
-    record: Option<Automation>,
-    active: Option<ExecutionSnapshot>,
-    deleted_at: Option<String>,
-}
-
-impl AutomationSlot {
-    pub fn new(automation: Automation) -> Result<Self, DomainError> {
-        validate_automation(&automation)?;
-        Ok(Self {
-            record: Some(automation),
-            active: None,
-            deleted_at: None,
-        })
-    }
-
-    pub fn visible(&self) -> Option<&Automation> {
-        if self.deleted_at.is_some() {
-            None
-        } else {
-            self.record.as_ref()
-        }
-    }
-
-    pub fn active(&self) -> Option<&ExecutionSnapshot> {
-        self.active.as_ref()
-    }
-
-    pub fn admit(
-        &mut self,
-        execution_id: ExecutionId,
-        task_id: TaskId,
-    ) -> Result<AdmissionDecision, DomainError> {
-        if self.deleted_at.is_some() || self.record.is_none() {
-            return Err(DomainError::new(
-                contract::ErrorCode::NotFound,
-                "Automation is not visible",
-            ));
-        }
-        if self.active.is_some() {
-            return Ok(AdmissionDecision::BusyDropped);
-        }
-        let automation = self.record.as_ref().expect("record checked above");
-        let snapshot = ExecutionSnapshot {
-            automation_id: automation.automation_id.clone(),
-            execution_id,
-            task_id,
-            revision: automation.revision,
-            trigger: automation.trigger.clone(),
-            action: automation.action.clone(),
-        };
-        self.active = Some(snapshot.clone());
-        Ok(AdmissionDecision::Admitted(Box::new(snapshot)))
-    }
-
-    pub fn update_definition(
-        &mut self,
-        expected_revision: u64,
-        name: String,
-        enabled: bool,
-        trigger: AutomationTrigger,
-        action: AutomationAction,
-        updated_at: String,
-    ) -> Result<u64, DomainError> {
-        if self.deleted_at.is_some() {
-            return Err(DomainError::new(
-                contract::ErrorCode::NotFound,
-                "Automation is deleted",
-            ));
-        }
-        let current = self.record.as_ref().ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::NotFound, "Automation is removed")
-        })?;
-        if current.revision != expected_revision {
-            return Err(DomainError::new(
-                contract::ErrorCode::RevisionConflict,
-                "Automation revision does not match",
-            ));
-        }
-        let revision = current.revision.checked_add(1).ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::ResourceLimit, "revision exhausted")
-        })?;
-        let candidate = Automation {
-            automation_id: current.automation_id.clone(),
-            name,
-            enabled,
-            trigger,
-            action,
-            state: current.state.clone(),
-            revision,
-            created_at: current.created_at.clone(),
-            updated_at,
-        };
-        validate_automation(&candidate)?;
-        self.record = Some(candidate);
-        Ok(revision)
-    }
-
-    pub fn set_enabled(
-        &mut self,
-        expected_revision: u64,
-        enabled: bool,
-        updated_at: String,
-    ) -> Result<u64, DomainError> {
-        let current = self.visible().ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::NotFound, "Automation is not visible")
-        })?;
-        self.update_definition(
-            expected_revision,
-            current.name.clone(),
-            enabled,
-            current.trigger.clone(),
-            current.action.clone(),
-            updated_at,
-        )
-    }
-
-    pub fn set_state(
-        &mut self,
-        automation_id: &AutomationId,
-        execution_id: &ExecutionId,
-        key: String,
-        value: ScalarValue,
-    ) -> Result<(), DomainError> {
-        bounded(&key, 1, 64, "Automation state key is out of bounds")?;
-        scalar(&value)?;
-        let active = self.active.as_ref().ok_or_else(|| {
-            DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution is not active",
-            )
-        })?;
-        if &active.automation_id != automation_id || &active.execution_id != execution_id {
-            return Err(DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution does not own this Automation state",
-            ));
-        }
-        let record = self.record.as_mut().ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::NotFound, "Automation is removed")
-        })?;
-        if !record.state.contains_key(&key) && record.state.len() == 64 {
-            return Err(DomainError::new(
-                contract::ErrorCode::ResourceLimit,
-                "Automation state capacity is full",
-            ));
-        }
-        record.state.insert(key, value);
-        Ok(())
-    }
-
-    pub fn delete(
-        &mut self,
-        expected_revision: u64,
-        deleted_at: String,
-    ) -> Result<DeleteDisposition, DomainError> {
-        let record = self.visible().ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::NotFound, "Automation is not visible")
-        })?;
-        if record.revision != expected_revision {
-            return Err(DomainError::new(
-                contract::ErrorCode::RevisionConflict,
-                "Automation revision does not match",
-            ));
-        }
-        let revision = record.revision.checked_add(1).ok_or_else(|| {
-            DomainError::new(contract::ErrorCode::ResourceLimit, "revision exhausted")
-        })?;
-        if self.active.is_some() {
-            self.record.as_mut().expect("visible record").revision = revision;
-            self.deleted_at = Some(deleted_at);
-            Ok(DeleteDisposition::Tombstoned)
-        } else {
-            self.record = None;
-            self.deleted_at = Some(deleted_at);
-            Ok(DeleteDisposition::RemovedImmediately)
-        }
-    }
-
-    pub fn settle(
-        &mut self,
-        execution_id: &ExecutionId,
-    ) -> Result<SettlementDisposition, DomainError> {
-        let active = self.active.as_ref().ok_or_else(|| {
-            DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution is not active",
-            )
-        })?;
-        if &active.execution_id != execution_id {
-            return Err(DomainError::new(
-                contract::ErrorCode::StaleAuthority,
-                "execution identity does not match",
-            ));
-        }
-        self.active = None;
-        if self.deleted_at.is_some() {
-            self.record = None;
-            Ok(SettlementDisposition::PurgedTombstone)
-        } else {
-            Ok(SettlementDisposition::Retained)
-        }
     }
 }
