@@ -1,12 +1,12 @@
-use agent::provider::{
+use daemon::agent::provider::{
     ChatRequest, Completion, Failure, Message, Part, ProviderError, StopReason, StreamEvent,
     ToolCall,
 };
-use agent::runner::{
+use daemon::agent::runner::{
     BoxFuture, Control, Events, Model, Session, SessionState, ToolOutput, Tools, TurnOutcome,
     TurnSetup, answer_record, recover, run_turn, session_state, user_record,
 };
-use agent::store::Transcript;
+use daemon::agent::store::Transcript;
 use contract::{RecordBody, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
 use serde_json::json;
 use std::{
@@ -74,7 +74,7 @@ impl Tools for FakeTools {
             self.calls.lock().unwrap().push(call.name.clone());
             tokio::select! {
                 () = tokio::time::sleep(self.delay) => {}
-                () = control.wait_stop() => return agent::runner::cancelled_output(),
+                () = control.wait_stop() => return daemon::agent::runner::cancelled_output(),
             }
             ToolOutput {
                 outcome: ToolOutcome::Ok,
@@ -219,13 +219,13 @@ impl Drop for Fixture {
 fn setup(can_ask: bool) -> TurnSetup {
     TurnSetup {
         system: "sys".into(),
-        tools: agent::tools::tool_specs().unwrap(),
+        tools: daemon::agent::tools::tool_specs().unwrap(),
         thinking: false,
         tail: "[env]".into(),
         model_ref: "p/m".into(),
         can_ask,
-        thresholds: agent::compact::Thresholds::new(
-            &agent::settings::Settings::default(),
+        thresholds: daemon::agent::compact::Thresholds::new(
+            &daemon::agent::settings::Settings::default(),
             1_000_000,
         ),
     }
@@ -477,7 +477,7 @@ async fn only_the_first_question_of_a_reply_waits() {
     transcript.append(0, None, answer).unwrap();
     // Every call has its result, so the next request can be made.
     let resolve = |name: &str| Part::Text(name.to_owned());
-    assert!(agent::context::messages(transcript.records(), &resolve, 0).is_ok());
+    assert!(daemon::agent::context::messages(transcript.records(), &resolve, 0).is_ok());
 }
 
 #[tokio::test(start_paused = true)]

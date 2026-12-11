@@ -238,7 +238,7 @@ impl ConfigStore {
 
     fn read<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T, ToolError> {
         let path = self.config.join(name);
-        match crate::store::read_json(&path) {
+        match crate::agent::store::read_json(&path) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => Ok(T::default()),
             Err(_) => Err(ToolError::new(
@@ -249,8 +249,8 @@ impl ConfigStore {
     }
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), ToolError> {
-        crate::store::create_directory(&self.base, &self.config)?;
-        crate::store::write_json(&self.config.join(name), value)
+        crate::agent::store::create_directory(&self.base, &self.config)?;
+        crate::agent::store::write_json(&self.config.join(name), value)
     }
 }
 

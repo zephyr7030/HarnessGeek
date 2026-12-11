@@ -2,11 +2,11 @@
 //! `HG_LIVE_MODEL` and `HG_LIVE_PROTOCOL` (`openai` or `anthropic`) are set; `HG_LIVE_THINKING`
 //! names the thinking style (default `none`). Run with `--ignored --nocapture`.
 
-use agent::provider::{
+use daemon::agent::provider::{
     ChatRequest, Completion, Message, Part, StopReason, StreamEvent, ToolResult, ToolSpec,
     complete, http_client,
 };
-use agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
+use daemon::agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
 use serde_json::json;
 
 struct Live {
@@ -35,7 +35,7 @@ fn live() -> Live {
             name: var("HG_LIVE_MODEL"),
             vision: false,
             thinking: parse("HG_LIVE_THINKING", "none"),
-            thinking_enabled: agent::settings::DEFAULT_THINKING_ENABLED,
+            thinking_enabled: daemon::agent::settings::DEFAULT_THINKING_ENABLED,
             context_window: 128_000,
             max_output: 4_096,
         },
@@ -121,7 +121,7 @@ async fn live_text_and_tool_round_trip() {
 #[ignore = "calls a real model API"]
 async fn live_projected_tools_are_accepted() {
     let live = live();
-    let tools = agent::tools::tool_specs().unwrap();
+    let tools = daemon::agent::tools::tool_specs().unwrap();
     let messages = vec![Message::User(vec![Part::Text(
         "List the files in /sdcard/Download with a shell command.".into(),
     )])];
@@ -150,9 +150,9 @@ async fn live_projected_tools_are_accepted() {
 #[tokio::test]
 #[ignore = "calls a real model API"]
 async fn live_history_without_reasoning_is_accepted() {
-    use agent::provider::ToolCall;
+    use daemon::agent::provider::ToolCall;
     let live = live();
-    let tools = agent::tools::tool_specs().unwrap();
+    let tools = daemon::agent::tools::tool_specs().unwrap();
     let messages = vec![
         Message::User(vec![Part::Text(
             "Summary of the earlier conversation:\nThe user asked for the Android version; it is 17.".into(),

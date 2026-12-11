@@ -15,7 +15,7 @@ use crate::{
     update::Updater,
     wake_lock::WakeLock,
 };
-use agent::{
+use crate::agent::{
     host::{AgentHost, EventPort},
     tools::{RuntimePort, ToolCallError},
 };
@@ -962,7 +962,7 @@ impl DaemonRuntime {
 
 struct AgentScreenLease(Arc<crate::screen::ScreenPermit>);
 
-impl agent::tools::ScreenLease for AgentScreenLease {
+impl crate::agent::tools::ScreenLease for AgentScreenLease {
     fn id(&self) -> &UuidV4 {
         self.0.id()
     }
@@ -971,13 +971,13 @@ impl agent::tools::ScreenLease for AgentScreenLease {
 impl RuntimePort for DaemonRuntime {
     fn acquire_screen(
         &self,
-    ) -> agent::runner::BoxFuture<'_, Result<Option<Box<dyn agent::tools::ScreenLease>>, ToolError>>
+    ) -> crate::agent::runner::BoxFuture<'_, Result<Option<Box<dyn crate::agent::tools::ScreenLease>>, ToolError>>
     {
         Box::pin(async move {
             let tools = self.daemon()?.tools()?;
             Ok(Some(Box::new(AgentScreenLease(
                 tools.screen.input.hold().await?,
-            )) as Box<dyn agent::tools::ScreenLease>))
+            )) as Box<dyn crate::agent::tools::ScreenLease>))
         })
     }
 

@@ -4,7 +4,7 @@ use super::{
     ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
     StreamEvent, ToolCall, parse_arguments,
 };
-use crate::settings::{Endpoint, ThinkingStyle};
+use crate::agent::settings::{Endpoint, ThinkingStyle};
 use contract::{ThinkingBlock, Usage};
 use serde_json::{Value, json};
 
@@ -322,15 +322,15 @@ impl ProtocolStream for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{ToolResult, ToolSpec};
-    use crate::settings::{ModelSpec, Protocol};
+    use crate::agent::provider::{ToolResult, ToolSpec};
+    use crate::agent::settings::{ModelSpec, Protocol};
 
     fn model(thinking: ThinkingStyle) -> ModelSpec {
         ModelSpec {
             name: "claude-sonnet-5-5".into(),
             vision: true,
             thinking,
-            thinking_enabled: crate::settings::DEFAULT_THINKING_ENABLED,
+            thinking_enabled: crate::agent::settings::DEFAULT_THINKING_ENABLED,
             context_window: 1_000_000,
             max_output: 64_000,
         }

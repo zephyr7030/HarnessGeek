@@ -1,9 +1,9 @@
 //! Session lifecycle, metadata, snapshots, storage usage, and screenshot expiry.
 
-use crate::host::{AgentHost, DEFAULT_AGENT, Live, lock};
-use crate::images::{is_upload, is_upload_name};
-use crate::runner::{self, SessionState};
-use crate::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
+use crate::agent::host::{AgentHost, DEFAULT_AGENT, Live, lock};
+use crate::agent::images::{is_upload, is_upload_name};
+use crate::agent::runner::{self, SessionState};
+use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
 use contract::{ErrorCode, SESSION_BLOBS_CHANGED, TranscriptRecord, UserSource, UuidV4};
 use contract::ToolError;
 use serde_json::{Value, json};
@@ -299,7 +299,7 @@ impl AgentHost {
         let transcript = lock(&live.transcript);
         // Pages hold the records that still count, so a page read later never brings back what
         // a rewind voided; rewinds arriving as events are applied by the App.
-        let records = crate::store::effective(transcript.records());
+        let records = crate::agent::store::effective(transcript.records());
         let end = before_seq.map_or(records.len(), |before| {
             records.partition_point(|record| record.seq < before)
         });
@@ -368,7 +368,7 @@ impl AgentHost {
                 .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "no record has that seq"))?;
             return Ok(json!({"record": shrink_record(json!(record), LIMIT_BYTES)}));
         }
-        let records = crate::store::effective(transcript.records());
+        let records = crate::agent::store::effective(transcript.records());
         let summary = records.iter().rev().find_map(|record| match &record.body {
             contract::RecordBody::Summary { text, .. } => Some(cut_json_text(text, SUMMARY_BYTES)),
             _ => None,
@@ -470,7 +470,7 @@ impl ListSummary {
             updated_ms: records.last().map(|record| record.at_ms),
             source: first_source(records),
             waiting: matches!(runner::session_state(records), SessionState::Waiting { .. }),
-            last_end: crate::store::effective(records)
+            last_end: crate::agent::store::effective(records)
                 .into_iter()
                 .rev()
                 .find_map(|record| match &record.body {

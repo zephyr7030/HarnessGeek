@@ -1,9 +1,9 @@
 //! App request dispatch: routes each operation to its owning module without business logic.
 
-use crate::files::list_directory;
-use crate::host::{AgentHost, lock};
-use crate::images::upload_name;
-use crate::settings::Settings;
+use crate::agent::files::list_directory;
+use crate::agent::host::{AgentHost, lock};
+use crate::agent::images::upload_name;
+use crate::agent::settings::Settings;
 use contract::{FileListCursor, SESSION_IMAGE, SessionImageRequest, UuidV4};
 use contract::ToolError;
 use serde_json::{Value, json};
@@ -120,7 +120,7 @@ impl AgentHost {
             "settings.get" => self.config.settings().map(|settings| {
                 let mut defaults = json!(Settings::default());
                 defaults["model_thinking_enabled"] =
-                    json!(crate::settings::DEFAULT_THINKING_ENABLED);
+                    json!(crate::agent::settings::DEFAULT_THINKING_ENABLED);
                 json!({"settings": settings, "defaults": defaults})
             }),
             "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())

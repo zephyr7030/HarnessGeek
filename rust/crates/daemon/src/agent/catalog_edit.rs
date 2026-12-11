@@ -1,7 +1,7 @@
 //! Configuration changed by the App. The runtime reads the same files when a new turn starts.
 
-use crate::catalog::{self, SKILL_FILE, Skill, SkillSource};
-use crate::images::ATTACHMENT_LIMIT_BYTES;
+use crate::agent::catalog::{self, SKILL_FILE, Skill, SkillSource};
+use crate::agent::images::ATTACHMENT_LIMIT_BYTES;
 use base64::Engine;
 use contract::{
     AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName,
@@ -241,7 +241,7 @@ fn save_agent(
         ));
     }
     ensure_directory(base, user_files)?;
-    crate::store::write_bytes(&user_files.join(&file_name), input.text.as_bytes())?;
+    crate::agent::store::write_bytes(&user_files.join(&file_name), input.text.as_bytes())?;
     Ok(json!({"name": agent.name}))
 }
 
@@ -409,7 +409,7 @@ fn ensure_directory(base: &Path, directory: &Path) -> Result<(), ToolError> {
     for component in relative.components() {
         let next = parent.join(component);
         if !file_exists(&next)? {
-            crate::store::create_directory(&parent, &next)?;
+            crate::agent::store::create_directory(&parent, &next)?;
         }
         check_directory(&next)?;
         parent = next;

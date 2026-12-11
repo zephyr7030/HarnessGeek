@@ -488,7 +488,7 @@ async fn fetch_release(source: &str) -> Result<Release, String> {
 }
 
 fn client() -> Result<reqwest::Client, String> {
-    agent::provider::http_client()
+    crate::agent::provider::http_client()
 }
 
 /// Each check and download runs on a thread of its own, with a runtime of its own.

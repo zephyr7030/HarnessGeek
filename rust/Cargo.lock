@@ -3,25 +3,6 @@
 version = 4
 
 [[package]]
-name = "agent"
-version = "0.1.1"
-dependencies = [
- "base64 0.23.1",
- "common",
- "contract",
- "htmd",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "similar",
- "tokio",
- "uuid",
- "webpki-roots",
- "yaml_serde",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -225,13 +206,13 @@ dependencies = [
 name = "daemon"
 version = "0.1.1"
 dependencies = [
- "agent",
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "common",
  "contract",
  "etherparse",
+ "htmd",
  "libc",
  "reqwest",
  "rrule",
@@ -240,9 +221,11 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "similar",
  "tokio",
  "uuid",
  "webpki-roots",
+ "yaml_serde",
  "zip",
 ]
 

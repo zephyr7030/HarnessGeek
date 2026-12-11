@@ -1,7 +1,7 @@
-use agent::provider::{
+use daemon::agent::provider::{
     ChatRequest, Failure, Message, Part, StopReason, StreamEvent, complete, http_client,
 };
-use agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
+use daemon::agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -57,7 +57,7 @@ fn model(thinking: ThinkingStyle) -> ModelSpec {
         name: "m".into(),
         vision: false,
         thinking,
-        thinking_enabled: agent::settings::DEFAULT_THINKING_ENABLED,
+        thinking_enabled: daemon::agent::settings::DEFAULT_THINKING_ENABLED,
         context_window: 128_000,
         max_output: 8_000,
     }
@@ -69,7 +69,7 @@ async fn run(
     model: &ModelSpec,
 ) -> (
     Vec<String>,
-    Result<agent::provider::Completion, agent::provider::ProviderError>,
+    Result<daemon::agent::provider::Completion, daemon::agent::provider::ProviderError>,
 ) {
     let client = http_client().unwrap();
     let messages = [Message::User(vec![Part::Text("hi".into())])];

@@ -3,9 +3,9 @@
 //! Tools are projected from the daemon's input schemas as `{action, input}`, or as the input
 //! itself for a tool with one action. The fields the agent fixes are hidden.
 
-use crate::diff;
-use crate::provider::{ToolCall, ToolSpec};
-use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
+use crate::agent::diff;
+use crate::agent::provider::{ToolCall, ToolSpec};
+use crate::agent::runner::{BoxFuture, Control, ToolOutput, Tools};
 use contract::{
     ErrorCode, MAX_FRAME_BYTES, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4,
     WebSearchInput, WebSearchResult, tool_schema,
@@ -546,7 +546,7 @@ impl RuntimeTools {
 
     pub(crate) async fn web_search(
         &self,
-        skills: &[crate::catalog::Skill],
+        skills: &[crate::agent::catalog::Skill],
         mut input: WebSearchInput,
         control: &Control,
     ) -> Result<Value, String> {
@@ -584,7 +584,7 @@ impl RuntimeTools {
 
     async fn search_script(
         &self,
-        skill: &crate::catalog::Skill,
+        skill: &crate::agent::catalog::Skill,
         script: &str,
         query: &str,
         control: &Control,
@@ -663,7 +663,7 @@ impl RuntimeTools {
             let (bytes, mime) = port
                 .read_image(&image_ref)
                 .map_err(|error| format!("cannot read the screenshot: {}", error.reason))?;
-            let extension = crate::store::screenshot_extension(&mime)
+            let extension = crate::agent::store::screenshot_extension(&mime)
                 .ok_or_else(|| format!("unsupported screenshot type {mime}"))?;
             let name = format!("{}.{extension}", uuid::Uuid::new_v4().simple());
             std::fs::write(blobs.join(&name), bytes)
@@ -1036,7 +1036,7 @@ pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, 
 
 /// `skill.load`: the skill's `SKILL.md`, or a file inside its directory.
 pub fn load_skill(
-    skills: &[crate::catalog::Skill],
+    skills: &[crate::agent::catalog::Skill],
     name: &str,
     file: Option<&str>,
 ) -> Result<String, Value> {
@@ -1059,7 +1059,7 @@ pub fn load_skill(
             format!("no available skill is named {name:?}"),
         )
     })?;
-    let relative = file.unwrap_or(crate::catalog::SKILL_FILE);
+    let relative = file.unwrap_or(crate::agent::catalog::SKILL_FILE);
     if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
         return Err(skill_error(
             contract::ErrorCode::InvalidArgument,
@@ -1090,7 +1090,7 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String
         .timeout(Duration::from_secs(60))
         .send()
         .await
-        .map_err(|error| format!("fetch failed: {}", crate::provider::error_chain(&error)))?;
+        .map_err(|error| format!("fetch failed: {}", crate::agent::provider::error_chain(&error)))?;
     let status = response.status();
     let content_type = response
         .headers()
@@ -1112,7 +1112,7 @@ pub async fn fetch(client: &reqwest::Client, url: &str) -> Result<String, String
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| format!("fetch failed: {}", crate::provider::error_chain(&error)))?
+        .map_err(|error| format!("fetch failed: {}", crate::agent::provider::error_chain(&error)))?
     {
         body.extend_from_slice(&chunk);
         if body.len() > DOWNLOAD_LIMIT {

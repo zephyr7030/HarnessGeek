@@ -44,7 +44,7 @@ const HELPER_IDLE_PERIOD: Duration = Duration::from_secs(30);
 pub(crate) struct HostServices {
     pub recycle: Arc<crate::recycle::Recycle>,
     pub alarm: Arc<AlarmDelivery>,
-    pub agent: std::sync::Weak<agent::host::AgentHost>,
+    pub agent: std::sync::Weak<crate::agent::host::AgentHost>,
 }
 
 impl MagiskHost {
@@ -223,7 +223,7 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
 }
 
 /// Starts an automation's agent step on the agent host.
-fn start_agent(agent: std::sync::Weak<agent::host::AgentHost>) -> Box<crate::tools::StartAgent> {
+fn start_agent(agent: std::sync::Weak<crate::agent::host::AgentHost>) -> Box<crate::tools::StartAgent> {
     Box::new(move |name, prompt| {
         agent
             .upgrade()

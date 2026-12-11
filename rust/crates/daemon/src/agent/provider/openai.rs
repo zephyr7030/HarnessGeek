@@ -4,7 +4,7 @@ use super::{
     ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
     StreamEvent, parse_arguments, parts_text,
 };
-use crate::settings::{Endpoint, ThinkingStyle};
+use crate::agent::settings::{Endpoint, ThinkingStyle};
 use contract::{ThinkingBlock, Usage};
 use serde_json::{Map, Value, json};
 
@@ -399,15 +399,15 @@ impl ProtocolStream for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{ToolCall, ToolResult, ToolSpec};
-    use crate::settings::{ModelSpec, Protocol};
+    use crate::agent::provider::{ToolCall, ToolResult, ToolSpec};
+    use crate::agent::settings::{ModelSpec, Protocol};
 
     fn model(thinking: ThinkingStyle) -> ModelSpec {
         ModelSpec {
             name: "deepseek-flash".into(),
             vision: true,
             thinking,
-            thinking_enabled: crate::settings::DEFAULT_THINKING_ENABLED,
+            thinking_enabled: crate::agent::settings::DEFAULT_THINKING_ENABLED,
             context_window: 1_000_000,
             max_output: 32_000,
         }

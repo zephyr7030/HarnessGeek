@@ -3,9 +3,9 @@
 //! is replayed from the transcript, using the input size each model request reported, so it
 //! is the same on every request until the next batch.
 
-use crate::provider::{ChatRequest, Message, Part};
-use crate::runner::Model;
-use crate::store::effective;
+use crate::agent::provider::{ChatRequest, Message, Part};
+use crate::agent::runner::Model;
+use crate::agent::store::effective;
 use contract::{RecordBody, TranscriptRecord};
 
 /// Thresholds of one model, from settings and the model's window (agent.md §6).
@@ -20,7 +20,7 @@ pub struct Thresholds {
 }
 
 impl Thresholds {
-    pub fn new(settings: &crate::settings::Settings, context_window: u64) -> Self {
+    pub fn new(settings: &crate::agent::settings::Settings, context_window: u64) -> Self {
         Self {
             clear_trigger: settings.clear_trigger_tokens,
             keep_results: settings.keep_tool_results as usize,
@@ -216,7 +216,7 @@ pub fn render(records: &[TranscriptRecord], last: u64) -> String {
                 tool, arguments, ..
             } => format!("Tool call {tool}: {arguments}"),
             RecordBody::ToolResult { output, .. } => {
-                let output = crate::context::output_text(output);
+                let output = crate::agent::context::output_text(output);
                 let mut end = output.len().min(RESULT_LIMIT);
                 while !output.is_char_boundary(end) {
                     end -= 1;
@@ -255,7 +255,7 @@ const ASK_RETRY_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(6
 
 async fn ask(model: &dyn Model, session_id: &str, text: &str) -> Result<String, String> {
     let messages = [Message::User(vec![Part::Text(text.to_owned())])];
-    let mut ignore = |_: crate::provider::StreamEvent<'_>| {};
+    let mut ignore = |_: crate::agent::provider::StreamEvent<'_>| {};
     let mut attempt = 0;
     let completion = loop {
         let result = model

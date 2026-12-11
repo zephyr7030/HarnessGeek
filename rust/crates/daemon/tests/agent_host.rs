@@ -1,5 +1,5 @@
-use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
-use agent::tools::{RuntimePort, ToolCallError};
+use daemon::agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
+use daemon::agent::tools::{RuntimePort, ToolCallError};
 use contract::{
     ErrorCode, SessionNotification, SessionNotificationKind, UuidV4, WebSearchInput,
     WebSearchResult,
@@ -1629,7 +1629,7 @@ fn an_uploaded_attachment_goes_with_the_message() {
 
 #[test]
 fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
-    use agent::store::SessionStore;
+    use daemon::agent::store::SessionStore;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use contract::{RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, ToolOutcome, UserSource};
@@ -1818,7 +1818,7 @@ fn a_deleted_agent_cannot_fall_back_to_the_default() {
 
 #[test]
 fn stopping_manual_compaction_keeps_the_transcript_intact() {
-    use agent::store::SessionStore;
+    use daemon::agent::store::SessionStore;
     use contract::{RecordBody, TurnEndStatus, UserSource};
 
     let dir = scratch();
@@ -2072,7 +2072,7 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
 
 #[test]
 fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
-    use agent::store::SessionStore;
+    use daemon::agent::store::SessionStore;
     use contract::{RecordBody, UserSource};
 
     let dir = scratch();
@@ -2160,7 +2160,7 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
 
     // 2) Legacy transcript without `config` falls back to session meta when answering.
     let store = SessionStore::new(&dir.join("data"));
-    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Legacy",
         "agent": "beta",
         "model": "ds/pro",
@@ -2482,8 +2482,8 @@ fn o3_per_model_thinking_switch_defaults_and_ignores_legacy_agent_thinking() {
     let defaults = call("settings.get", json!({})).unwrap();
     assert_eq!(defaults["defaults"]["model_thinking_enabled"], true);
 
-    let store = agent::store::SessionStore::new(&dir.join("data"));
-    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+    let store = daemon::agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Old",
         "agent": "legacy",
         "model": "ds/flash",
@@ -2601,8 +2601,8 @@ fn o7_session_status_and_mark_read() {
     .unwrap();
 
     // Legacy meta.json without `read_seq` lists as `idle`.
-    let store = agent::store::SessionStore::new(&dir.join("data"));
-    let legacy_meta: agent::store::SessionMeta = serde_json::from_value(json!({
+    let store = daemon::agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Legacy",
         "agent": "geek",
         "created_ms": 1,

@@ -4,11 +4,12 @@ use contract::{CapabilityState, ErrorCode};
 use contract::ToolError;
 use serde::{Deserialize, Serialize};
 
+pub mod agent;
+
 #[cfg(unix)]
 mod android;
 #[cfg(unix)]
 mod guard;
-#[cfg(unix)]
 #[path = "platform/tls.rs"]
 mod tls;
 #[cfg(unix)]

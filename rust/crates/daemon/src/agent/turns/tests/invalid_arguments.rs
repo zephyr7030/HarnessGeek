@@ -1,8 +1,8 @@
 use super::*;
-use crate::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
-use crate::provider::{Completion, ProviderError, StopReason, ToolResult};
-use crate::store::Transcript;
-use crate::tools::{RuntimePort, ToolCallError};
+use crate::agent::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
+use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
+use crate::agent::store::Transcript;
+use crate::agent::tools::{RuntimePort, ToolCallError};
 use contract::tool_schema;
 use std::{
     collections::BTreeSet,

@@ -35,7 +35,7 @@ resolver = "3"
 members = ["crates/*"]
 '@
     $rootManifest = @{}
-    foreach ($crate in @('common', 'supervisor', 'daemon', 'agent', 'contract')) {
+    foreach ($crate in @('common', 'supervisor', 'daemon', 'contract')) {
         $rootManifest[$crate] = "[package]", "name = '$crate'", "version = '0.0.0'", "[dependencies]" -join $newline
         Write-Fixture "rust/crates/$crate/Cargo.toml" $rootManifest[$crate]
         Write-Fixture "rust/crates/$crate/src/lib.rs" ''

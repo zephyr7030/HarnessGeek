@@ -16,7 +16,6 @@ path = "src/main.rs"
 [dependencies]
 common = { path = "../common" }
 contract = { path = "../contract" }
-agent = { path = "../agent" }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
@@ -33,3 +32,9 @@ webpki-roots.workspace = true
 etherparse.workspace = true
 reqwest.workspace = true
 zip.workspace = true
+yaml_serde.workspace = true
+similar.workspace = true
+htmd.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

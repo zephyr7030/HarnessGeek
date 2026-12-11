@@ -14,20 +14,20 @@ fn serve_once(content_type: &'static str, body: &'static str) -> String {
 
 #[tokio::test]
 async fn html_pages_come_back_as_markdown() {
-    let client = agent::provider::http_client().unwrap();
+    let client = daemon::agent::provider::http_client().unwrap();
     let url = serve_once(
         "text/html; charset=utf-8",
         "<html><body><h1>Title</h1><p>Some <b>bold</b> text.</p></body></html>",
     );
-    let text = agent::tools::fetch(&client, &url).await.unwrap();
+    let text = daemon::agent::tools::fetch(&client, &url).await.unwrap();
     assert!(text.contains("# Title"), "{text}");
     assert!(text.contains("**bold**"), "{text}");
     let url = serve_once("image/png", "x");
     assert!(
-        agent::tools::fetch(&client, &url)
+        daemon::agent::tools::fetch(&client, &url)
             .await
             .unwrap_err()
             .contains("not text")
     );
-    assert!(agent::tools::fetch(&client, "ftp://x").await.is_err());
+    assert!(daemon::agent::tools::fetch(&client, "ftp://x").await.is_err());
 }

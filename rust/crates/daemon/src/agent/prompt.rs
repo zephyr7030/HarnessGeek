@@ -1,7 +1,7 @@
 //! The system prompt and the per-message environment tail (agent.md §2.1, §4). The English
 //! text is a rendering of agent.md §4; when they differ, agent.md is right.
 
-use crate::catalog::{AgentDef, Skill};
+use crate::agent::catalog::{AgentDef, Skill};
 use contract::UserSource;
 use std::fmt::Write as _;
 
@@ -165,7 +165,7 @@ pub fn environment_tail(facts: &TurnFacts<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::SkillSource;
+    use crate::agent::catalog::SkillSource;
     use std::path::PathBuf;
 
     #[test]

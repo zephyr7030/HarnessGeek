@@ -4,7 +4,7 @@
 //! left for the user.
 
 use super::{ProviderError, anthropic, error, join_url};
-use crate::settings::{Protocol, ThinkingStyle};
+use crate::agent::settings::{Protocol, ThinkingStyle};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;

@@ -1,19 +1,19 @@
 //! Turn admission, queuing, execution, compaction, automatic session naming, and tools.
 
-use crate::catalog::{self, AgentDef, SkillSource};
-use crate::compact;
-use crate::host::{AgentHost, Live, lock};
-use crate::images::{is_device_file, is_upload_name, resolve_blob};
-use crate::prompt::{self, FixedFacts, TurnFacts};
-use crate::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
-use crate::runner::{
+use crate::agent::catalog::{self, AgentDef, SkillSource};
+use crate::agent::compact;
+use crate::agent::host::{AgentHost, Live, lock};
+use crate::agent::images::{is_device_file, is_upload_name, resolve_blob};
+use crate::agent::prompt::{self, FixedFacts, TurnFacts};
+use crate::agent::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
+use crate::agent::runner::{
     self, BoxFuture, Control, Events, HttpModel, Model, Session, SessionState, ToolOutput, Tools,
     TurnOutcome, TurnSetup, user_record, user_record_with,
 };
-use crate::sessions::default_title;
-use crate::settings::{ModelSpec, ProviderConfig, Settings};
-use crate::store::{SessionMeta, TitleOrigin};
-use crate::tools::{self, RuntimeTools, tool_specs};
+use crate::agent::sessions::default_title;
+use crate::agent::settings::{ModelSpec, ProviderConfig, Settings};
+use crate::agent::store::{SessionMeta, TitleOrigin};
+use crate::agent::tools::{self, RuntimeTools, tool_specs};
 use contract::{
     ErrorCode, SessionNotification, SessionNotificationKind, TranscriptRecord, UserSource, UuidV4,
 };
@@ -192,7 +192,7 @@ impl AgentHost {
         let live = self.open(id)?;
         let attachments = {
             let transcript = lock(&live.transcript);
-            match crate::store::effective(transcript.records())
+            match crate::agent::store::effective(transcript.records())
                 .into_iter()
                 .find(|record| record.seq == seq)
                 .map(|record| &record.body)
@@ -231,7 +231,7 @@ impl AgentHost {
         let live = self.open(id)?;
         let opening = {
             let transcript = lock(&live.transcript);
-            let records = crate::store::effective(transcript.records());
+            let records = crate::agent::store::effective(transcript.records());
             if !records.iter().any(|record| {
                 record.seq == seq && matches!(record.body, contract::RecordBody::Assistant { .. })
             }) {
@@ -293,7 +293,7 @@ impl AgentHost {
             // A delete can win after open() returns and before this lock is taken.
             let mut meta = self.sessions.meta(id)?;
             let mut transcript = lock(&live.transcript);
-            let kept: Vec<TranscriptRecord> = crate::store::effective(transcript.records())
+            let kept: Vec<TranscriptRecord> = crate::agent::store::effective(transcript.records())
                 .into_iter()
                 .filter(|earlier| rewind_to.is_none_or(|to| earlier.seq <= to))
                 .cloned()
@@ -593,7 +593,7 @@ impl AgentHost {
             && let Some(thinking) = saved.thinking
         {
             config.thinking =
-                thinking && config.spec.thinking != crate::settings::ThinkingStyle::None;
+                thinking && config.spec.thinking != crate::agent::settings::ThinkingStyle::None;
         }
         Ok(config)
     }
@@ -618,7 +618,7 @@ impl AgentHost {
             ToolError::new(ErrorCode::NotFound, "the session's model is not configured")
         })?;
         let thinking =
-            spec.thinking != crate::settings::ThinkingStyle::None && spec.thinking_enabled;
+            spec.thinking != crate::agent::settings::ThinkingStyle::None && spec.thinking_enabled;
         Ok(TurnConfig {
             meta,
             agent,
@@ -711,7 +711,7 @@ impl AgentHost {
         let setup = TurnSetup {
             system,
             tools,
-            thinking: thinking && spec.thinking != crate::settings::ThinkingStyle::None,
+            thinking: thinking && spec.thinking != crate::agent::settings::ThinkingStyle::None,
             tail,
             model_ref: model_ref.clone(),
             can_ask: source != UserSource::Automation,
@@ -798,7 +798,7 @@ impl AgentHost {
                 return;
             }
             let transcript = lock(&live.transcript);
-            if !crate::store::effective(transcript.records())
+            if !crate::agent::store::effective(transcript.records())
                 .iter()
                 .any(|record| record.seq == input.end_seq)
             {
@@ -832,7 +832,7 @@ impl AgentHost {
         let range = {
             let transcript = lock(&live.transcript);
             let records = transcript.records();
-            let effective = crate::store::effective(records);
+            let effective = crate::agent::store::effective(records);
             let first = effective.first().map(|record| record.seq);
             let before = if before_turn {
                 effective
@@ -1173,7 +1173,7 @@ impl Events for SessionEvents<'_> {
         &self,
         attempt: u32,
         delay: std::time::Duration,
-        error: &crate::provider::ProviderError,
+        error: &crate::agent::provider::ProviderError,
     ) {
         let seq = lock(&self.live.transcript).next_seq();
         let payload = json!({
@@ -1188,7 +1188,7 @@ impl Events for SessionEvents<'_> {
 
 /// Whether the latest model output since the latest summary came from another provider.
 fn provider_switched(records: &[TranscriptRecord], provider: &str) -> bool {
-    let records = crate::store::effective(records);
+    let records = crate::agent::store::effective(records);
     records
         .iter()
         .rev()
@@ -1200,7 +1200,7 @@ fn provider_switched(records: &[TranscriptRecord], provider: &str) -> bool {
 
 /// The source of the record that opened the current turn.
 fn turn_source(records: &[TranscriptRecord]) -> UserSource {
-    crate::store::effective(records)
+    crate::agent::store::effective(records)
         .iter()
         .rev()
         .find_map(|record| match &record.body {
@@ -1219,7 +1219,7 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
 
 /// The run configuration recorded on the opening `user` record of the latest effective turn.
 fn turn_opening_config(records: &[TranscriptRecord]) -> Option<contract::TurnRunConfig> {
-    crate::store::effective(records)
+    crate::agent::store::effective(records)
         .iter()
         .rev()
         .find_map(|record| match &record.body {
@@ -1250,7 +1250,7 @@ impl Drop for PendingTitle {
 /// Only the first conversational exchange may supply an automatic title.
 fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
     use contract::{RecordBody, TurnEndStatus};
-    let records = crate::store::effective(records);
+    let records = crate::agent::store::effective(records);
     let end = records.last()?;
     if !matches!(
         end.body,

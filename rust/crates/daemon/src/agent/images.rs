@@ -1,8 +1,8 @@
 //! Session images, attachment uploads, and blob resolution for model input.
 
-use crate::host::{AgentHost, lock};
-use crate::provider::Part;
-use crate::store::is_screenshot_blob;
+use crate::agent::host::{AgentHost, lock};
+use crate::agent::provider::Part;
+use crate::agent::store::is_screenshot_blob;
 use contract::{ErrorCode, RecordBody, SessionImageChunk, SessionImageRequest, UuidV4};
 use contract::ToolError;
 use serde_json::{Value, json};

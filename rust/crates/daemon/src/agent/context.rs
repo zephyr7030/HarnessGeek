@@ -1,8 +1,8 @@
 //! Context assembly (agent.md §2.1, §6; architecture.md §4.2): the transcript as the messages
 //! a model receives.
 
-use crate::provider::{Message, Part, ToolCall, ToolResult};
-use crate::store::effective;
+use crate::agent::provider::{Message, Part, ToolCall, ToolResult};
+use crate::agent::store::effective;
 use contract::{ErrorCode, RecordBody, ToolOutcome, TranscriptRecord, UserSource};
 use contract::ToolError;
 use serde_json::Value;

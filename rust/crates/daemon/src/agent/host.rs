@@ -1,13 +1,13 @@
 //! The agent subsystem as the daemon runs it: shared host state, configuration views,
 //! and module-level lifecycle hooks (architecture.md §4.3, §6).
 
-use crate::catalog::{self, SkillSource};
-use crate::catalog_edit::CatalogWrites;
-use crate::runner::{self, Control, HttpModel, SessionState};
-use crate::sessions::app_view;
-use crate::settings::{ConfigStore, Providers, Settings};
-use crate::store::{SessionStore, Transcript};
-use crate::tools::RuntimePort;
+use crate::agent::catalog::{self, SkillSource};
+use crate::agent::catalog_edit::CatalogWrites;
+use crate::agent::runner::{self, Control, HttpModel, SessionState};
+use crate::agent::sessions::app_view;
+use crate::agent::settings::{ConfigStore, Providers, Settings};
+use crate::agent::store::{SessionStore, Transcript};
+use crate::agent::tools::RuntimePort;
 use contract::{
     ErrorCode, RecordBody, SessionNotification, SessionNotificationKind, TranscriptRecord,
     TurnEndStatus, UuidV4,
@@ -116,7 +116,7 @@ impl AgentHost {
                     &error,
                 )
             })?;
-        let http = crate::provider::http_client().map_err(|_| {
+        let http = crate::agent::provider::http_client().map_err(|_| {
             ToolError::new(ErrorCode::InternalError, "cannot build the HTTP client")
         })?;
         Ok(Arc::new(Self {
@@ -179,8 +179,8 @@ impl AgentHost {
 
     pub(crate) fn http_model(
         &self,
-        provider: &crate::settings::ProviderConfig,
-        spec: &crate::settings::ModelSpec,
+        provider: &crate::agent::settings::ProviderConfig,
+        spec: &crate::agent::settings::ModelSpec,
     ) -> HttpModel {
         HttpModel {
             client: self.http.clone(),
@@ -291,7 +291,7 @@ impl AgentHost {
     /// The models a provider offers, read from its list endpoint with the key given, or else the
     /// one stored for the provider `name`. A failure is answered with its class and message.
     pub(crate) fn list_models(&self, payload: &Value) -> Result<Value, ToolError> {
-        let protocol: crate::settings::Protocol =
+        let protocol: crate::agent::settings::Protocol =
             serde_json::from_value(payload["protocol"].clone())
                 .map_err(|_| ToolError::invalid("protocol is invalid"))?;
         let base_url = payload["base_url"]
@@ -315,7 +315,7 @@ impl AgentHost {
         let listed = self.reactor.block_on(async {
             tokio::time::timeout(
                 MODEL_LIST_TIMEOUT,
-                crate::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
+                crate::agent::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
             )
             .await
         });
@@ -325,7 +325,7 @@ impl AgentHost {
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 if let Some(catalog) = catalog {
-                    crate::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
+                    crate::agent::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
                 }
                 for model in &mut models {
                     if let (Some(context), Some(output)) = (model.context_window, model.max_output)
@@ -334,7 +334,7 @@ impl AgentHost {
                         model.max_output = None;
                     }
                 }
-                json!({"models": models, "default_thinking_enabled": crate::settings::DEFAULT_THINKING_ENABLED})
+                json!({"models": models, "default_thinking_enabled": crate::agent::settings::DEFAULT_THINKING_ENABLED})
             }
             Ok(Err(error)) => json!({"models": [], "failure": {
                 "cause": error.failure.code(), "message": error.message,

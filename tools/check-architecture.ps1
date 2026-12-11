@@ -19,12 +19,11 @@ if (Test-Path -LiteralPath $uiCommon -PathType Container) {
     }
 }
 
-# The separate agent and its contract remain until S6.
+# The remaining shared contract is migrated later in S6.
 $edges = @{
     common = @()
     supervisor = @('common')
-    daemon = @('common', 'agent', 'contract')
-    agent = @('common', 'contract')
+    daemon = @('common', 'contract')
     contract = @()
 }
 $cratesRoot = Join-Path $root 'rust/crates'
