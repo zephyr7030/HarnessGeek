@@ -15,7 +15,7 @@ use crate::android::HelperPort;
 use contract::{
     CommandCall, ContextCall, ContextStatus, ErrorCode, ErrorDetailValue, FilesystemCall,
     NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload,
-    TaskControlCall, VisualCall, decode_tool_call,
+    TaskControlCall, VisualCall, tool_schema::decode_tool_call,
 };
 use domain::DomainError;
 use serde_json::Value;

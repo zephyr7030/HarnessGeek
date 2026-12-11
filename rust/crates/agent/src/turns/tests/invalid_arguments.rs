@@ -3,6 +3,7 @@ use crate::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use crate::provider::{Completion, ProviderError, StopReason, ToolResult};
 use crate::store::Transcript;
 use crate::tools::{RuntimePort, ToolCallError};
+use contract::tool_schema;
 use std::{
     collections::BTreeSet,
     fs,
@@ -130,12 +131,9 @@ fn malformed_calls() -> Vec<ToolCall> {
         .map(|spec| (spec.tool, spec.action))
         .collect();
     assert_eq!(runtime.len(), 27);
-    let specs = tool_specs().unwrap();
-    let own_tools: Vec<_> = specs
+    let own_tools: Vec<_> = tool_schema::model_tools()
         .iter()
-        .filter_map(|spec| {
-            contract::agent_tool_schema(&spec.name).map(|schema| (&spec.name, schema))
-        })
+        .filter_map(|spec| tool_schema::agent_tool(&spec.name).map(|schema| (&spec.name, schema)))
         .collect();
     assert_eq!(own_tools.len(), 5);
     let mut expected: BTreeSet<_> = runtime
@@ -143,9 +141,8 @@ fn malformed_calls() -> Vec<ToolCall> {
         .map(|(tool, action)| (tool.to_string(), action.to_string()))
         .collect();
     for (tool, schema) in own_tools {
-        for branch in schema.as_value()["oneOf"].as_array().unwrap() {
-            let action = branch.pointer("/properties/action/const").unwrap();
-            expected.insert((tool.clone(), action.as_str().unwrap().to_owned()));
+        for action in tool_schema::actions(schema) {
+            expected.insert((tool.clone(), action.to_owned()));
         }
     }
     let covered: BTreeSet<_> = cases
@@ -198,7 +195,7 @@ struct ValidationPort {
 impl RuntimePort for ValidationPort {
     fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
         self.submitted.fetch_add(1, Ordering::Relaxed);
-        let error = contract::decode_tool_call(tool, action, input)
+        let error = tool_schema::decode_tool_call(tool, action, input)
             .expect_err("an invalid argument case passed the decoder");
         self.decoded.fetch_add(1, Ordering::Relaxed);
         Err(ToolCallError::Tool(error))

@@ -10,7 +10,9 @@ mod link;
 mod results;
 mod tools;
 mod transcript;
-mod validate;
+// Both product crates use this module while they still share the contract's input types.
+#[path = "../../daemon/src/tools/schema.rs"]
+pub mod tool_schema;
 
 pub use agent_tools::*;
 pub use artifacts::*;
@@ -22,7 +24,6 @@ pub use link::*;
 pub use results::*;
 pub use tools::*;
 pub use transcript::*;
-pub use validate::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const STORE_SCHEMA_VERSION: u32 = 1;

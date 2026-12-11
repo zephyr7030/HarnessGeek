@@ -3,7 +3,7 @@ use crate::{
 };
 use contract::{
     ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId, ToolInput,
-    diagnose_public_request_error, tool_operation,
+    tool_schema::{diagnose_public_request_error, tool_operation},
 };
 use domain::DomainError;
 use serde::de::DeserializeOwned;

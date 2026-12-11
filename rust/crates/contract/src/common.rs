@@ -295,6 +295,16 @@ impl PublicError {
             details: None,
         }
     }
+
+    pub fn invalid_argument(operation: String, field: String, reason: String) -> Self {
+        Self {
+            details: Some(BTreeMap::from([
+                ("field".to_owned(), ErrorDetailValue::String(field)),
+                ("reason".to_owned(), ErrorDetailValue::String(reason)),
+            ])),
+            ..Self::new(ErrorCode::InvalidArgument, operation)
+        }
+    }
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

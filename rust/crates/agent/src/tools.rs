@@ -1,16 +1,14 @@
 //! Tool definitions as the model sees them, and their calls (architecture.md §4.4).
 //!
-//! Runtime tools are projected from the contract's generated definitions: the root becomes
-//! `{action, input}` (Anthropic rejects a top-level `oneOf`), or the input itself for a tool
-//! with one action, the fields the agent fixes are hidden, and the descriptions are this
-//! module's own.
+//! Tools are projected from the daemon's input schemas as `{action, input}`, or as the input
+//! itself for a tool with one action. The fields the agent fixes are hidden.
 
 use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
 use contract::{
-    ErrorCode, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4, WEB_SEARCH_OPERATION,
-    WebSearchInput, WebSearchResult,
+    ErrorCode, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4, WebSearchInput,
+    WebSearchResult, tool_schema,
 };
 use domain::DomainError;
 use serde_json::{Map, Value, json};
@@ -30,130 +28,18 @@ const SEARCH_SCRIPT_TIMEOUT: Duration = Duration::from_secs(20);
 const SEARCH_TASK_SETTLE: Duration = Duration::from_secs(5);
 const TERMINAL_TASK_STATES: [&str; 4] = ["completed", "failed", "cancelled", "interrupted"];
 
-/// The Runtime tools offered to the model, their actions and descriptions. `context`,
-/// `filesystem.archive` and `visual.lease` are not offered (agent.md §3.1).
-const RUNTIME_TOOLS: [(&str, &[&str], &str); 7] = [
-    (
-        "filesystem",
-        &["inspect", "read", "write", "manage", "download"],
-        "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: \
-         text or base64; page with offset until truncated is false. write: create a new file, \
-         replace a whole file, or edit exact text (prefer edit for changes; writes are shown to \
-         the user as a diff). manage: move, copy, delete, mkdir (modes and owners: use a \
-         command). download: fetch a URL to a file as a background task.",
-    ),
-    (
-        "command",
-        &["run"],
-        "Run a shell command as root (sh). Waits for the result up to \
-         the foreground limit; a command still running after that continues as a background task \
-         and its task_id is returned: follow it with task_control, never start it again. No \
-         interactive input.",
-    ),
-    (
-        "visual",
-        &["observe", "view", "interact"],
-        "The screen. observe: UI nodes with text, description, id or an action (layout-only \
-         nodes are left out and counted), bounds as [left, top, right, bottom], flags only when \
-         set; and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or \
-         long_press using observation_id, x, y (bounds center from the latest observation), swipe \
-         using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; \
-         include observation_id), or press keys; observe again afterwards to confirm.",
-    ),
-    (
-        "android",
-        &["package", "launch", "intent", "clipboard", "notification"],
-        "Packages (list, details), launching apps and activities, sending intents, the clipboard \
-         and posted notifications.",
-    ),
-    (
-        "automation",
-        &["list", "get", "save", "set_enabled", "delete", "run"],
-        "Automations that run without a conversation: triggers (time, interval, calendar rules, \
-         events) and steps (tool calls, conditions, loops, delays). Read the current record and \
-         pass its revision when saving or deleting. run starts one now and returns a task_id.",
-    ),
-    (
-        "task_control",
-        &["list", "get", "cancel"],
-        "Background tasks (long commands, downloads, captures, automation runs): list them, get \
-         one's state, output and result, or cancel it. A cancel is confirmed only by a terminal \
-         state.",
-    ),
-    (
-        "network",
-        &["inspect", "capture", "packet", "diagnose"],
-        "Network interfaces and routes, connectivity diagnosis (connectivity, DNS, TCP, TLS, \
-         route), packet capture as a background task, and packet injection.",
-    ),
-];
-
-/// The tools the agent subsystem implements, their actions and descriptions; the schemas are
-/// the contract's (`contract::agent_tool_schema`).
-const AGENT_TOOLS: [(&str, &[&str], &str); 5] = [
-    (
-        "ask_user",
-        &["ask"],
-        "Ask the user a question and wait for the answer. Give short options when the choice is \
-         closed; the user can always answer in their own words. Not available in automation runs.",
-    ),
-    (
-        "skill",
-        &["load"],
-        "Load a skill listed in the system prompt: its SKILL.md, or a file it refers to.",
-    ),
-    (
-        "fetch",
-        &["get"],
-        "Fetch a web page or text resource over http(s); HTML comes back as Markdown, cut at 64 KB.",
-    ),
-    (
-        WEB_SEARCH_OPERATION,
-        &["query"],
-        "Search the web by query. Returns result titles, HTTP(S) URLs and snippets.",
-    ),
-    (
-        "session",
-        &[
-            "list", "read", "create", "rename", "compact", "stop", "delete",
-        ],
-        "Other conversations on this device. list: all of them. read: a conversation's summary \
-         and latest records, this one without id; seq gives one record (a folded output's); \
-         wait_ms first waits for its run to end. create: start a new conversation that runs on \
-         its own; for its result, read it with wait_ms instead of sleeping. rename. compact: \
-         summarize a conversation (your own one after this turn ends). stop: stop another \
-         conversation's run. delete: delete another conversation for good (stop it first if it \
-         runs).",
-    ),
-];
-
 /// Text a skill file or fetched page may contribute.
 pub const TEXT_LIMIT_BYTES: usize = 65_536;
 
-/// Runtime tools whose inputs are large and seldom needed (automation's step tree, network's
-/// packets): offered with their actions only, the inputs fetched by a `describe` call (owner,
-/// 2026-12-07; about a third of every request's fixed tokens).
-const DESCRIBED_ON_DEMAND: [&str; 2] = ["automation", "network"];
 const DESCRIBE: &str = "describe";
-
-/// A Runtime tool's generated `{oneOf: [{action, input}]}` schema.
-fn runtime_schema(tool: &str) -> Result<Value, DomainError> {
-    let generated = runtime::tool_definitions()
-        .map_err(|_| DomainError::new(ErrorCode::InternalError, "tool definitions are invalid"))?;
-    generated
-        .as_array()
-        .and_then(|tools| tools.iter().find(|definition| definition["name"] == tool))
-        .map(|definition| definition["inputSchema"].clone())
-        .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "a Runtime tool is missing"))
-}
 
 /// The answer to `describe` on a tool described on demand: each action's input schema as the
 /// tool checks it, or only `only`'s.
 fn describe(tool: &str, actions: &[&str], only: Option<&str>) -> Result<Value, String> {
-    let schema = runtime_schema(tool).map_err(|error| error.reason.to_owned())?;
+    let schema = tool_schema::backend_tool(tool).ok_or_else(|| format!("unknown tool {tool:?}"))?;
     let mut inputs = Map::new();
     for action in actions.iter().filter(|action| only.is_none_or(|only| only == **action)) {
-        let projected = project(tool, &[action], &schema).map_err(|error| error.reason.to_owned())?;
+        let projected = project(tool, &[action], schema).map_err(|error| error.reason.to_owned())?;
         // A plain object input is the projection itself; a union stays under `input`.
         let input = match projected.pointer("/properties/input") {
             Some(input) if projected.pointer("/properties/action").is_some() => {
@@ -176,49 +62,33 @@ fn describe(tool: &str, actions: &[&str], only: Option<&str>) -> Result<Value, S
     }))
 }
 
-/// Every tool definition the model may receive, Runtime tools first.
+/// Every tool definition the model may receive, in schema order.
 pub fn tool_specs() -> Result<Vec<ToolSpec>, DomainError> {
     let mut specs = Vec::new();
-    for (name, actions, description) in RUNTIME_TOOLS {
-        if DESCRIBED_ON_DEMAND.contains(&name) {
-            let mut offered = actions.to_vec();
-            offered.push(DESCRIBE);
-            specs.push(ToolSpec {
-                name: name.to_owned(),
-                description: format!(
-                    "{description} Inputs are not listed here: before the first other call in a \
-                     conversation, call action describe (input {{\"action\": NAME}} for one \
-                     action) and follow the schema it returns."
-                ),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "action": {"type": "string", "enum": offered},
-                        "input": {"type": "object", "description": "As describe returns for the action."},
-                    },
-                    "required": ["action"],
-                    "additionalProperties": false,
-                }),
-            });
-            continue;
-        }
+    for tool in tool_schema::model_tools() {
+        let name = &tool.name;
+        let schema = tool_schema::backend_tool(name)
+            .or_else(|| tool_schema::agent_tool(name))
+            .ok_or_else(|| DomainError::new(ErrorCode::InternalError, "a model tool schema is missing"))?;
+        let mut actions: Vec<_> = tool_schema::actions(schema).collect();
+        let input_schema = if tool.describe_on_demand {
+            actions.push(DESCRIBE);
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": actions},
+                    "input": {"type": "object", "description": "As describe returns for the action."},
+                },
+                "required": ["action"],
+                "additionalProperties": false,
+            })
+        } else {
+            project(name, &actions, schema)?
+        };
         specs.push(ToolSpec {
-            name: name.to_owned(),
-            description: description.to_owned(),
-            input_schema: project(name, actions, &runtime_schema(name)?)?,
-        });
-    }
-    for (name, actions, description) in AGENT_TOOLS {
-        let schema = contract::agent_tool_schema(name).ok_or_else(|| {
-            DomainError::new(ErrorCode::InternalError, "an agent tool schema is missing")
-        })?;
-        let schema = serde_json::to_value(schema).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "an agent tool schema is invalid")
-        })?;
-        specs.push(ToolSpec {
-            name: name.to_owned(),
-            description: description.to_owned(),
-            input_schema: project(name, actions, &schema)?,
+            name: name.clone(),
+            description: tool.description.clone(),
+            input_schema,
         });
     }
     Ok(specs)
@@ -232,24 +102,18 @@ fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, Domain
             "a generated tool schema is unexpected",
         )
     };
-    let mut inputs = Vec::new();
-    for action in actions {
-        let branch = schema["oneOf"]
-            .as_array()
-            .and_then(|branches| {
-                branches.iter().find(|branch| {
-                    branch.pointer("/properties/action/const") == Some(&json!(action))
-                })
-            })
-            .ok_or_else(invalid)?;
-        inputs.push(
-            branch
-                .pointer("/properties/input")
-                .cloned()
-                .ok_or_else(invalid)?,
-        );
-    }
-    let mut definitions = schema["$defs"].as_object().cloned().unwrap_or_default();
+    let inputs = actions
+        .iter()
+        .map(|action| tool_schema::action_input(schema, action).cloned().ok_or_else(invalid))
+        .collect::<Result<Vec<_>, _>>()?;
+    let shared = tool_schema::definitions();
+    let mut definitions: Map<_, _> = referenced_definitions(&inputs, shared)
+        .into_iter()
+        .map(|name| {
+            let definition = shared[&name].clone();
+            (name, definition)
+        })
+        .collect();
     for definition in definitions.values_mut() {
         hide_fields(definition);
     }
@@ -278,7 +142,7 @@ fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, Domain
             root.filter(|root| root["type"] == "object" && root["properties"].is_object())
         {
             hide_fields(&mut root);
-            let used = referenced_definitions(&root, &definitions);
+            let used = referenced_definitions([&root], &definitions);
             definitions.retain(|name, _| used.contains(name));
             if !definitions.is_empty() {
                 root["$defs"] = Value::Object(definitions);
@@ -295,7 +159,7 @@ fn project(tool: &str, actions: &[&str], schema: &Value) -> Result<Value, Domain
         "required": ["action", "input"],
         "additionalProperties": false,
     });
-    let used = referenced_definitions(&projected, &definitions);
+    let used = referenced_definitions([&projected], &definitions);
     definitions.retain(|name, _| used.contains(name));
     if !definitions.is_empty() {
         projected["$defs"] = Value::Object(definitions);
@@ -324,7 +188,10 @@ fn hide_fields(value: &mut Value) {
 }
 
 /// The definitions reachable from `root` through `#/$defs/` references.
-fn referenced_definitions(root: &Value, definitions: &Map<String, Value>) -> BTreeSet<String> {
+fn referenced_definitions<'a>(
+    roots: impl IntoIterator<Item = &'a Value>,
+    definitions: &Map<String, Value>,
+) -> BTreeSet<String> {
     fn collect(value: &Value, found: &mut Vec<String>) {
         match value {
             Value::Object(object) => {
@@ -343,7 +210,9 @@ fn referenced_definitions(root: &Value, definitions: &Map<String, Value>) -> BTr
     }
     let mut used = BTreeSet::new();
     let mut pending = Vec::new();
-    collect(root, &mut pending);
+    for root in roots {
+        collect(root, &mut pending);
+    }
     while let Some(name) = pending.pop() {
         if used.insert(name.clone())
             && let Some(definition) = definitions.get(&name)
@@ -417,10 +286,11 @@ impl RuntimeTools {
         control: &Control,
         screen: Option<&UuidV4>,
     ) -> Result<ToolOutput, String> {
-        let Some((_, actions, _)) = RUNTIME_TOOLS.iter().find(|(name, ..)| *name == call.name)
-        else {
+        let model = tool_schema::model_tools().iter().find(|tool| tool.name == call.name);
+        let Some((model, schema)) = model.zip(tool_schema::backend_tool(&call.name)) else {
             return Err(format!("unknown tool {:?}", call.name));
         };
+        let actions: Vec<_> = tool_schema::actions(schema).collect();
         let Value::Object(arguments) = &call.arguments else {
             return Err("arguments must be a JSON object".into());
         };
@@ -430,14 +300,14 @@ impl RuntimeTools {
             None if actions.len() == 1 => actions[0],
             None => "",
         };
-        if action == DESCRIBE && DESCRIBED_ON_DEMAND.contains(&call.name.as_str()) {
+        if action == DESCRIBE && model.describe_on_demand {
             let only = call_input(arguments)
                 .get("action")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             return Ok(ToolOutput {
                 outcome: ToolOutcome::Ok,
-                output: describe(&call.name, actions, only.as_deref())?,
+                output: describe(&call.name, &actions, only.as_deref())?,
                 images: Vec::new(),
                 diffs: Vec::new(),
             });
@@ -969,34 +839,6 @@ fn call_input(arguments: &Map<String, Value>) -> Value {
     }
 }
 
-/// The input schema of one action of a Runtime or agent tool, as the generated definitions
-/// give it (`{oneOf: [{action: const, input}]}`), with a top-level reference resolved.
-fn action_input_schema(tool: &str, action: &str) -> Option<Value> {
-    let schema = match contract::agent_tool_schema(tool) {
-        Some(schema) => serde_json::to_value(schema).ok()?,
-        None => runtime::tool_definitions()
-            .ok()?
-            .as_array()?
-            .iter()
-            .find(|definition| definition["name"] == tool)?["inputSchema"]
-            .clone(),
-    };
-    let branch = schema["oneOf"]
-        .as_array()?
-        .iter()
-        .find(|branch| branch.pointer("/properties/action/const") == Some(&json!(action)))?;
-    let input = branch.pointer("/properties/input")?;
-    Some(
-        match input["$ref"]
-            .as_str()
-            .and_then(|r| r.strip_prefix("#/$defs/"))
-        {
-            Some(name) => schema["$defs"][name].clone(),
-            None => input.clone(),
-        },
-    )
-}
-
 /// An input given as a bare string (`{"input": "ls -l"}`) is the value of the action's only
 /// required field when that field is a string. A string holding a JSON object is that object,
 /// written as text by the model: as a command it would run `{"command": …}` as root.
@@ -1004,7 +846,7 @@ fn string_input(tool: &str, action: &str, text: &str) -> Option<Value> {
     if let Ok(object @ Value::Object(_)) = serde_json::from_str::<Value>(text) {
         return Some(object);
     }
-    let schema = action_input_schema(tool, action)?;
+    let schema = tool_schema::resolved_action_input(tool, action)?;
     // Fields the agent fills itself (run_as) are not the model's to give.
     let required: Vec<&str> = schema["required"]
         .as_array()?
@@ -1034,7 +876,7 @@ fn declared_type(field: &Value) -> Option<&str> {
 /// boolean, an array or an object (`"timeout_ms": "30000"`, `"options": "[\"a\"]"`) become
 /// that value; anything that does not parse is left for the tool to refuse.
 fn coerce_input(tool: &str, action: &str, input: &mut Value) {
-    let Some(schema) = action_input_schema(tool, action) else {
+    let Some(schema) = tool_schema::resolved_action_input(tool, action) else {
         return;
     };
     let (Some(fields), Value::Object(values)) = (schema["properties"].as_object(), input) else {
@@ -1096,7 +938,7 @@ fn file_targets(tool: &str, input: &mut Value) {
 /// The fields of one action's input as `name: type`, required ones marked, read from the
 /// generated definitions the model was given.
 fn input_shape(tool: &str, action: &str) -> Option<String> {
-    let input = &action_input_schema(tool, action)?;
+    let input = tool_schema::resolved_action_input(tool, action)?;
     let required: Vec<&str> = input["required"]
         .as_array()
         .map(|fields| fields.iter().filter_map(Value::as_str).collect())
@@ -1140,31 +982,21 @@ pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, 
         object.retain(|key, _| key == "action");
         object.insert("input".into(), input);
     }
-    if let Some(actions) = AGENT_TOOLS
-        .iter()
-        .find(|(name, ..)| *name == call.name)
-        .map(|(_, actions, _)| *actions)
+    if let Some(schema) = tool_schema::agent_tool(&call.name)
         && let Value::Object(object) = &mut arguments
-        && let Some(Value::String(text)) = object.get("input").cloned()
     {
-        let action = object
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or(actions[0])
-            .to_owned();
-        if let Some(wrapped) = string_input(&call.name, &action, &text) {
-            object.insert("input".into(), wrapped);
+        let mut actions = tool_schema::actions(schema);
+        if let Some(first) = actions.next() {
+            if let Some(Value::String(text)) = object.get("input") {
+                let action = object.get("action").and_then(Value::as_str).unwrap_or(first);
+                if let Some(wrapped) = string_input(&call.name, action, text) {
+                    object.insert("input".into(), wrapped);
+                }
+            }
+            if actions.next().is_none() && !object.contains_key("action") {
+                object.insert("action".into(), json!(first));
+            }
         }
-    }
-    if let Some(actions) = AGENT_TOOLS
-        .iter()
-        .find(|(name, ..)| *name == call.name)
-        .map(|(_, actions, _)| *actions)
-        && actions.len() == 1
-        && let Value::Object(object) = &mut arguments
-        && !object.contains_key("action")
-    {
-        object.insert("action".into(), json!(actions[0]));
     }
     if let Value::Object(object) = &mut arguments
         && let Some(action) = object
@@ -1177,7 +1009,7 @@ pub fn parse_call<T: serde::de::DeserializeOwned>(call: &ToolCall) -> Result<T, 
     }
     serde_json::from_value(arguments.clone()).map_err(|error| {
         let (field, reason) =
-            contract::diagnose_agent_tool_error(&call.name, &arguments, &error.to_string());
+            tool_schema::diagnose_agent_tool_error(&call.name, &arguments, &error.to_string());
         let action = arguments
             .get("action")
             .and_then(Value::as_str)
@@ -1358,10 +1190,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut described = Map::new();
-        for (name, actions, _) in RUNTIME_TOOLS {
-            if DESCRIBED_ON_DEMAND.contains(&name) {
-                described.insert(name.to_owned(), describe(name, actions, None).unwrap());
-            }
+        for tool in tool_schema::model_tools().iter().filter(|tool| tool.describe_on_demand) {
+            let schema = tool_schema::backend_tool(&tool.name).unwrap();
+            let actions: Vec<_> = tool_schema::actions(schema).collect();
+            described.insert(tool.name.clone(), describe(&tool.name, &actions, None).unwrap());
         }
         json!({"tools": tools, "describe": described})
     }
@@ -1370,12 +1202,9 @@ mod tests {
     /// `cargo test -p agent --lib write_model_facing -- --ignored` and review its diff.
     #[test]
     fn the_model_facing_definitions_match_the_fixture() {
-        let fixture: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/model-tools.json"
-        )))
-        .unwrap();
-        assert!(model_facing() == fixture);
+        let fixture = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/model-tools.json"));
+        let actual = serde_json::to_string_pretty(&model_facing()).unwrap() + "\n";
+        assert!(actual == fixture);
     }
 
     #[test]
@@ -1402,7 +1231,7 @@ mod tests {
     #[test]
     fn automation_and_network_inputs_come_from_describe() {
         let specs = tool_specs().unwrap();
-        for name in DESCRIBED_ON_DEMAND {
+        for name in ["automation", "network"] {
             let spec = specs.iter().find(|spec| spec.name == name).unwrap();
             assert!(spec.input_schema.get("$defs").is_none(), "{name}");
             assert!(spec.input_schema.to_string().len() < 1_000, "{name}");
@@ -1489,7 +1318,7 @@ mod tests {
             // Every reference resolves inside the projected schema.
             let mut used = Vec::new();
             let definitions = schema["$defs"].as_object().cloned().unwrap_or_default();
-            for name in referenced_definitions(schema, &Map::new()) {
+            for name in referenced_definitions([schema], &Map::new()) {
                 used.push(name.clone());
                 assert!(
                     definitions.contains_key(&name),
@@ -1500,7 +1329,7 @@ mod tests {
             assert!(
                 definitions
                     .keys()
-                    .all(|name| referenced_definitions(schema, &definitions).contains(name))
+                    .all(|name| referenced_definitions([schema], &definitions).contains(name))
             );
             assert!(!spec.description.is_empty());
         }

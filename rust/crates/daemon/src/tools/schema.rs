@@ -1,5 +1,5 @@
-use crate::{ACTION_SPECS, ErrorCode, ErrorDetailValue, PublicError, PublicPayload, UuidV4};
-use schemars::{Schema, schema_for};
+use crate::{PublicError, PublicPayload, UuidV4};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,6 +7,75 @@ use std::{
 };
 
 const MAX_VALIDATION_DEPTH: usize = 64;
+
+#[derive(Deserialize)]
+pub struct ModelTool {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub describe_on_demand: bool,
+}
+
+#[derive(Deserialize)]
+struct Schemas {
+    model: Vec<ModelTool>,
+    public_request: Value,
+    agent: BTreeMap<String, Value>,
+    #[serde(rename = "$defs")]
+    definitions: Map<String, Value>,
+}
+
+fn schemas() -> &'static Schemas {
+    static SCHEMAS: OnceLock<Schemas> = OnceLock::new();
+    SCHEMAS.get_or_init(|| {
+        serde_json::from_str(include_str!("schema.json")).expect("tool schema data must be valid")
+    })
+}
+
+pub fn model_tools() -> &'static [ModelTool] {
+    &schemas().model
+}
+
+pub fn backend_tool(tool: &str) -> Option<&'static Value> {
+    definitions()["PublicPayload"]["oneOf"]
+        .as_array()?
+        .iter()
+        .find(|variant| variant["properties"]["tool"]["const"].as_str() == Some(tool))
+}
+
+pub fn agent_tool(tool: &str) -> Option<&'static Value> {
+    schemas().agent.get(tool)
+}
+
+pub fn actions(schema: &Value) -> impl Iterator<Item = &str> {
+    action_branches(schema).map(|(action, _)| action)
+}
+
+fn action_branches(schema: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    schema["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|branch| {
+            Some((branch["properties"]["action"]["const"].as_str()?, branch.pointer("/properties/input")?))
+        })
+}
+
+pub fn action_input<'a>(schema: &'a Value, action: &str) -> Option<&'a Value> {
+    action_branches(schema).find_map(|(name, input)| (name == action).then_some(input))
+}
+
+pub fn resolved_action_input(tool: &str, action: &str) -> Option<&'static Value> {
+    let input = action_input(agent_tool(tool).or_else(|| backend_tool(tool))?, action)?;
+    match input["$ref"].as_str().and_then(|r| r.strip_prefix("#/$defs/")) {
+        Some(name) => definitions().get(name),
+        None => Some(input),
+    }
+}
+
+pub fn definitions() -> &'static Map<String, Value> {
+    &schemas().definitions
+}
 
 #[derive(Clone, Debug)]
 struct SchemaFailure {
@@ -30,22 +99,9 @@ fn path_depth(path: &str) -> usize {
     path.split('.').count() + path.matches('[').count()
 }
 
-fn public_request_schema_value() -> &'static Value {
-    static SCHEMA: OnceLock<Value> = OnceLock::new();
-    SCHEMA.get_or_init(|| {
-        serde_json::to_value(schema_for!(crate::PublicRequest))
-            .expect("PublicRequest schema serializes to JSON")
-    })
-}
-
-fn agent_tool_schema_value(tool: &str) -> Option<Value> {
-    crate::agent_tool_schema(tool)
-        .and_then(|schema: Schema| serde_json::to_value(schema).ok())
-}
-
 /// Diagnose why `value` failed to deserialize as a `PublicRequest`, returning `(field_path, reason)`.
 pub fn diagnose_public_request_error(value: &Value, serde_error: &str) -> (String, String) {
-    diagnose_value_against_schema(value, public_request_schema_value(), "$", serde_error)
+    diagnose(value, &schemas().public_request, "$", serde_error)
 }
 
 /// Parse a tool's arguments and preserve the field paths clients already receive.
@@ -55,38 +111,18 @@ pub fn decode_tool_call(tool: &str, action: &str, input: Value) -> Result<Public
         ("input".to_owned(), input),
     ]));
     PublicPayload::decode(tool, &call).map_err(|error| {
-        static SCHEMA: OnceLock<Value> = OnceLock::new();
-        let schema = SCHEMA.get_or_init(|| {
-            serde_json::to_value(schema_for!(PublicPayload))
-                .expect("PublicPayload schema serializes to JSON")
-        });
         call["tool"] = Value::String(tool.to_owned());
         let (field, reason) =
-            diagnose_value_against_schema(&call, schema, "payload", &error.to_string());
+            diagnose(&call, &definitions()["PublicPayload"], "payload", &error.to_string());
         PublicError::invalid_argument(tool_operation(tool, action), field, reason)
     })
 }
 
 pub fn tool_operation(tool: &str, action: &str) -> String {
-    if ACTION_SPECS
-        .iter()
-        .any(|spec| spec.tool == tool && spec.action == action)
-    {
+    if backend_tool(tool).and_then(|schema| action_input(schema, action)).is_some() {
         format!("{tool}.{action}")
     } else {
         "contract.request".to_owned()
-    }
-}
-
-impl PublicError {
-    pub fn invalid_argument(operation: String, field: String, reason: String) -> Self {
-        Self {
-            details: Some(BTreeMap::from([
-                ("field".to_owned(), ErrorDetailValue::String(field)),
-                ("reason".to_owned(), ErrorDetailValue::String(reason)),
-            ])),
-            ..Self::new(ErrorCode::InvalidArgument, operation)
-        }
     }
 }
 
@@ -97,26 +133,19 @@ pub fn diagnose_agent_tool_error(
     value: &Value,
     serde_error: &str,
 ) -> (String, String) {
-    match agent_tool_schema_value(tool) {
-        Some(schema) => diagnose_value_against_schema(value, &schema, "$", serde_error),
+    match agent_tool(tool) {
+        Some(schema) => diagnose(value, schema, "$", serde_error),
         None => ("$".to_owned(), serde_error.to_owned()),
     }
 }
 
-/// Walk `value` against `root_schema` to identify the failing `(field_path, reason)`.
-pub fn diagnose_value_against_schema(
+fn diagnose(
     value: &Value,
     root_schema: &Value,
     root_path: &str,
     serde_error: &str,
 ) -> (String, String) {
-    let defs = root_schema
-        .get("$defs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let visited = BTreeSet::new();
-    match validate_node(value, root_schema, &defs, root_path, &visited, 0) {
+    match validate_node(value, root_schema, definitions(), root_path, &BTreeSet::new(), 0) {
         Ok(()) => (root_path.to_owned(), serde_error.to_owned()),
         Err(failure) => (failure.path, failure.reason),
     }
