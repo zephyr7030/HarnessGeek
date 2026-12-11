@@ -1,10 +1,10 @@
-use daemon::agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
-use daemon::agent::tools::{RuntimePort, ToolCallError};
-use daemon::agent::tool_inputs::{WebSearchInput, WebSearchResult};
-use daemon::agent::message::{SessionNotification, SessionNotificationKind};
-use daemon::id::UuidV4;
-use daemon::error::ErrorCode;
-use daemon::error::ToolError;
+use crate::agent::{Agent, AgentEvents, DeviceFacts, TurnDeviceFacts};
+use crate::agent::backend::{Backend, TestBackend, ToolCallError};
+use crate::agent::tool_inputs::{WebSearchInput, WebSearchResult};
+use crate::agent::message::{SessionNotification, SessionNotificationKind};
+use crate::id::UuidV4;
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -12,11 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct FakeRuntime {
+struct FakeTools {
     calls: Mutex<Vec<Value>>,
 }
 
-impl RuntimePort for FakeRuntime {
+impl TestBackend for FakeTools {
     fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
         self.calls.lock().unwrap().push(json!({"tool": tool, "action": action, "input": input}));
         Ok(match (tool, action) {
@@ -66,8 +66,8 @@ impl RuntimePort for FakeRuntime {
 
 struct Device;
 
-impl DevicePort for Device {
-    fn fixed(&self) -> DeviceFacts {
+impl Device {
+    fn fixed() -> DeviceFacts {
         DeviceFacts {
             device: "Test phone".into(),
             android: "17 (SDK 37)".into(),
@@ -76,7 +76,7 @@ impl DevicePort for Device {
             timezone: "UTC".into(),
         }
     }
-    fn turn(&self) -> TurnDeviceFacts {
+    fn turn() -> TurnDeviceFacts {
         TurnDeviceFacts {
             time: "now".into(),
             ..TurnDeviceFacts::default()
@@ -93,7 +93,17 @@ struct Sink {
     notices: Mutex<Vec<SessionNotification>>,
 }
 
-impl EventPort for Sink {
+impl Sink {
+    fn events(self: &Arc<Self>) -> AgentEvents {
+        let emit = self.clone();
+        let notify = self.clone();
+        AgentEvents {
+            emit: Box::new(move |session, seq, event, payload| emit.emit(session, seq, event, payload)),
+            notify: Box::new(move |notice| notify.notify(notice)),
+            activity_changed: Box::new(|| {}),
+        }
+    }
+
     fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
         self.events.lock().unwrap().push((
             session.map(|id| id.as_str().to_owned()),
@@ -190,15 +200,16 @@ fn serve_script(
 #[test]
 fn the_list_reads_closed_sessions_and_survives_a_broken_one() {
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let create = || {
@@ -242,15 +253,16 @@ fn the_list_reads_closed_sessions_and_survives_a_broken_one() {
 #[test]
 fn renaming_or_removing_a_provider_moves_or_clears_its_references() {
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
@@ -308,7 +320,7 @@ fn scratch() -> PathBuf {
     path
 }
 
-fn wait_idle(host: &Arc<AgentHost>) {
+fn wait_idle(host: &Arc<Agent>) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while host.busy() {
         assert!(Instant::now() < deadline, "the run did not finish");
@@ -349,16 +361,17 @@ fn web_search_uses_the_highest_priority_enabled_skill_and_only_falls_back_when_n
         ),
     )
     .unwrap();
-    let runtime = Arc::new(FakeRuntime {
+    let runtime = Arc::new(FakeTools {
         calls: Mutex::default(),
     });
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        runtime.clone(),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        Backend::Fake(runtime.clone()),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
@@ -446,17 +459,18 @@ fn a_message_runs_a_tool_turn_end_to_end() {
         ],
     ]);
     let dir = scratch();
-    let runtime = Arc::new(FakeRuntime {
+    let runtime = Arc::new(FakeTools {
         calls: Mutex::default(),
     });
     let sink = Arc::new(Sink::default());
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        runtime.clone(),
-        Arc::new(Device),
-        sink.clone(),
+        Backend::Fake(runtime.clone()),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -597,15 +611,16 @@ fn check_first_title(title_reply: Vec<&'static str>, expected: Option<&str>) {
         Some(title_reply),
     );
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |op: &str, payload: Value| host.handle(op, &payload).unwrap().unwrap();
@@ -654,15 +669,16 @@ fn check_first_title(title_reply: Vec<&'static str>, expected: Option<&str>) {
 fn a_session_without_providers_fails_with_its_reason() {
     let dir = scratch();
     let sink = Arc::new(Sink::default());
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        sink.clone(),
+        })),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let id = host.handle("sessions.create", &json!({})).unwrap().unwrap()["id"]
@@ -745,15 +761,16 @@ echo done
         ],
     ]);
     let sink = Arc::new(Sink::default());
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        sink.clone(),
+        })),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -826,15 +843,16 @@ fn a_turn_can_load_a_skill_and_start_another_conversation() {
             "[DONE]",
         ],
     ]);
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -923,15 +941,16 @@ fn an_answer_for_a_question_no_longer_open_is_refused() {
         vec![ask("q1", "First?"), "[DONE]"],
         vec![ask("q2", "Second?"), "[DONE]"],
     ]);
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        sink.clone(),
+        })),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -1014,15 +1033,16 @@ fn a_queued_answer_does_not_trigger_a_question_notification() {
         None,
         Some(first_reply),
     );
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        sink.clone(),
+        })),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
@@ -1074,15 +1094,16 @@ fn a_file_picked_on_the_phone_reaches_the_model_as_its_path() {
         r#"{"choices":[{"index":0,"delta":{"content":"read it"},"finish_reason":"stop"}]}"#,
         "[DONE]",
     ]]);
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -1165,15 +1186,16 @@ fn a_refused_regeneration_keeps_the_model() {
         r#"{"choices":[{"index":0,"delta":{"content":"first"},"finish_reason":"stop"}]}"#,
         "[DONE]",
     ]]);
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -1226,15 +1248,16 @@ fn a_refused_regeneration_keeps_the_model() {
 #[test]
 fn a_turn_can_delete_another_conversation_but_not_its_own() {
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -1301,15 +1324,16 @@ fn manual_compaction_and_a_provider_switch_summarize_the_history() {
         reply("third answer"),
     ]);
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| {
@@ -1412,15 +1436,16 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
     };
     let (base_url, bodies) = serve(vec![reply("one"), reply("two"), reply("three")]);
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -1441,7 +1466,7 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
         .to_owned();
     call("chat.send", json!({"id": id, "text": "a"})).unwrap();
     wait_idle(&host);
-    let effective = |host: &Arc<AgentHost>| {
+    let effective = |host: &Arc<Agent>| {
         let snapshot = host
             .handle("session.snapshot", &json!({"id": id}))
             .unwrap()
@@ -1511,15 +1536,16 @@ fn an_uploaded_attachment_goes_with_the_message() {
         "[DONE]",
     ]]);
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -1629,24 +1655,25 @@ fn an_uploaded_attachment_goes_with_the_message() {
 
 #[test]
 fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
-    use daemon::agent::store::SessionStore;
+    use crate::agent::store::SessionStore;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    use daemon::agent::message::{SESSION_BLOBS_CHANGED, SESSION_IMAGE};
-    use daemon::agent::records::{RecordBody, ToolOutcome, UserSource};
+    use crate::agent::message::{SESSION_BLOBS_CHANGED, SESSION_IMAGE};
+    use crate::agent::records::{RecordBody, ToolOutcome, UserSource};
     use std::time::SystemTime;
 
     let dir = scratch();
     let sink = Arc::new(Sink::default());
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        sink.clone(),
+        })),
+        Device::fixed,
+        Device::turn,
+        sink.events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -1783,15 +1810,16 @@ fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
 #[test]
 fn a_deleted_agent_cannot_fall_back_to_the_default() {
     let dir = scratch();
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -1819,8 +1847,8 @@ fn a_deleted_agent_cannot_fall_back_to_the_default() {
 
 #[test]
 fn stopping_manual_compaction_keeps_the_transcript_intact() {
-    use daemon::agent::store::SessionStore;
-    use daemon::agent::records::{RecordBody, TurnEndStatus, UserSource};
+    use crate::agent::store::SessionStore;
+    use crate::agent::records::{RecordBody, TurnEndStatus, UserSource};
 
     let dir = scratch();
     let (release, hold) = std::sync::mpsc::channel();
@@ -1832,15 +1860,16 @@ fn stopping_manual_compaction_keeps_the_transcript_intact() {
         None,
         Some(hold),
     );
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
@@ -1974,15 +2003,16 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
         }
     });
 
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -2073,8 +2103,8 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
 
 #[test]
 fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
-    use daemon::agent::store::SessionStore;
-    use daemon::agent::records::{RecordBody, UserSource};
+    use crate::agent::store::SessionStore;
+    use crate::agent::records::{RecordBody, UserSource};
 
     let dir = scratch();
     let (release, hold) = std::sync::mpsc::channel();
@@ -2091,15 +2121,16 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
         None,
         Some(hold),
     );
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -2161,7 +2192,7 @@ fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
 
     // 2) Legacy transcript without `config` falls back to session meta when answering.
     let store = SessionStore::new(&dir.join("data"));
-    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
+    let legacy_meta: crate::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Legacy",
         "agent": "beta",
         "model": "ds/pro",
@@ -2318,15 +2349,16 @@ fn an_interjection_with_an_attachment_is_recorded_and_sent_to_the_model() {
         }
     });
 
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -2452,15 +2484,16 @@ fn o3_per_model_thinking_switch_defaults_and_ignores_legacy_agent_thinking() {
         }
     });
 
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.join("data"),
         &dir.join("module"),
         "0.1.0",
-        Arc::new(FakeRuntime {
+        Backend::Fake(Arc::new(FakeTools {
             calls: Mutex::default(),
-        }),
-        Arc::new(Device),
-        Arc::new(Sink::default()),
+        })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
     )
     .unwrap();
     let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap();
@@ -2483,8 +2516,8 @@ fn o3_per_model_thinking_switch_defaults_and_ignores_legacy_agent_thinking() {
     let defaults = call("settings.get", json!({})).unwrap();
     assert_eq!(defaults["defaults"]["model_thinking_enabled"], true);
 
-    let store = daemon::agent::store::SessionStore::new(&dir.join("data"));
-    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
+    let store = crate::agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: crate::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Old",
         "agent": "legacy",
         "model": "ds/flash",
@@ -2576,21 +2609,22 @@ fn o7_session_status_and_mark_read() {
     });
 
     let start_host = || {
-        AgentHost::new(
+        Agent::new(
             &dir.join("data"),
             &dir.join("module"),
             "0.1.0",
-            Arc::new(FakeRuntime {
+            Backend::Fake(Arc::new(FakeTools {
                 calls: Mutex::default(),
-            }),
-            Arc::new(Device),
-            Arc::new(Sink::default()),
+            })),
+            Device::fixed,
+            Device::turn,
+            Arc::new(Sink::default()).events(),
         )
         .unwrap()
     };
 
     let host = start_host();
-    let call = |h: &Arc<AgentHost>, op: &str, payload: Value| h.handle(op, &payload).unwrap();
+    let call = |h: &Arc<Agent>, op: &str, payload: Value| h.handle(op, &payload).unwrap();
     call(
         &host,
         "providers.set",
@@ -2602,8 +2636,8 @@ fn o7_session_status_and_mark_read() {
     .unwrap();
 
     // Legacy meta.json without `read_seq` lists as `idle`.
-    let store = daemon::agent::store::SessionStore::new(&dir.join("data"));
-    let legacy_meta: daemon::agent::store::SessionMeta = serde_json::from_value(json!({
+    let store = crate::agent::store::SessionStore::new(&dir.join("data"));
+    let legacy_meta: crate::agent::store::SessionMeta = serde_json::from_value(json!({
         "title": "Legacy",
         "agent": "geek",
         "created_ms": 1,

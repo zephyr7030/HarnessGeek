@@ -2,7 +2,7 @@
 
 use crate::agent::catalog::{self, AgentDef, SkillSource};
 use crate::agent::compact;
-use crate::agent::host::{AgentHost, Live, lock};
+use crate::agent::state::{Agent, Live, lock};
 use crate::agent::images::{is_device_file, is_upload_name, resolve_blob};
 use crate::agent::prompt::{self, FixedFacts, TurnFacts};
 use crate::agent::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
@@ -13,7 +13,7 @@ use crate::agent::runner::{
 use crate::agent::sessions::default_title;
 use crate::agent::settings::{ModelSpec, ProviderConfig, Settings};
 use crate::agent::store::{SessionMeta, TitleOrigin};
-use crate::agent::tools::{self, RuntimeTools, tool_specs};
+use crate::agent::tools::{self, BackendTools, tool_specs};
 use crate::agent::tool_inputs;
 use crate::agent::records::{self, TranscriptRecord, UserSource};
 use crate::agent::message::{SessionNotification, SessionNotificationKind};
@@ -54,7 +54,7 @@ impl TurnConfig {
     }
 }
 
-impl AgentHost {
+impl Agent {
     pub(crate) fn stop(&self, id: &UuidV4) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let run = lock(&live.run);
@@ -515,7 +515,7 @@ impl AgentHost {
                 }
                 if next.is_empty() {
                     if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
-                        host.events.notify(SessionNotification {
+                        (host.events.notify)(SessionNotification {
                             session_id: id.clone(),
                             kind: SessionNotificationKind::Question,
                         });
@@ -677,7 +677,7 @@ impl AgentHost {
         let workspace_rules = agent.workspace.as_ref().and_then(|workspace| {
             std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
         });
-        let device = self.device.fixed();
+        let device = (self.device)();
         let data_dir = self.base.display().to_string();
         let system = prompt::system_prompt(
             agent,
@@ -696,7 +696,7 @@ impl AgentHost {
             workspace_rules.as_deref(),
         );
         let source = turn_source(lock(&live.transcript).records());
-        let turn = self.device.turn();
+        let turn = (self.turn_device)();
         let tail = prompt::environment_tail(&TurnFacts {
             source,
             time: &turn.time,
@@ -720,8 +720,8 @@ impl AgentHost {
             thresholds,
         };
         let blobs = self.sessions.blobs(id);
-        let runtime_tools = RuntimeTools {
-            port: Arc::clone(&self.runtime_port),
+        let runtime_tools = BackendTools {
+            backend: self.backend.clone(),
             blobs: blobs.clone(),
             foreground_wait: Duration::from_secs(settings.foreground_wait_seconds),
             workspace: agent.workspace.clone(),
@@ -767,7 +767,7 @@ impl AgentHost {
         input: TitleInput,
     ) {
         self.title_requests.fetch_add(1, Ordering::AcqRel);
-        self.events.activity_changed();
+        (self.events.activity_changed)();
         let title_request = PendingTitle(Arc::clone(self));
         self.reactor.spawn(async move {
             let pending = title_request;
@@ -977,13 +977,13 @@ impl AgentHost {
 
 /// The tools of one turn: the agent's own (including the web tools) and the Runtime's.
 struct TurnTools<'a> {
-    host: &'a Arc<AgentHost>,
+    host: &'a Arc<Agent>,
     id: &'a UuidV4,
     control: &'a Control,
     source: UserSource,
     skills: Vec<catalog::Skill>,
-    runtime: RuntimeTools,
-    screen: tokio::sync::Mutex<Option<Box<dyn tools::ScreenLease>>>,
+    runtime: BackendTools,
+    screen: tokio::sync::Mutex<Option<Arc<crate::tools::screen::ScreenPermit>>>,
 }
 
 impl Tools for TurnTools<'_> {
@@ -1052,7 +1052,7 @@ impl Tools for TurnTools<'_> {
                     let mut screen = self.screen.lock().await;
                     if screen.is_none() {
                         let lease = tokio::select! {
-                            lease = self.runtime.port.acquire_screen() => lease,
+                            lease = self.runtime.backend.acquire_screen() => lease,
                             () = control.wait_stop() => return runner::cancelled_output(),
                         };
                         match lease {
@@ -1148,7 +1148,7 @@ impl TurnTools<'_> {
 }
 
 struct SessionEvents<'a> {
-    host: &'a AgentHost,
+    host: &'a Agent,
     id: &'a UuidV4,
     live: &'a Live,
 }
@@ -1164,7 +1164,7 @@ impl Events for SessionEvents<'_> {
                 json!({"kind": "tool_call", "call_id": id, "tool": name})
             }
         };
-        self.host.events.emit(Some(self.id), seq, "delta", payload);
+        (self.host.events.emit)(Some(self.id), seq, "delta", payload);
     }
 
     fn record(&self, record: &TranscriptRecord) {
@@ -1184,7 +1184,7 @@ impl Events for SessionEvents<'_> {
             "cause": error.failure.code(),
             "message": error.message,
         });
-        self.host.events.emit(Some(self.id), seq, "retry", payload);
+        (self.host.events.emit)(Some(self.id), seq, "retry", payload);
     }
 }
 
@@ -1240,12 +1240,12 @@ struct TitleInput {
     answer: String,
 }
 
-struct PendingTitle(Arc<AgentHost>);
+struct PendingTitle(Arc<Agent>);
 
 impl Drop for PendingTitle {
     fn drop(&mut self) {
         self.0.title_requests.fetch_sub(1, Ordering::AcqRel);
-        self.0.events.activity_changed();
+        (self.0.events.activity_changed)();
     }
 }
 
@@ -1355,13 +1355,13 @@ fn trim_title(text: &str) -> String {
 }
 
 struct RunSlotGuard {
-    host: Arc<AgentHost>,
+    host: Arc<Agent>,
     live: Arc<Live>,
     armed: bool,
 }
 
 impl RunSlotGuard {
-    fn new(host: Arc<AgentHost>, live: Arc<Live>) -> Self {
+    fn new(host: Arc<Agent>, live: Arc<Live>) -> Self {
         Self {
             host,
             live,

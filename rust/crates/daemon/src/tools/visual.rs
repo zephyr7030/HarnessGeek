@@ -18,7 +18,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::screen::ScreenQueue;
+use crate::tools::screen::ScreenQueue;
 
 const TTL_MS: u64 = 300_000;
 const OBSERVATION_LIMIT: usize = 32;

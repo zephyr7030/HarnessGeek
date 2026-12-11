@@ -1,18 +1,23 @@
-//! The agent subsystem as the daemon runs it: shared host state, configuration views,
+//! Shared agent state, configuration views, App requests,
 //! and module-level lifecycle hooks (architecture.md §4.3, §6).
 
+use crate::agent::backend::Backend;
 use crate::agent::catalog::{self, SkillSource};
 use crate::agent::catalog_edit::CatalogWrites;
+use crate::agent::files::list_directory;
+use crate::agent::images::upload_name;
+use crate::agent::message::{
+    FileListCursor, SESSION_IMAGE, SessionImageRequest, SessionNotification,
+    SessionNotificationKind,
+};
+use crate::agent::records::{RecordBody, TranscriptRecord, TurnEndStatus};
 use crate::agent::runner::{self, Control, HttpModel, SessionState};
 use crate::agent::sessions::app_view;
 use crate::agent::settings::{ConfigStore, Providers, Settings};
 use crate::agent::store::{SessionStore, Transcript};
-use crate::agent::tools::RuntimePort;
-use crate::agent::records::{RecordBody, TranscriptRecord, TurnEndStatus};
-use crate::agent::message::{SessionNotification, SessionNotificationKind};
-use crate::id::UuidV4;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -30,18 +35,13 @@ const MODEL_CATALOG: &str = "catalog/models.json";
 const MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 pub const DEFAULT_AGENT: &str = "geek";
 
-/// Where the App hears about runs. `seq` orders one session's events; global events use the
-/// host's own counter.
-pub trait EventPort: Send + Sync {
-    fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value);
-    fn notify(&self, _notice: SessionNotification) {}
-    fn activity_changed(&self) {}
-}
+/// Events emitted by the agent and consumed by the daemon's frontend link.
+type Emit = dyn Fn(Option<&UuidV4>, u64, &str, Value) + Send + Sync;
 
-/// Device facts the prompt needs, read by the daemon.
-pub trait DevicePort: Send + Sync {
-    fn fixed(&self) -> DeviceFacts;
-    fn turn(&self) -> TurnDeviceFacts;
+pub(crate) struct AgentEvents {
+    pub emit: Box<Emit>,
+    pub notify: Box<dyn Fn(SessionNotification) + Send + Sync>,
+    pub activity_changed: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -74,16 +74,17 @@ pub(crate) struct Live {
     pub(crate) running: Mutex<bool>,
 }
 
-pub struct AgentHost {
+pub(crate) struct Agent {
     pub(crate) base: PathBuf,
     pub(crate) module_root: PathBuf,
     pub(crate) version: String,
     pub(crate) sessions: SessionStore,
     pub(crate) config: ConfigStore,
     pub(crate) catalog_writes: Mutex<CatalogWrites>,
-    pub(crate) runtime_port: Arc<dyn RuntimePort>,
-    pub(crate) device: Arc<dyn DevicePort>,
-    pub(crate) events: Arc<dyn EventPort>,
+    pub(crate) backend: Backend,
+    pub(crate) device: fn() -> DeviceFacts,
+    pub(crate) turn_device: fn() -> TurnDeviceFacts,
+    pub(crate) events: AgentEvents,
     pub(crate) http: reqwest::Client,
     pub(crate) reactor: tokio::runtime::Runtime,
     pub(crate) slots: Arc<tokio::sync::Semaphore>,
@@ -92,14 +93,15 @@ pub struct AgentHost {
     pub(crate) title_requests: AtomicUsize,
 }
 
-impl AgentHost {
+impl Agent {
     pub fn new(
         base: &Path,
         module_root: &Path,
         version: &str,
-        runtime_port: Arc<dyn RuntimePort>,
-        device: Arc<dyn DevicePort>,
-        events: Arc<dyn EventPort>,
+        backend: Backend,
+        device: fn() -> DeviceFacts,
+        turn_device: fn() -> TurnDeviceFacts,
+        events: AgentEvents,
     ) -> Result<Arc<Self>, ToolError> {
         if let Err(error) = CatalogWrites::discard_interrupted_import(base) {
             eprintln!("harnessgeekd: cannot clear an interrupted skill import: {error}");
@@ -126,8 +128,9 @@ impl AgentHost {
             sessions: SessionStore::new(base),
             config: ConfigStore::new(base),
             catalog_writes: Mutex::default(),
-            runtime_port,
+            backend,
             device,
+            turn_device,
             events,
             http,
             reactor,
@@ -146,11 +149,13 @@ impl AgentHost {
     }
 
     /// Includes detached title generation, which must finish before idle exit.
+    #[cfg(unix)]
     pub fn keeps_daemon_active(&self) -> bool {
         self.busy() || self.title_requests.load(Ordering::Acquire) != 0
     }
 
     /// Appends the active Agent reasons keeping the daemon resident.
+    #[cfg(unix)]
     pub fn activity_reasons(&self, reasons: &mut Vec<&'static str>) {
         if self.busy() {
             reasons.push("agent_turn");
@@ -189,26 +194,6 @@ impl AgentHost {
             api_key: provider.api_key.clone(),
             spec: spec.clone(),
         }
-    }
-
-    /// The model that writes summaries: the configured summary model, else the session's.
-    /// Not used: the owner decided on 2026-12-02 that summaries use the session's own model and
-    /// the App offers no summary model. Kept, with `Settings::summary_model`, to offer it again.
-    #[allow(dead_code)]
-    fn summary_model(
-        &self,
-        settings: &Settings,
-        providers: &Providers,
-        session_model: &HttpModel,
-    ) -> HttpModel {
-        settings
-            .summary_model
-            .as_deref()
-            .and_then(|reference| providers.resolve(reference))
-            .map_or_else(
-                || session_model.clone(),
-                |(provider, spec)| self.http_model(provider, spec),
-            )
     }
 
     pub(crate) fn providers_view(&self) -> Result<Value, ToolError> {
@@ -315,7 +300,12 @@ impl AgentHost {
         let listed = self.reactor.block_on(async {
             tokio::time::timeout(
                 MODEL_LIST_TIMEOUT,
-                crate::agent::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
+                crate::agent::provider::models::list(
+                    &self.http,
+                    protocol,
+                    base_url.trim(),
+                    &api_key,
+                ),
             )
             .await
         });
@@ -325,7 +315,11 @@ impl AgentHost {
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 if let Some(catalog) = catalog {
-                    crate::agent::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
+                    crate::agent::provider::models::fill_from_catalog(
+                        &mut models,
+                        protocol,
+                        &catalog,
+                    );
                 }
                 for model in &mut models {
                     if let (Some(context), Some(output)) = (model.context_window, model.max_output)
@@ -374,8 +368,7 @@ impl AgentHost {
     }
 
     pub(crate) fn emit_record(&self, id: &UuidV4, record: &TranscriptRecord) {
-        self.events
-            .emit(Some(id), record.seq, "record", app_view(record));
+        (self.events.emit)(Some(id), record.seq, "record", app_view(record));
         let kind = match record.body {
             RecordBody::TurnEnd {
                 status: TurnEndStatus::Completed,
@@ -387,7 +380,7 @@ impl AgentHost {
             } => SessionNotificationKind::Failed,
             _ => return,
         };
-        self.events.notify(SessionNotification {
+        (self.events.notify)(SessionNotification {
             session_id: id.clone(),
             kind,
         });
@@ -399,7 +392,7 @@ impl AgentHost {
 
     pub fn emit_global(&self, event: &str, payload: Value) {
         let seq = self.global_seq.fetch_add(1, Ordering::AcqRel) + 1;
-        self.events.emit(None, seq, event, payload);
+        (self.events.emit)(None, seq, event, payload);
     }
 }
 
@@ -422,4 +415,155 @@ fn problem_view(problems: &[catalog::Problem]) -> Value {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Agent {
+    /// One App request. Unknown operations are `None`, for the daemon's own handler.
+    pub fn handle(
+        self: &Arc<Self>,
+        operation: &str,
+        payload: &Value,
+    ) -> Option<Result<Value, ToolError>> {
+        let text = |key: &str| payload[key].as_str().map(str::to_owned);
+        let id = || session_id(payload);
+        Some(match operation {
+            "sessions.list" => self.list(),
+            "sessions.create" => self
+                .create(text("agent"), text("model"), text("title"))
+                .map(|id| json!({"id": id})),
+            "sessions.rename" => id().and_then(|id| {
+                let title = text("title").ok_or_else(|| ToolError::invalid("title is missing"))?;
+                self.rename(&id, title)
+            }),
+            // A switch applies from the next turn; a turn waiting for an answer is not over, and
+            // its answer would run on the new choice (architecture.md §4.1).
+            "sessions.configure" => id().and_then(|id| {
+                let model = payload.get("model").map(|value| value.as_str());
+                self.configure(&id, payload["agent"].as_str(), model)
+            }),
+            "sessions.delete" => id().and_then(|id| self.delete(&id)),
+            "session.snapshot" => {
+                id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
+            }
+            "session.mark_read" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                self.mark_read(&id, seq)
+            }),
+            "session.record" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                self.record_for_app(&id, seq)
+            }),
+            SESSION_IMAGE => serde_json::from_value::<SessionImageRequest>(payload.clone())
+                .map_err(|_| ToolError::invalid("image request is invalid"))
+                .and_then(|request| self.session_image(request))
+                .map(|chunk| json!(chunk)),
+            // While a run is active a message is an interjection; if that turn has just ended,
+            // it opens the next turn (see spawn_run).
+            "chat.send" | "chat.interject" => id().and_then(|id| {
+                let message = text("text").ok_or_else(|| ToolError::invalid("text is missing"))?;
+                let attachments = payload["attachments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|name| {
+                        name.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| ToolError::invalid("an attachment name is invalid"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.send(&id, message, attachments)
+            }),
+            "attachments.begin" => id().and_then(|id| {
+                let name = text("name").ok_or_else(|| ToolError::invalid("name is missing"))?;
+                self.begin_upload(&id, &name, payload["image"] == true)
+            }),
+            "attachments.append" => id().and_then(|id| {
+                let upload = upload_name(payload)?;
+                let offset = payload["offset"]
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid("offset is missing"))?;
+                let data = payload["data"]
+                    .as_str()
+                    .and_then(|data| {
+                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+                            .ok()
+                    })
+                    .ok_or_else(|| ToolError::invalid("data is not base64"))?;
+                self.append_upload(&id, &upload, offset, &data)
+            }),
+            "attachments.finish" => id().and_then(|id| {
+                let upload = upload_name(payload)?;
+                self.finish_upload(&id, upload)
+            }),
+            "chat.stop" => id().and_then(|id| self.stop(&id)),
+            "chat.answer" => id().and_then(|id| {
+                let message = text("text").ok_or_else(|| ToolError::invalid("text is missing"))?;
+                self.answer(&id, message, text("call_id"))
+            }),
+            "chat.retry" => id().and_then(|id| self.resume(&id)),
+            "chat.edit" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .filter(|seq| *seq > 0)
+                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                let message = text("text").ok_or_else(|| ToolError::invalid("text is missing"))?;
+                self.edit(&id, seq, message)
+            }),
+            "chat.regenerate" => id().and_then(|id| {
+                let seq = payload["seq"]
+                    .as_u64()
+                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                self.regenerate(&id, seq, text("model"))
+            }),
+            "sessions.compact" => id().and_then(|id| self.compact(&id)),
+            // The defaults come along so the App can show them without defining its own.
+            "settings.get" => self.config.settings().map(|settings| {
+                let mut defaults = json!(Settings::default());
+                defaults["model_thinking_enabled"] =
+                    json!(crate::agent::settings::DEFAULT_THINKING_ENABLED);
+                json!({"settings": settings, "defaults": defaults})
+            }),
+            "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
+                .map_err(|_| ToolError::invalid("settings are invalid"))
+                .and_then(|settings| self.config.save_settings(&settings))
+                .map(|()| json!({"saved": true})),
+            "providers.get" => self.providers_view(),
+            "providers.set" => self.set_providers(payload),
+            "providers.models" => self.list_models(payload),
+            "agents.list" => Ok(self.agents_view()),
+            "storage.usage" => self.storage_usage(),
+            "storage.clear" => payload["kind"]
+                .as_str()
+                .ok_or_else(|| ToolError::invalid("kind is required"))
+                .and_then(|kind| self.storage_clear(kind)),
+            "skills.list" => self.skills_view(),
+            "files.list" => text("path")
+                .ok_or_else(|| ToolError::invalid("path is missing"))
+                .and_then(|path| {
+                    let after =
+                        serde_json::from_value::<Option<FileListCursor>>(payload["after"].clone())
+                            .map_err(|_| ToolError::invalid("invalid file list cursor"))?;
+                    list_directory(Path::new(&path), after)
+                }),
+            _ => {
+                return lock(&self.catalog_writes).handle(
+                    &self.base,
+                    &self.module_root,
+                    operation,
+                    payload,
+                );
+            }
+        })
+    }
+}
+
+fn session_id(payload: &Value) -> Result<UuidV4, ToolError> {
+    payload["id"]
+        .as_str()
+        .and_then(|id| UuidV4::parse(id).ok())
+        .ok_or_else(|| ToolError::invalid("session id is missing or invalid"))
 }

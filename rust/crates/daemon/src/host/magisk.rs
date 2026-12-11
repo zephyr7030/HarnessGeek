@@ -34,7 +34,7 @@ pub(crate) struct MagiskHost {
 pub(crate) struct HostServices {
     pub recycle: Arc<Recycle>,
     pub alarm: Arc<AlarmDelivery>,
-    pub agent: std::sync::Weak<crate::agent::host::AgentHost>,
+    pub agent: std::sync::Weak<crate::agent::Agent>,
 }
 
 impl MagiskHost {
@@ -187,7 +187,7 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
 }
 
 /// Starts an automation's agent step on the agent host.
-fn start_agent(agent: std::sync::Weak<crate::agent::host::AgentHost>) -> Box<crate::tools::StartAgent> {
+fn start_agent(agent: std::sync::Weak<crate::agent::Agent>) -> Box<crate::tools::StartAgent> {
     Box::new(move |name, prompt| {
         agent
             .upgrade()

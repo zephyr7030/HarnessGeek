@@ -8,29 +8,35 @@ use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
-    time::{Duration, SystemTime},
 };
+
+#[cfg(any(unix, test))]
+use std::{io::Read, time::{Duration, SystemTime}};
 
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
 const DERIVED: &str = "summary.json";
 const BLOBS: &str = "blobs";
+#[cfg(any(unix, test))]
 const IMAGE_CHUNK_BYTES: u64 = 512 * 1024;
+#[cfg(any(unix, test))]
 const SCREENSHOT_FORMATS: [(&str, &str); 3] = [
     ("image/png", "png"),
     ("image/jpeg", "jpg"),
     ("image/webp", "webp"),
 ];
 
+#[cfg(any(unix, test))]
 pub(crate) fn screenshot_extension(mime: &str) -> Option<&'static str> {
     SCREENSHOT_FORMATS
         .iter()
         .find_map(|&(format, extension)| (format == mime).then_some(extension))
 }
 
+#[cfg(any(unix, test))]
 pub(crate) fn is_screenshot_blob(name: &str) -> bool {
     let Some((stem, extension)) = name.split_once('.') else {
         return false;
@@ -277,6 +283,7 @@ impl SessionStore {
     }
 
     /// Only the blob is removed. The transcript still describes the observation.
+    #[cfg(any(unix, test))]
     pub(crate) fn expire_screenshots(
         &self,
         id: &UuidV4,
@@ -292,6 +299,7 @@ impl SessionStore {
         })
     }
 
+    #[cfg(any(unix, test))]
     pub(crate) fn next_screenshot_expiry(
         &self,
         retention: Duration,
@@ -308,6 +316,7 @@ impl SessionStore {
         Ok(earliest)
     }
 
+    #[cfg(any(unix, test))]
     fn visit_screenshots(
         &self,
         id: &UuidV4,
@@ -340,6 +349,7 @@ impl SessionStore {
     }
 
     /// Reads a chunk of an image whose name was validated by the caller against the transcript.
+    #[cfg(any(unix, test))]
     pub(crate) fn read_image(
         &self,
         id: &UuidV4,

@@ -1,6 +1,6 @@
 //! Session images, attachment uploads, and blob resolution for model input.
 
-use crate::agent::host::{AgentHost, lock};
+use crate::agent::state::{Agent, lock};
 use crate::agent::provider::Part;
 use crate::agent::store::is_screenshot_blob;
 use crate::agent::message::{SessionImageChunk, SessionImageRequest};
@@ -19,7 +19,7 @@ const UPLOAD_PREFIX: &str = "att-";
 /// An upload the user sent as an image (scaled by the App): the model sees it.
 const IMAGE_UPLOAD_PREFIX: &str = "img-";
 
-impl AgentHost {
+impl Agent {
     pub(crate) fn session_image(
         &self,
         request: SessionImageRequest,

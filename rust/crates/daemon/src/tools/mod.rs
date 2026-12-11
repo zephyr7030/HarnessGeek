@@ -24,6 +24,9 @@ pub(crate) mod visual;
 pub mod error;
 pub mod payload;
 pub mod schema;
+#[cfg(any(unix, test))]
+#[path = "visual/screen.rs"]
+pub(crate) mod screen;
 #[path = "android/types.rs"]
 pub mod android_types;
 #[path = "automation/types.rs"]
@@ -130,8 +133,9 @@ impl Tools {
         })
     }
 
-    pub(crate) fn base(&self) -> &std::path::Path {
-        &self.base
+    pub(crate) fn read_image(&self, image: &str) -> Result<(Vec<u8>, String), ToolError> {
+        let (bytes, mime) = artifacts::read(&self.base, image)?;
+        Ok((bytes, mime.to_owned()))
     }
 
     /// Why this keeps the daemon awake: a task is running or a run was asked for.

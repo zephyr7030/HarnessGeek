@@ -4,7 +4,7 @@
 
 use crate::{
     ModuleIdentity, ModuleObservation, build_identity,
-    host::device_facts::AndroidDevice,
+    host::device_facts,
     host::link::server::{self as frontend, Handler, Pusher, error_payload},
     host::magisk::{MagiskHost, VERSION_CODE, observe_module},
     host::recycle::Recycle,
@@ -16,8 +16,7 @@ use crate::{
     host::wake_lock::WakeLock,
 };
 use crate::agent::{
-    host::{AgentHost, EventPort},
-    tools::{RuntimePort, ToolCallError},
+    Agent, AgentEvents, backend::Backend,
 };
 use chrono::{SecondsFormat, Utc};
 use common::{
@@ -27,8 +26,7 @@ use common::{
 };
 use crate::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
 use crate::host::envelope::{PublicRequest, PublicResponse, ToolInput};
-use crate::agent::message::SessionNotification;
-use crate::id::{UuidV4, UuidV4 as RequestId};
+use crate::id::UuidV4 as RequestId;
 use crate::error::ErrorCode;
 use crate::tools::error::PublicError;
 use crate::tools::schema as tool_schema;
@@ -49,7 +47,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -65,14 +63,8 @@ const FILE_EXPIRY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
 const ACTIVATION_DELAYS_SECONDS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 
-pub fn main() -> ExitCode {
-    // Magisk starts services with umask 0; everything this daemon creates is its own alone.
-    unsafe { libc::umask(0o077) };
-    let arguments = std::env::args().collect::<Vec<_>>();
-    if arguments.get(1).map(String::as_str) == Some("guard") {
-        return crate::platform::guard::main(&arguments[2..]);
-    }
-    if std::env::args().nth(1).as_deref() == Some("--grant-frontend-notifications") {
+pub fn main(argument: Option<&str>) -> ExitCode {
+    if argument == Some("--grant-frontend-notifications") {
         return match grant_frontend_permission(build_identity()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -127,7 +119,7 @@ struct Daemon {
     host: Mutex<HostSlot>,
     frontend_connected: AtomicBool,
     pusher: Arc<Pusher>,
-    agent: OnceLock<Arc<AgentHost>>,
+    agent: OnceLock<Arc<Agent>>,
     update: OnceLock<Arc<Updater>>,
 }
 
@@ -220,19 +212,41 @@ impl Daemon {
                 None => Ok(false),
             }
         });
-        let agent = AgentHost::new(
+        let backend = Backend::new(
+            {
+                let daemon = Arc::downgrade(&self);
+                move || daemon
+                    .upgrade()
+                    .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "the daemon has ended"))?
+                    .tools()
+            },
+            move |input| browser_search(&frontend, input),
+        );
+        let agent = Agent::new(
             &self.base,
             &self.module_root,
             env!("CARGO_PKG_VERSION"),
-            Arc::new(DaemonRuntime {
-                daemon: Arc::downgrade(&self),
-                frontend,
-            }),
-            Arc::new(AndroidDevice),
-            Arc::new(LinkEvents {
-                pusher: Arc::clone(&self.pusher),
-                notices,
-            }),
+            backend,
+            device_facts::fixed,
+            device_facts::turn,
+            AgentEvents {
+                emit: {
+                    let pusher = Arc::clone(&self.pusher);
+                    Box::new(move |session, seq, event, payload| {
+                        if matches!(event, "sessions_changed" | "session_blobs_changed" | "settings_changed")
+                            || (event == "record" && payload["body"]["kind"] == "tool_result")
+                        {
+                            pusher.lifecycle_changed();
+                        }
+                        pusher.push(session, seq, event, payload);
+                    })
+                },
+                notify: Box::new(move |notice| notices.enqueue(notice)),
+                activity_changed: {
+                    let pusher = Arc::clone(&self.pusher);
+                    Box::new(move || pusher.lifecycle_changed())
+                },
+            },
         )?;
         let _ = self.agent.set(Arc::clone(&agent));
         let updated = Arc::downgrade(&self);
@@ -357,7 +371,7 @@ impl Daemon {
         (revision, snapshot, grace)
     }
 
-    fn refresh_file_expiry(&self, agent: &AgentHost) -> Option<SystemTime> {
+    fn refresh_file_expiry(&self, agent: &Agent) -> Option<SystemTime> {
         let now = SystemTime::now();
         let next_screenshot = (|| -> Result<Option<SystemTime>, ToolError> {
             let next = agent.next_screenshot_expiry()?;
@@ -935,96 +949,20 @@ impl IdlePeriod {
     }
 }
 
-/// Creates the daemon's root-only state directory and, on first start, a store this host owns.
-/// The Runtime as the agent reaches it; it follows the host across reactivations.
-struct DaemonRuntime {
-    daemon: Weak<Daemon>,
-    frontend: Arc<ReverseFrontend>,
-}
-
-impl DaemonRuntime {
-    fn daemon(&self) -> Result<Arc<Daemon>, ToolError> {
-        self.daemon
-            .upgrade()
-            .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "the daemon has ended"))
-    }
-}
-
-struct AgentScreenLease(Arc<crate::screen::ScreenPermit>);
-
-impl crate::agent::tools::ScreenLease for AgentScreenLease {
-    fn id(&self) -> &UuidV4 {
-        self.0.id()
-    }
-}
-
-impl RuntimePort for DaemonRuntime {
-    fn acquire_screen(
-        &self,
-    ) -> crate::agent::runner::BoxFuture<'_, Result<Option<Box<dyn crate::agent::tools::ScreenLease>>, ToolError>>
-    {
-        Box::pin(async move {
-            let tools = self.daemon()?.tools()?;
-            Ok(Some(Box::new(AgentScreenLease(
-                tools.screen.input.hold().await?,
-            )) as Box<dyn crate::agent::tools::ScreenLease>))
+fn browser_search(frontend: &ReverseFrontend, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
+    let _activity = frontend.reserve_activity().ok_or_else(|| {
+        ToolError::new(
+            ErrorCode::CapabilityUnavailable,
+            "daemon is ending its idle instance",
+        )
+    })?;
+    frontend
+        .request(WEB_SEARCH_OPERATION, input, FRONTEND_SEARCH_TIMEOUT, || {
+            Ok(true)
+        })?
+        .ok_or_else(|| {
+            ToolError::new(ErrorCode::InternalError, "browser search did not start")
         })
-    }
-
-    fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
-        self.daemon().and_then(|daemon| daemon.tools())
-            .map_err(ToolCallError::Host)?
-            .call(tool, action, input)
-            .map_err(ToolCallError::Tool)
-    }
-
-    fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), ToolError> {
-        let tools = self.daemon()?.tools()?;
-        let (bytes, mime) = tools::artifacts::read(tools.base(), image_ref)?;
-        Ok((bytes, mime.to_owned()))
-    }
-
-    fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
-        let _activity = self.frontend.reserve_activity().ok_or_else(|| {
-            ToolError::new(
-                ErrorCode::CapabilityUnavailable,
-                "daemon is ending its idle instance",
-            )
-        })?;
-        self.frontend
-            .request(WEB_SEARCH_OPERATION, input, FRONTEND_SEARCH_TIMEOUT, || {
-                Ok(true)
-            })?
-            .ok_or_else(|| {
-                ToolError::new(ErrorCode::InternalError, "browser search did not start")
-            })
-    }
-}
-
-struct LinkEvents {
-    pusher: Arc<Pusher>,
-    notices: NoticeQueue,
-}
-
-impl EventPort for LinkEvents {
-    fn emit(&self, session: Option<&UuidV4>, seq: u64, event: &str, payload: Value) {
-        if matches!(
-            event,
-            "sessions_changed" | "session_blobs_changed" | "settings_changed"
-        ) || (event == "record" && payload["body"]["kind"] == "tool_result")
-        {
-            self.activity_changed();
-        }
-        self.pusher.push(session, seq, event, payload);
-    }
-
-    fn activity_changed(&self) {
-        self.pusher.lifecycle_changed();
-    }
-
-    fn notify(&self, notice: SessionNotification) {
-        self.notices.enqueue(notice);
-    }
 }
 
 fn initialize_store(base: &Path) -> Result<(), ToolError> {

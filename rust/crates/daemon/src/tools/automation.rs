@@ -731,7 +731,7 @@ struct Run<'a> {
     automation_id: &'a str,
     execution_id: &'a str,
     started: Instant,
-    screen: Option<Arc<crate::screen::ScreenPermit>>,
+    screen: Option<Arc<crate::tools::screen::ScreenPermit>>,
 }
 
 fn cancelled() -> ToolError {
@@ -962,7 +962,7 @@ impl Run<'_> {
     }
 
     /// Waits for the screen until the run is cancelled or out of budget.
-    fn hold_screen(&self) -> Result<Arc<crate::screen::ScreenPermit>, ToolError> {
+    fn hold_screen(&self) -> Result<Arc<crate::tools::screen::ScreenPermit>, ToolError> {
         let permit = self.tools.automations.reactor.block_on(async {
             tokio::select! {
                 biased;

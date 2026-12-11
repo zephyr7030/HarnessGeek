@@ -1,58 +1,54 @@
 //! What the agent's prompt says about this device (agent.md §2.1), read as root.
 
+use crate::agent::{DeviceFacts, TurnDeviceFacts};
 use crate::platform::helper::fixed_property;
-use crate::agent::host::{DeviceFacts, DevicePort, TurnDeviceFacts};
 use std::{fs, path::Path, process::Command};
 
-pub struct AndroidDevice;
-
-impl DevicePort for AndroidDevice {
-    fn fixed(&self) -> DeviceFacts {
-        let property = |name: &str| fixed_property(name).unwrap_or_default();
-        DeviceFacts {
-            device: format!(
-                "{} {}",
-                property("ro.product.manufacturer"),
-                property("ro.product.model")
-            )
-            .trim()
-            .to_owned(),
-            android: format!(
-                "{} (SDK {})",
-                property("ro.build.version.release"),
-                property("ro.build.version.sdk")
-            ),
-            system: system_build(|name| fixed_property(name).ok()),
-            root_manager: root_manager().to_owned(),
-            timezone: timezone(),
-        }
+pub(crate) fn fixed() -> DeviceFacts {
+    let property = |name: &str| fixed_property(name).unwrap_or_default();
+    DeviceFacts {
+        device: format!(
+            "{} {}",
+            property("ro.product.manufacturer"),
+            property("ro.product.model")
+        )
+        .trim()
+        .to_owned(),
+        android: format!(
+            "{} (SDK {})",
+            property("ro.build.version.release"),
+            property("ro.build.version.sdk")
+        ),
+        system: system_build(|name| fixed_property(name).ok()),
+        root_manager: root_manager().to_owned(),
+        timezone: timezone(),
     }
+}
 
-    fn turn(&self) -> TurnDeviceFacts {
-        let now = chrono::Utc::now();
-        let time = match timezone().parse::<chrono_tz::Tz>() {
-            Ok(zone) => now
-                .with_timezone(&zone)
-                .format("%Y-%m-%d %H:%M %:z")
-                .to_string(),
-            Err(_) => now.format("%Y-%m-%d %H:%M UTC").to_string(),
-        };
-        let window = Command::new("/system/bin/dumpsys")
-            .args(["-t", "2", "window"])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-            .unwrap_or_default();
-        let (foreground_app, screen) = window_state(&window);
-        TurnDeviceFacts {
-            time,
-            foreground_app,
-            screen,
-            battery: battery(),
-            free_data: free_space(Path::new("/data")),
-            network: network(),
-        }
+pub(crate) fn turn() -> TurnDeviceFacts {
+    let now = chrono::Utc::now();
+    let time = match timezone().parse::<chrono_tz::Tz>() {
+        Ok(zone) => now
+            .with_timezone(&zone)
+            .format("%Y-%m-%d %H:%M %:z")
+            .to_string(),
+        Err(_) => now.format("%Y-%m-%d %H:%M UTC").to_string(),
+    };
+    let window = Command::new("/system/bin/dumpsys")
+        .args(["-t", "2", "window"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default();
+    let (foreground_app, screen) = window_state(&window);
+    TurnDeviceFacts {
+        time,
+        foreground_app,
+        screen,
+        battery: battery(),
+        free_data: free_space(Path::new("/data")),
+        network: network(),
     }
 }
 
@@ -84,7 +80,9 @@ fn window_state(dump: &str) -> (Option<String>, Option<String>) {
     };
     let foreground = dump.lines().find_map(|line| {
         let record = line.split("mFocusedApp=ActivityRecord{").nth(1)?;
-        let component = record.split_whitespace().find(|token| token.contains('/'))?;
+        let component = record
+            .split_whitespace()
+            .find(|token| token.contains('/'))?;
         component.split('/').next().map(str::to_owned)
     });
     let screen = value("mAwake=").map(|awake| {

@@ -19,9 +19,6 @@ pub mod platform;
 
 mod tls;
 pub mod tools;
-#[cfg(any(unix, test))]
-#[path = "tools/visual/screen.rs"]
-mod screen;
 
 pub use host::link::LINK_PROTOCOL_VERSION as PROTOCOL_VERSION;
 

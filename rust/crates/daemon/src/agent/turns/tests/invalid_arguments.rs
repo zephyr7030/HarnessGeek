@@ -1,8 +1,8 @@
 use super::*;
-use crate::agent::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
+use crate::agent::state::AgentEvents;
 use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
 use crate::agent::store::Transcript;
-use crate::agent::tools::{RuntimePort, ToolCallError};
+use crate::agent::backend::{Backend, TestBackend, ToolCallError};
 use crate::tools::schema as tool_schema;
 use std::{
     collections::BTreeSet,
@@ -192,7 +192,7 @@ struct ValidationPort {
     decoded: AtomicUsize,
 }
 
-impl RuntimePort for ValidationPort {
+impl TestBackend for ValidationPort {
     fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
         self.submitted.fetch_add(1, Ordering::Relaxed);
         let error = tool_schema::decode_tool_call(tool, action, input)
@@ -208,23 +208,9 @@ impl RuntimePort for ValidationPort {
 
 struct NoEvents;
 
-impl EventPort for NoEvents {
-    fn emit(&self, _: Option<&UuidV4>, _: u64, _: &str, _: Value) {}
-}
-
 impl Events for NoEvents {
     fn delta(&self, _: &StreamEvent<'_>) {}
     fn record(&self, _: &TranscriptRecord) {}
-}
-
-impl DevicePort for NoEvents {
-    fn fixed(&self) -> DeviceFacts {
-        unreachable!()
-    }
-
-    fn turn(&self) -> TurnDeviceFacts {
-        unreachable!()
-    }
 }
 
 struct TestDir(PathBuf);
@@ -288,13 +274,18 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         )
         .unwrap();
     let transcript = Mutex::new(transcript);
-    let host = AgentHost::new(
+    let host = Agent::new(
         &dir.0,
         &dir.0,
         "test",
-        port.clone(),
-        Arc::new(NoEvents),
-        Arc::new(NoEvents),
+        Backend::Fake(port.clone()),
+        || unreachable!(),
+        || unreachable!(),
+        AgentEvents {
+            emit: Box::new(|_, _, _, _| {}),
+            notify: Box::new(|_| {}),
+            activity_changed: Box::new(|| {}),
+        },
     )
     .unwrap();
     let model = ModelProbe {
@@ -324,8 +315,8 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         control: &control,
         source: UserSource::User,
         skills: Vec::new(),
-        runtime: RuntimeTools {
-            port: port.clone(),
+        runtime: BackendTools {
+            backend: Backend::Fake(port.clone()),
             blobs: dir.0.clone(),
             foreground_wait: Duration::ZERO,
             workspace: None,

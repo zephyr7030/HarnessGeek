@@ -1,6 +1,6 @@
 //! Session lifecycle, metadata, snapshots, storage usage, and screenshot expiry.
 
-use crate::agent::host::{AgentHost, DEFAULT_AGENT, Live, lock};
+use crate::agent::state::{Agent, DEFAULT_AGENT, Live, lock};
 use crate::agent::images::{is_upload, is_upload_name};
 use crate::agent::runner::{self, SessionState};
 use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
@@ -25,7 +25,7 @@ const SNAPSHOT_PAGE_BYTES: usize = 1024 * 1024;
 /// Tool output longer than this reaches the App as a preview; `session.record` reads it whole.
 const APP_OUTPUT_PREVIEW: usize = 4096;
 
-impl AgentHost {
+impl Agent {
     /// Every session. One that is not open is read without being kept; one that cannot be
     /// read is listed with its reason instead of failing the list.
     pub(crate) fn list(&self) -> Result<Value, ToolError> {
