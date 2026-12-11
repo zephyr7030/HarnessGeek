@@ -238,7 +238,7 @@ impl ConfigStore {
 
     fn read<T: Default + serde::de::DeserializeOwned>(&self, name: &str) -> Result<T, DomainError> {
         let path = self.config.join(name);
-        match persistence::read_optional_json(&path) {
+        match crate::store::read_json(&path) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => Ok(T::default()),
             Err(_) => Err(DomainError::new(
@@ -249,8 +249,8 @@ impl ConfigStore {
     }
 
     fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), DomainError> {
-        persistence::create_canonical_directory(&self.base, &self.config)?;
-        persistence::atomic_replace_json(&self.config, name, value)
+        crate::store::create_directory(&self.base, &self.config)?;
+        crate::store::write_json(&self.config.join(name), value)
     }
 }
 

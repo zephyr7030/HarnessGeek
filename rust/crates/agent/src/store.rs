@@ -104,13 +104,13 @@ impl SessionStore {
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
             .map_err(|_| DomainError::new(ErrorCode::InternalError, "session id is invalid"))?;
         let directory = self.directory(&id);
-        persistence::create_canonical_directory(&self.base, &directory.join(BLOBS))?;
-        persistence::atomic_replace_json(&directory, META, meta)?;
+        create_directory(&self.base, &directory.join(BLOBS))?;
+        write_json(&directory.join(META), meta)?;
         Ok(id)
     }
 
     pub fn meta(&self, id: &UuidV4) -> Result<SessionMeta, DomainError> {
-        persistence::read_optional_json(&self.directory(id).join(META))?
+        read_json(&self.directory(id).join(META))?
             .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "session does not exist"))
     }
 
@@ -134,7 +134,7 @@ impl SessionStore {
         if !change(&mut meta) {
             return Ok(false);
         }
-        persistence::atomic_replace_json(&self.directory(id), META, &meta)?;
+        write_json(&self.directory(id).join(META), &meta)?;
         Ok(true)
     }
 
@@ -221,7 +221,7 @@ impl SessionStore {
             Err(error) => Err(io_error("cannot read transcript", &error)),
         };
         // A cache that does not read is derived again and replaced, like a stale one.
-        if let Ok(Some(cached)) = persistence::read_optional_json::<Derived<T>>(&directory.join(DERIVED))
+        if let Ok(Some(cached)) = read_json::<Derived<T>>(&directory.join(DERIVED))
             && cached.transcript_len == transcript_len()?
         {
             return Ok(cached.value);
@@ -235,9 +235,8 @@ impl SessionStore {
         let transcript_len = transcript_len()?;
         let value = derive(&self.read_records(id)?);
         if directory.join(META).is_file() {
-            persistence::atomic_replace_json(
-                &directory,
-                DERIVED,
+            write_json(
+                &directory.join(DERIVED),
                 &Derived {
                     transcript_len,
                     value: &value,
@@ -527,6 +526,38 @@ pub fn effective(records: &[TranscriptRecord]) -> Vec<&TranscriptRecord> {
         }
     }
     kept
+}
+
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, DomainError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(file_error("cannot read storage file", path, &error)),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| DomainError::new(ErrorCode::IoError, "canonical JSON is corrupt"))
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), DomainError> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|_| DomainError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
+    write_bytes(path, &bytes)
+}
+
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
+    common::atomic_write(path, bytes).map_err(|error| file_error("cannot write storage file", path, &error))
+}
+
+pub(crate) fn create_directory(root: &Path, directory: &Path) -> Result<(), DomainError> {
+    common::create_private_directory(root, directory)
+        .map_err(|error| file_error("cannot create storage directory", directory, &error))
+}
+
+fn file_error(reason: &'static str, path: &Path, error: &std::io::Error) -> DomainError {
+    let mut failure = io_error(reason, error);
+    failure.peer_reason = Some(path.display().to_string());
+    failure
 }
 
 fn io_error(reason: &'static str, error: &std::io::Error) -> DomainError {

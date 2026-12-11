@@ -9,6 +9,9 @@ mod android;
 #[cfg(unix)]
 mod guard;
 #[cfg(unix)]
+#[path = "platform/tls.rs"]
+mod tls;
+#[cfg(unix)]
 mod tools;
 #[cfg(any(unix, test))]
 #[path = "tools/visual/screen.rs"]

@@ -241,7 +241,7 @@ fn save_agent(
         ));
     }
     ensure_directory(base, user_files)?;
-    persistence::atomic_replace_bytes(user_files, &file_name, input.text.as_bytes())?;
+    crate::store::write_bytes(&user_files.join(&file_name), input.text.as_bytes())?;
     Ok(json!({"name": agent.name}))
 }
 
@@ -409,7 +409,7 @@ fn ensure_directory(base: &Path, directory: &Path) -> Result<(), DomainError> {
     for component in relative.components() {
         let next = parent.join(component);
         if !file_exists(&next)? {
-            persistence::create_canonical_directory(&parent, &next)?;
+            crate::store::create_directory(&parent, &next)?;
         }
         check_directory(&next)?;
         parent = next;

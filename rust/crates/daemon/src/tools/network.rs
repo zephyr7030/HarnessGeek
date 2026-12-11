@@ -24,7 +24,6 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -297,7 +296,7 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
                     let remote_ip = peer_ip(&socket);
                     let _ = socket.set_read_timeout(Some(budget));
                     let _ = socket.set_write_timeout(Some(budget));
-                    let connection = rustls::ClientConnection::new(tls_config(), target)
+                    let connection = rustls::ClientConnection::new(crate::tls::client_config(), target)
                         .map_err(|_| invalid())?;
                     let mut stream = rustls::StreamOwned::new(connection, socket);
                     match stream.conn.complete_io(&mut stream.sock) {
@@ -350,20 +349,6 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
     };
     serde_json::to_value(result)
         .map_err(|_| DomainError::new(ErrorCode::InternalError, "network result encoding failed"))
-}
-
-/// The one TLS policy: the pinned `ring` provider and the static Mozilla roots, no client
-/// authentication and no bypass. The device's own and user CAs do not apply, and revocation is
-/// not checked.
-pub(super) fn tls_config() -> Arc<rustls::ClientConfig> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    )
 }
 
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ()> {

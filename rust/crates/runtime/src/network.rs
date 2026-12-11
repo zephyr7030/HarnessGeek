@@ -2623,26 +2623,6 @@ fn encoded_fits(value: &impl serde::Serialize) -> bool {
     })
 }
 
-/// S-NET-002's single pinned Rustls configuration: the pinned `ring` provider, the pinned
-/// WebPKI root store, no client authentication and no verification bypass. Both Runtime
-/// hosts use this one definition, so a host never builds a second TLS policy.
-///
-/// The root store is the static Mozilla set compiled into the pinned dependency: it moves only
-/// with a dependency update, and it never reads the device's system store, so Android
-/// enterprise or user-installed CAs do not apply here. No CRL or OCSP source is configured
-/// either, so revocation is not checked. Enterprise TLS inspection is therefore a separate
-/// product capability with its own auditable trust source, never a per-tool exception here.
-pub fn network_tls_client_config() -> Arc<rustls::ClientConfig> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    )
-}
-
 /// R-NET-009 keeps a performed probe `completed` even when the remote answer is negative,
 /// so only a probe that could not be started at all is a structured error. These three
 /// probes are the one implementation both host ports call from their own process, which is
@@ -2714,7 +2694,7 @@ pub fn network_tls_probe(
             let remote_ip = peer_ip(&socket);
             let _ = socket.set_read_timeout(Some(timeout));
             let _ = socket.set_write_timeout(Some(timeout));
-            let connection = rustls::ClientConnection::new(network_tls_client_config(), target)
+            let connection = rustls::ClientConnection::new(crate::network_tls_client_config(), target)
                 .map_err(|_| DomainError::invalid("network.diagnose tls server name is invalid"))?;
             let mut stream = rustls::StreamOwned::new(connection, socket);
             match stream.conn.complete_io(&mut stream.sock) {

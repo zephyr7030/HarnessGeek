@@ -105,13 +105,13 @@ pub enum StopReason {
     Other(String),
 }
 
-/// The one HTTP client for model requests, on the Runtime's pinned TLS configuration.
+/// The HTTP client for model requests, using the device's pinned TLS configuration.
 pub fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(STREAM_IDLE_TIMEOUT)
-        .tls_backend_preconfigured(runtime::network_tls_client_config().as_ref().clone())
+        .tls_backend_preconfigured(crate::tls::client_config().as_ref().clone())
         .build()
         .map_err(|error| format!("cannot build the HTTP client: {error}"))
 }

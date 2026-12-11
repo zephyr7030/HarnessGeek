@@ -7,8 +7,8 @@ use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
 use contract::{
-    ErrorCode, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4, WebSearchInput,
-    WebSearchResult, tool_schema,
+    ErrorCode, MAX_FRAME_BYTES, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4,
+    WebSearchInput, WebSearchResult, tool_schema,
 };
 use domain::DomainError;
 use serde_json::{Map, Value, json};
@@ -441,7 +441,7 @@ impl RuntimeTools {
         let size = serde_json::to_vec(&input)
             .map_err(|error| error.to_string())?
             .len();
-        if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > runtime::UI_ENVELOPE_LIMIT_BYTES
+        if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > MAX_FRAME_BYTES as usize
         {
             return Err(json!(PublicError::new(ErrorCode::ResourceLimit, "contract.request"))
                 .to_string());
@@ -1496,10 +1496,10 @@ mod tests {
             "payload": {"tool": "command", "action": "run", "input": input},
         });
         let input_overhead = old_request(&json!({"command": "\n"})).to_string().len();
-        let padding = "x".repeat(runtime::UI_ENVELOPE_LIMIT_BYTES - input_overhead);
+        let padding = "x".repeat(MAX_FRAME_BYTES as usize - input_overhead);
         let at_limit = json!({"command": format!("{padding}\n")});
         let over_limit = json!({"command": format!("{padding}\n!")});
-        assert_eq!(old_request(&at_limit).to_string().len(), runtime::UI_ENVELOPE_LIMIT_BYTES);
+        assert_eq!(old_request(&at_limit).to_string().len(), MAX_FRAME_BYTES as usize);
         assert!(tools.request("command", "run", at_limit).await.is_ok());
         let error = tools.request("command", "run", over_limit).await.unwrap_err();
         assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "RESOURCE_LIMIT");

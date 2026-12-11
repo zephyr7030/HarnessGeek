@@ -377,29 +377,10 @@ fn without_nulls(mut value: Value) -> Value {
 
 /// Writes `bytes` to `path` through a synced sibling renamed over it, creating its directory.
 pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), DomainError> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let failed = |error| DomainError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
     let directory = path.parent().ok_or_else(|| {
         DomainError::new(ErrorCode::InternalError, "a daemon file has no directory")
     })?;
     std::fs::create_dir_all(directory).map_err(failed)?;
-    let temporary = directory.join(format!(
-        ".{}.tmp",
-        path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(bytes).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .and_then(|()| std::fs::File::open(directory)?.sync_all());
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(failed(error));
-    }
-    Ok(())
+    common::atomic_write(path, bytes).map_err(failed)
 }

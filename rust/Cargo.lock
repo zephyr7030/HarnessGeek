@@ -7,17 +7,18 @@ name = "agent"
 version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
+ "common",
  "contract",
  "domain",
  "htmd",
- "persistence",
  "reqwest",
- "runtime",
+ "rustls",
  "serde",
  "serde_json",
  "similar",
  "tokio",
  "uuid",
+ "webpki-roots",
  "yaml_serde",
 ]
 

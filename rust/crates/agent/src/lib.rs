@@ -17,5 +17,7 @@ pub mod runner;
 mod sessions;
 pub mod settings;
 pub mod store;
+#[path = "../../daemon/src/platform/tls.rs"]
+mod tls;
 pub mod tools;
 mod turns;

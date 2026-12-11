@@ -16,6 +16,8 @@ mod network;
 mod output_files;
 mod ports;
 mod state;
+#[path = "../../daemon/src/platform/tls.rs"]
+mod tls;
 mod tool_catalog;
 mod vertical;
 mod visual;
@@ -37,6 +39,7 @@ pub use network::*;
 pub use output_files::{OUTPUT_FILE_LIFETIME, OutputFiles, OutputKind, read_regular_file};
 pub use ports::*;
 pub use state::*;
+pub use tls::client_config as network_tls_client_config;
 pub use tool_catalog::*;
 pub use vertical::*;
 pub use visual::*;

@@ -816,7 +816,7 @@ async fn fetch(
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_millis(timeout_ms))
-        .tls_backend_preconfigured(super::network::tls_config().as_ref().clone())
+        .tls_backend_preconfigured(crate::tls::client_config().as_ref().clone())
         .build()
         .map_err(transport)?;
     let mut redirects = 0;

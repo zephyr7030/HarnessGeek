@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 mod daemon_lifecycle;
+mod files;
 mod module_identity;
 
 pub use daemon_lifecycle::*;
+pub use files::*;
 pub use module_identity::*;
