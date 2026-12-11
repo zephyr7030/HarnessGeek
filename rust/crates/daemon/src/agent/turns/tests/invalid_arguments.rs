@@ -3,7 +3,7 @@ use crate::agent::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
 use crate::agent::store::Transcript;
 use crate::agent::tools::{RuntimePort, ToolCallError};
-use contract::tool_schema;
+use crate::tools::schema as tool_schema;
 use std::{
     collections::BTreeSet,
     fs,
@@ -125,10 +125,10 @@ fn invalid_inputs() -> Vec<(&'static str, &'static str, Value)> {
 
 fn malformed_calls() -> Vec<ToolCall> {
     let cases = invalid_inputs();
-    let runtime: BTreeSet<_> = contract::ACTION_SPECS
+    let runtime: BTreeSet<_> = tool_schema::model_tools()
         .iter()
-        .filter(|spec| spec.tool != "context")
-        .map(|spec| (spec.tool, spec.action))
+        .filter_map(|spec| tool_schema::backend_tool(&spec.name).map(|schema| (spec.name.as_str(), schema)))
+        .flat_map(|(tool, schema)| tool_schema::actions(schema).map(move |action| (tool, action)))
         .collect();
     assert_eq!(runtime.len(), 27);
     let own_tools: Vec<_> = tool_schema::model_tools()

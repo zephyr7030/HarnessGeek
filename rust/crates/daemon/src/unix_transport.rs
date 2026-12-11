@@ -1,6 +1,6 @@
 use crate::MAX_FRAME_BYTES;
-use contract::ErrorCode;
-use contract::ToolError;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     io::{ErrorKind, Read, Write},

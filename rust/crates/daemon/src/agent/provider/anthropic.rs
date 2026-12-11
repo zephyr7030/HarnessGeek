@@ -5,7 +5,7 @@ use super::{
     StreamEvent, ToolCall, parse_arguments,
 };
 use crate::agent::settings::{Endpoint, ThinkingStyle};
-use contract::{ThinkingBlock, Usage};
+use crate::agent::records::{ThinkingBlock, Usage};
 use serde_json::{Value, json};
 
 pub const API_VERSION: &str = "2023-06-01";

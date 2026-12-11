@@ -1,6 +1,7 @@
 //! Device-independent tests of the daemon's network observations.
 
-use contract::{ErrorCode, FrameworkDefaultNetwork};
+use daemon::platform::helper_types::FrameworkDefaultNetwork;
+use daemon::tools::error::ErrorCode;
 #[cfg(not(target_os = "android"))]
 use daemon::network::CaptureBackend;
 use daemon::network::{
@@ -9,7 +10,7 @@ use daemon::network::{
     native_default_event_from_lookups, parse_sockets, reply_is_complete, route_entries,
     route_prefix, socket_protocol_for_table,
 };
-use contract::ToolError;
+use daemon::tools::error::ToolError;
 
 fn padded(mut message: Vec<u8>) -> Vec<u8> {
     while !message.len().is_multiple_of(4) {
@@ -200,7 +201,7 @@ fn i8_net_g01_netlink_link_and_address_replies_become_exact_interface_facts() {
             up: true,
             loopback: true,
             mtu: Some(65_536),
-            addresses: vec![contract::InterfaceAddress {
+            addresses: vec![daemon::platform::net_types::InterfaceAddress {
                 address: "127.0.0.1".to_owned(),
                 prefix_length: Some(8),
             }],
@@ -215,11 +216,11 @@ fn i8_net_g01_netlink_link_and_address_replies_become_exact_interface_facts() {
             loopback: false,
             mtu: Some(1_500),
             addresses: vec![
-                contract::InterfaceAddress {
+                daemon::platform::net_types::InterfaceAddress {
                     address: "192.0.2.10".to_owned(),
                     prefix_length: Some(24),
                 },
-                contract::InterfaceAddress {
+                daemon::platform::net_types::InterfaceAddress {
                     address: "2001:db8::1".to_owned(),
                     prefix_length: Some(64),
                 },
@@ -358,23 +359,23 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
 fn i8_net_g04_proc_net_tables_decode_exact_socket_facts() {
     assert_eq!(
         socket_protocol_for_table("tcp"),
-        contract::SocketProtocol::Tcp
+        daemon::platform::net_types::SocketProtocol::Tcp
     );
     assert_eq!(
         socket_protocol_for_table("tcp6"),
-        contract::SocketProtocol::Tcp
+        daemon::platform::net_types::SocketProtocol::Tcp
     );
     assert_eq!(
         socket_protocol_for_table("udp"),
-        contract::SocketProtocol::Udp
+        daemon::platform::net_types::SocketProtocol::Udp
     );
     assert_eq!(
         socket_protocol_for_table("udp6"),
-        contract::SocketProtocol::Udp
+        daemon::platform::net_types::SocketProtocol::Udp
     );
     assert_eq!(
         socket_protocol_for_table("packet"),
-        contract::SocketProtocol::Other
+        daemon::platform::net_types::SocketProtocol::Other
     );
     assert_eq!(SOCKET_TABLES, ["tcp", "tcp6", "udp", "udp6"]);
 
@@ -388,7 +389,7 @@ fn i8_net_g04_proc_net_tables_decode_exact_socket_facts() {
     let sockets = parse_sockets("tcp", &text);
     assert_eq!(sockets.len(), 3);
 
-    assert_eq!(sockets[0].protocol, contract::SocketProtocol::Tcp);
+    assert_eq!(sockets[0].protocol, daemon::platform::net_types::SocketProtocol::Tcp);
     assert_eq!(sockets[0].local_address, "127.0.0.1");
     assert_eq!(sockets[0].local_port, Some(8080));
     assert_eq!(sockets[0].remote_address, None);
@@ -412,7 +413,7 @@ fn i8_net_g04_proc_net_tables_decode_exact_socket_facts() {
     // The same table read as UDP keeps its rows but reports the other protocol.
     let udp = parse_sockets("udp", &text);
     assert_eq!(udp.len(), 3);
-    assert_eq!(udp[1].protocol, contract::SocketProtocol::Udp);
+    assert_eq!(udp[1].protocol, daemon::platform::net_types::SocketProtocol::Udp);
 
     // A state the kernel's own table does not name is omitted rather than invented.
     let unnamed = socket_table(&[

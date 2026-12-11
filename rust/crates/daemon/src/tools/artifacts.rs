@@ -1,8 +1,9 @@
 //! Files a tool result names by reference, such as screenshots: `dbref:<kind>:<id>`, kept under the
 //! data root's `tmp/artifacts/` for a day, at most `MAX_COUNT` of them and `MAX_BYTES` in all.
 
-use contract::{ErrorCode, UuidV4};
-use contract::ToolError;
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use std::{
     fs, io,
     path::{Path, PathBuf},

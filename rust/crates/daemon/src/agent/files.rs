@@ -1,7 +1,8 @@
 //! Directory listing for the App's file picker (ui.md §2.2).
 
-use contract::{ErrorCode, FileListCursor};
-use contract::ToolError;
+use crate::agent::message::FileListCursor;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::path::Path;
 

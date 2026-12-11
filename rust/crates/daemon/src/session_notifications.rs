@@ -2,9 +2,9 @@ use crate::{
     frontend::FrontendRequest,
     reverse_frontend::{ReverseFrontend, run_frontend_command},
 };
-use contract::{SESSION_NOTIFICATION, SessionNotification, SessionNotificationResult};
+use crate::host::notifications::{SESSION_NOTIFICATION, SessionNotification, SessionNotificationResult};
 use common::ModuleIdentity;
-use contract::ToolError;
+use crate::tools::error::ToolError;
 use std::{
     sync::{Arc, mpsc},
     thread,
@@ -108,7 +108,8 @@ fn grant_permission_args(identity: ModuleIdentity) -> [&'static str; 5] {
 mod tests {
     use super::*;
     use crate::frontend::Pusher;
-    use contract::{SessionNotificationKind, UuidV4};
+    use crate::host::notifications::SessionNotificationKind;
+    use crate::id::UuidV4;
 
     #[test]
     fn a_disabled_notification_does_not_attempt_to_wake_the_app() {

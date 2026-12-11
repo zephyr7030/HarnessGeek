@@ -3,8 +3,11 @@
 use crate::agent::host::{AgentHost, lock};
 use crate::agent::provider::Part;
 use crate::agent::store::is_screenshot_blob;
-use contract::{ErrorCode, RecordBody, SessionImageChunk, SessionImageRequest, UuidV4};
-use contract::ToolError;
+use crate::agent::message::{SessionImageChunk, SessionImageRequest};
+use crate::agent::records::RecordBody;
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::path::Path;
 

@@ -1,10 +1,9 @@
 //! Kernel network observations and the native packet-capture backend.
 
-use contract::{
-    ErrorCode, FrameworkDefaultNetwork, InterfaceAddress, InterfaceEntry, RouteEntry, SocketEntry,
-    SocketProtocol,
-};
-use contract::ToolError;
+use crate::platform::helper_types::FrameworkDefaultNetwork;
+use crate::platform::net_types::{InterfaceAddress, InterfaceEntry, RouteEntry, SocketEntry, SocketProtocol};
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]

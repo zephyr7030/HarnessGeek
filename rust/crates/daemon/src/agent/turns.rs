@@ -14,10 +14,12 @@ use crate::agent::sessions::default_title;
 use crate::agent::settings::{ModelSpec, ProviderConfig, Settings};
 use crate::agent::store::{SessionMeta, TitleOrigin};
 use crate::agent::tools::{self, RuntimeTools, tool_specs};
-use contract::{
-    ErrorCode, SessionNotification, SessionNotificationKind, TranscriptRecord, UserSource, UuidV4,
-};
-use contract::ToolError;
+use crate::agent::tool_inputs;
+use crate::agent::records::{self, TranscriptRecord, UserSource};
+use crate::host::notifications::{SessionNotification, SessionNotificationKind};
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -43,8 +45,8 @@ pub(crate) struct TurnConfig {
 }
 
 impl TurnConfig {
-    fn record_config(&self) -> contract::TurnRunConfig {
-        contract::TurnRunConfig {
+    fn record_config(&self) -> records::TurnRunConfig {
+        records::TurnRunConfig {
             agent: self.meta.agent.clone(),
             model: Some(self.model_ref.clone()),
             thinking: Some(self.thinking),
@@ -65,14 +67,14 @@ impl AgentHost {
         let mut transcript = lock(&live.transcript);
         if let SessionState::Waiting { call_id } = runner::session_state(transcript.records()) {
             for body in [
-                contract::RecordBody::ToolResult {
+                records::RecordBody::ToolResult {
                     call_id,
-                    outcome: contract::ToolOutcome::Cancelled,
+                    outcome: records::ToolOutcome::Cancelled,
                     output: json!("the user stopped the turn"),
                     images: Vec::new(),
                 },
-                contract::RecordBody::TurnEnd {
-                    status: contract::TurnEndStatus::Stopped,
+                records::RecordBody::TurnEnd {
+                    status: records::TurnEndStatus::Stopped,
                     error: None,
                     cause: None,
                 },
@@ -111,7 +113,7 @@ impl AgentHost {
         }
         self.start(
             id,
-            contract::RecordBody::User {
+            records::RecordBody::User {
                 text,
                 attachments,
                 source: UserSource::User,
@@ -171,7 +173,7 @@ impl AgentHost {
     pub fn start(
         self: &Arc<Self>,
         id: &UuidV4,
-        record: contract::RecordBody,
+        record: records::RecordBody,
     ) -> Result<Value, ToolError> {
         self.begin(id, None, Some(record), None)
     }
@@ -197,7 +199,7 @@ impl AgentHost {
                 .find(|record| record.seq == seq)
                 .map(|record| &record.body)
             {
-                Some(contract::RecordBody::User {
+                Some(records::RecordBody::User {
                     attachments,
                     source: UserSource::User,
                     ..
@@ -210,7 +212,7 @@ impl AgentHost {
                 }
             }
         };
-        let record = contract::RecordBody::User {
+        let record = records::RecordBody::User {
             text,
             attachments,
             source: UserSource::User,
@@ -233,7 +235,7 @@ impl AgentHost {
             let transcript = lock(&live.transcript);
             let records = crate::agent::store::effective(transcript.records());
             if !records.iter().any(|record| {
-                record.seq == seq && matches!(record.body, contract::RecordBody::Assistant { .. })
+                record.seq == seq && matches!(record.body, records::RecordBody::Assistant { .. })
             }) {
                 return Err(ToolError::new(
                     ErrorCode::NotFound,
@@ -247,7 +249,7 @@ impl AgentHost {
                 .find(|record| {
                     matches!(
                         record.body,
-                        contract::RecordBody::User {
+                        records::RecordBody::User {
                             source: UserSource::User | UserSource::Automation | UserSource::Session,
                             ..
                         }
@@ -266,7 +268,7 @@ impl AgentHost {
         self: &Arc<Self>,
         id: &UuidV4,
         rewind_to: Option<u64>,
-        mut record: Option<contract::RecordBody>,
+        mut record: Option<records::RecordBody>,
         model: Option<String>,
     ) -> Result<Value, ToolError> {
         let live = self.open(id)?;
@@ -275,7 +277,7 @@ impl AgentHost {
             if let Some(existing) = run.as_ref() {
                 if rewind_to.is_none()
                     && model.is_none()
-                    && let Some(contract::RecordBody::User {
+                    && let Some(records::RecordBody::User {
                         text,
                         attachments,
                         source: UserSource::User,
@@ -300,9 +302,9 @@ impl AgentHost {
                 .collect();
             let opens_turn = matches!(
                 &record,
-                Some(contract::RecordBody::User { source, .. }) if *source != UserSource::Answer
+                Some(records::RecordBody::User { source, .. }) if *source != UserSource::Answer
             );
-            if let Some(contract::RecordBody::User {
+            if let Some(records::RecordBody::User {
                 source: UserSource::Answer,
                 answers_call,
                 ..
@@ -366,7 +368,7 @@ impl AgentHost {
             }
             if opens_turn
                 && let Ok(resolved) = &config
-                && let Some(contract::RecordBody::User {
+                && let Some(records::RecordBody::User {
                     config: slot, ..
                 }) = &mut record
             {
@@ -376,13 +378,13 @@ impl AgentHost {
                 let appended = transcript.append(
                     runner::now_ms(),
                     None,
-                    contract::RecordBody::Rewind { to_seq },
+                    records::RecordBody::Rewind { to_seq },
                 )?;
                 self.emit_record(id, appended);
             }
             if let Some(record) = record {
                 let title = match &record {
-                    contract::RecordBody::User { text, source, .. }
+                    records::RecordBody::User { text, source, .. }
                         if *source != UserSource::Answer =>
                     {
                         Some(default_title(text))
@@ -429,8 +431,8 @@ impl AgentHost {
                     if let Ok(record) = transcript.append(
                         runner::now_ms(),
                         None,
-                        contract::RecordBody::TurnEnd {
-                            status: contract::TurnEndStatus::Stopped,
+                        records::RecordBody::TurnEnd {
+                            status: records::TurnEndStatus::Stopped,
                             error: None,
                             cause: None,
                         },
@@ -487,7 +489,7 @@ impl AgentHost {
                     _ => (None, Vec::new()),
                 };
                 if let (Ok(TurnOutcome::Waiting { call_id }), Some(text)) = (&outcome, answer) {
-                    next.push(contract::RecordBody::User {
+                    next.push(records::RecordBody::User {
                         text,
                         attachments: answer_attachments,
                         source: UserSource::Answer,
@@ -530,7 +532,7 @@ impl AgentHost {
                         .meta(&id)
                         .and_then(|meta| host.turn_config(meta));
                     if let Ok(resolved) = &config
-                        && let Some(contract::RecordBody::User {
+                        && let Some(records::RecordBody::User {
                             config: slot, ..
                         }) = next.first_mut()
                     {
@@ -561,8 +563,8 @@ impl AgentHost {
                 if let Ok(record) = transcript.append(
                     runner::now_ms(),
                     None,
-                    contract::RecordBody::TurnEnd {
-                        status: contract::TurnEndStatus::Failed,
+                    records::RecordBody::TurnEnd {
+                        status: records::TurnEndStatus::Failed,
                         error: Some(error.reason.to_owned()),
                         cause: None,
                     },
@@ -580,7 +582,7 @@ impl AgentHost {
     fn resolve_turn_config(
         &self,
         mut meta: SessionMeta,
-        saved: Option<&contract::TurnRunConfig>,
+        saved: Option<&records::TurnRunConfig>,
     ) -> Result<TurnConfig, ToolError> {
         if let Some(saved) = saved {
             meta.agent = saved.agent.clone();
@@ -840,7 +842,7 @@ impl AgentHost {
                     .rposition(|record| {
                         matches!(
                             record.body,
-                            contract::RecordBody::User {
+                            records::RecordBody::User {
                                 source: UserSource::User
                                     | UserSource::Automation
                                     | UserSource::Session,
@@ -877,7 +879,7 @@ impl AgentHost {
         let record = transcript.append(
             runner::now_ms(),
             None,
-            contract::RecordBody::Summary {
+            records::RecordBody::Summary {
                 text: summary,
                 first_seq,
                 last_seq,
@@ -988,13 +990,13 @@ impl Tools for TurnTools<'_> {
     fn call<'a>(&'a self, call: &'a ToolCall, control: &'a Control) -> BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             let answer = match call.name.as_str() {
-                "skill" => match tools::parse_call::<contract::SkillCall>(call) {
-                    Ok(contract::SkillCall::Load(input)) => {
+                "skill" => match tools::parse_call::<tool_inputs::SkillCall>(call) {
+                    Ok(tool_inputs::SkillCall::Load(input)) => {
                         match tools::load_skill(&self.skills, &input.name, input.file.as_deref()) {
                             Ok(text) => Ok(Value::from(text)),
                             Err(error) => {
                                 return ToolOutput {
-                                    outcome: contract::ToolOutcome::Error,
+                                    outcome: records::ToolOutcome::Error,
                                     output: error,
                                     images: Vec::new(),
                                     diffs: Vec::new(),
@@ -1005,16 +1007,16 @@ impl Tools for TurnTools<'_> {
                     Err(error) => Err(error),
                 },
                 // A read: a stop drops it.
-                "fetch" => match tools::parse_call::<contract::FetchCall>(call) {
-                    Ok(contract::FetchCall::Get(input)) => tokio::select! {
+                "fetch" => match tools::parse_call::<tool_inputs::FetchCall>(call) {
+                    Ok(tool_inputs::FetchCall::Get(input)) => tokio::select! {
                         fetched = tools::fetch(&self.host.http, &input.url) => fetched.map(Value::from),
                         () = control.wait_stop() => return runner::cancelled_output(),
                     },
                     Err(error) => Err(error),
                 },
-                contract::WEB_SEARCH_OPERATION => {
-                    match tools::parse_call::<contract::WebSearchCall>(call) {
-                        Ok(contract::WebSearchCall::Query(input)) => {
+                tool_inputs::WEB_SEARCH_OPERATION => {
+                    match tools::parse_call::<tool_inputs::WebSearchCall>(call) {
+                        Ok(tool_inputs::WebSearchCall::Query(input)) => {
                             let result =
                                 self.runtime.web_search(&self.skills, input, control).await;
                             if control.stopped() {
@@ -1025,11 +1027,11 @@ impl Tools for TurnTools<'_> {
                         Err(error) => Err(error),
                     }
                 }
-                "session" => match tools::parse_call::<contract::SessionCall>(call) {
+                "session" => match tools::parse_call::<tool_inputs::SessionCall>(call) {
                     Ok(parsed) => {
                         // A read may first wait for another conversation's run to end, so a
                         // conversation this one created can be read back with its result.
-                        if let contract::SessionCall::Read(input) = &parsed
+                        if let tool_inputs::SessionCall::Read(input) = &parsed
                             && let (Some(id), Some(wait_ms)) = (&input.id, input.wait_ms)
                             && id != self.id
                         {
@@ -1068,8 +1070,8 @@ impl Tools for TurnTools<'_> {
                 _ => return self.runtime.call(call, control).await,
             };
             let (outcome, output) = match answer {
-                Ok(output) => (contract::ToolOutcome::Ok, output),
-                Err(error) => (contract::ToolOutcome::Error, Value::from(error)),
+                Ok(output) => (records::ToolOutcome::Ok, output),
+                Err(error) => (records::ToolOutcome::Error, Value::from(error)),
             };
             ToolOutput {
                 outcome,
@@ -1083,7 +1085,7 @@ impl Tools for TurnTools<'_> {
 
 fn tool_error(reason: impl Into<String>) -> ToolOutput {
     ToolOutput {
-        outcome: contract::ToolOutcome::Error,
+        outcome: records::ToolOutcome::Error,
         output: json!(reason.into()),
         images: Vec::new(),
         diffs: Vec::new(),
@@ -1091,11 +1093,11 @@ fn tool_error(reason: impl Into<String>) -> ToolOutput {
 }
 
 impl TurnTools<'_> {
-    fn session(&self, call: contract::SessionCall) -> Result<Value, String> {
+    fn session(&self, call: tool_inputs::SessionCall) -> Result<Value, String> {
         let text = |error: ToolError| error.reason.to_owned();
         match call {
-            contract::SessionCall::List(_) => self.host.list().map_err(text),
-            contract::SessionCall::Read(input) => self
+            tool_inputs::SessionCall::List(_) => self.host.list().map_err(text),
+            tool_inputs::SessionCall::Read(input) => self
                 .host
                 .read_for_model(
                     input.id.as_ref().unwrap_or(self.id),
@@ -1103,7 +1105,7 @@ impl TurnTools<'_> {
                     input.seq,
                 )
                 .map_err(text),
-            contract::SessionCall::Create(input) => {
+            tool_inputs::SessionCall::Create(input) => {
                 // A conversation that session.create started cannot start another.
                 if self.source == UserSource::Session {
                     return Err(
@@ -1119,23 +1121,23 @@ impl TurnTools<'_> {
                     .map_err(text)?;
                 Ok(json!({"id": id, "state": "started"}))
             }
-            contract::SessionCall::Rename(input) => {
+            tool_inputs::SessionCall::Rename(input) => {
                 self.host.rename(&input.id, input.title).map_err(text)
             }
-            contract::SessionCall::Compact(input) => {
+            tool_inputs::SessionCall::Compact(input) => {
                 if input.id == *self.id {
                     self.control.compact_after();
                     return Ok(json!({"state": "this conversation is summarized after this turn"}));
                 }
                 self.host.compact(&input.id).map_err(text)
             }
-            contract::SessionCall::Stop(input) => {
+            tool_inputs::SessionCall::Stop(input) => {
                 if input.id == *self.id {
                     return Err("this is your own conversation: end your reply to stop".into());
                 }
                 self.host.stop(&input.id).map_err(text)
             }
-            contract::SessionCall::Delete(input) => {
+            tool_inputs::SessionCall::Delete(input) => {
                 if input.id == *self.id {
                     return Err("this is your own conversation: it cannot delete itself".into());
                 }
@@ -1192,7 +1194,7 @@ fn provider_switched(records: &[TranscriptRecord], provider: &str) -> bool {
     records
         .iter()
         .rev()
-        .take_while(|record| !matches!(record.body, contract::RecordBody::Summary { .. }))
+        .take_while(|record| !matches!(record.body, records::RecordBody::Summary { .. }))
         .find_map(|record| record.model.as_deref())
         .and_then(|model| model.split_once('/'))
         .is_some_and(|(previous, _)| previous != provider)
@@ -1204,7 +1206,7 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
         .iter()
         .rev()
         .find_map(|record| match &record.body {
-            contract::RecordBody::User { source, .. }
+            records::RecordBody::User { source, .. }
                 if matches!(
                     source,
                     UserSource::User | UserSource::Automation | UserSource::Session
@@ -1218,12 +1220,12 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
 }
 
 /// The run configuration recorded on the opening `user` record of the latest effective turn.
-fn turn_opening_config(records: &[TranscriptRecord]) -> Option<contract::TurnRunConfig> {
+fn turn_opening_config(records: &[TranscriptRecord]) -> Option<records::TurnRunConfig> {
     crate::agent::store::effective(records)
         .iter()
         .rev()
         .find_map(|record| match &record.body {
-            contract::RecordBody::User {
+            records::RecordBody::User {
                 source: UserSource::User | UserSource::Automation | UserSource::Session,
                 config,
                 ..
@@ -1249,7 +1251,7 @@ impl Drop for PendingTitle {
 
 /// Only the first conversational exchange may supply an automatic title.
 fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
-    use contract::{RecordBody, TurnEndStatus};
+    use crate::agent::records::{RecordBody, TurnEndStatus};
     let records = crate::agent::store::effective(records);
     let end = records.last()?;
     if !matches!(

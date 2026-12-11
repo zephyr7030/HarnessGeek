@@ -35,7 +35,6 @@ Generated deterministically from tools/third-party-direct.tsv.
 [rust] rrule 0.14.0 | MIT OR Apache-2.0 | https://github.com/fmeringdal/rust-rrule
 [rust] rustix 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix
 [rust] rustls 0.23.35 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls
-[rust] schemars 1.2.2 | MIT | https://github.com/GREsau/schemars
 [rust] serde 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde
 [rust] serde_json 1.0.151 | MIT OR Apache-2.0 | https://github.com/serde-rs/json
 [rust] sha2 0.11.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes

@@ -6,11 +6,13 @@
 use crate::agent::diff;
 use crate::agent::provider::{ToolCall, ToolSpec};
 use crate::agent::runner::{BoxFuture, Control, ToolOutput, Tools};
-use contract::{
-    ErrorCode, MAX_FRAME_BYTES, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4,
-    WebSearchInput, WebSearchResult, tool_schema,
-};
-use contract::ToolError;
+use crate::agent::records::ToolOutcome;
+use crate::agent::tool_inputs::{WebSearchInput, WebSearchResult};
+use crate::id::UuidV4;
+use crate::tools::error::{ErrorCode, PublicError};
+use crate::tools::schema as tool_schema;
+use crate::tools::error::ToolError;
+use crate::tools::{FRAME_LIMIT, PUBLIC_REQUEST_OVERHEAD};
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeSet,
@@ -386,7 +388,7 @@ impl RuntimeTools {
                 {
                     output.diffs.push((
                         source,
-                        contract::FileChange::Operation {
+                        crate::agent::records::FileChange::Operation {
                             operation,
                             destination,
                         },
@@ -441,7 +443,7 @@ impl RuntimeTools {
         let size = serde_json::to_vec(&input)
             .map_err(|error| error.to_string())?
             .len();
-        if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > MAX_FRAME_BYTES as usize
+        if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > FRAME_LIMIT
         {
             return Err(json!(PublicError::new(ErrorCode::ResourceLimit, "contract.request"))
                 .to_string());
@@ -1040,7 +1042,7 @@ pub fn load_skill(
     name: &str,
     file: Option<&str>,
 ) -> Result<String, Value> {
-    let skill_error = |code: contract::ErrorCode, field: Option<&str>, reason: String| {
+    let skill_error = |code: crate::tools::error::ErrorCode, field: Option<&str>, reason: String| {
         let mut details = Map::from_iter([("reason".to_owned(), json!(reason))]);
         if let Some(field) = field {
             details.insert("field".to_owned(), json!(field));
@@ -1054,7 +1056,7 @@ pub fn load_skill(
     };
     let skill = skills.iter().find(|skill| skill.name == name).ok_or_else(|| {
         skill_error(
-            contract::ErrorCode::NotFound,
+            crate::tools::error::ErrorCode::NotFound,
             None,
             format!("no available skill is named {name:?}"),
         )
@@ -1062,7 +1064,7 @@ pub fn load_skill(
     let relative = file.unwrap_or(crate::agent::catalog::SKILL_FILE);
     if Path::new(relative).is_absolute() || relative.split(['/', '\\']).any(|part| part == "..") {
         return Err(skill_error(
-            contract::ErrorCode::InvalidArgument,
+            crate::tools::error::ErrorCode::InvalidArgument,
             Some("file"),
             "file must be a path inside the skill".to_owned(),
         ));
@@ -1071,9 +1073,9 @@ pub fn load_skill(
         .map(|text| cut(text, TEXT_LIMIT_BYTES))
         .map_err(|error| {
             let code = if error.kind() == std::io::ErrorKind::NotFound {
-                contract::ErrorCode::NotFound
+                crate::tools::error::ErrorCode::NotFound
             } else {
-                contract::ErrorCode::IoError
+                crate::tools::error::ErrorCode::IoError
             };
             skill_error(code, None, format!("cannot read {relative}: {error}"))
         })
@@ -1394,8 +1396,8 @@ mod tests {
             arguments: json!({"url": "https://example.com"}),
         };
         assert_eq!(
-            parse_call::<contract::FetchCall>(&call).unwrap(),
-            contract::FetchCall::Get(contract::FetchGetInput {
+            parse_call::<crate::agent::tool_inputs::FetchCall>(&call).unwrap(),
+            crate::agent::tool_inputs::FetchCall::Get(crate::agent::tool_inputs::FetchGetInput {
                 url: "https://example.com".into()
             })
         );
@@ -1406,8 +1408,8 @@ mod tests {
             arguments: json!({"question": "Which?", "options": "[\"Via\", \"Jelly\"]"}),
         };
         assert_eq!(
-            parse_call::<contract::AskUserCall>(&ask).unwrap(),
-            contract::AskUserCall::Ask(contract::AskUserInput {
+            parse_call::<crate::agent::tool_inputs::AskUserCall>(&ask).unwrap(),
+            crate::agent::tool_inputs::AskUserCall::Ask(crate::agent::tool_inputs::AskUserInput {
                 question: "Which?".into(),
                 options: vec!["Via".into(), "Jelly".into()],
             })
@@ -1426,13 +1428,13 @@ mod tests {
             name: "fetch".into(),
             arguments: json!({"input": r#"{"url": "https://example.com"}"#}),
         };
-        assert!(parse_call::<contract::FetchCall>(&encoded).is_ok());
+        assert!(parse_call::<crate::agent::tool_inputs::FetchCall>(&encoded).is_ok());
         let bare = ToolCall {
             id: "f".into(),
             name: "fetch".into(),
             arguments: json!({"input": "https://example.com"}),
         };
-        assert!(parse_call::<contract::FetchCall>(&bare).is_ok());
+        assert!(parse_call::<crate::agent::tool_inputs::FetchCall>(&bare).is_ok());
         let mut input = json!({"command": "id", "timeout_ms": "30000", "cwd": "123"});
         coerce_input("command", "run", &mut input);
         assert_eq!(
@@ -1456,11 +1458,11 @@ mod tests {
         assert_eq!(children[0]["args"]["run_as"], "root");
         assert!(children[1]["args"].get("run_as").is_none());
         // The step the model wrote, with the identity filled in, is one the Runtime accepts.
-        let call: contract::AutomationCompatibleCall =
+        let call: crate::tools::automation_types::AutomationCompatibleCall =
             serde_json::from_value(children[0].clone()).unwrap();
         assert!(matches!(
             call,
-            contract::AutomationCompatibleCall::Command { .. }
+            crate::tools::automation_types::AutomationCompatibleCall::Command { .. }
         ));
     }
 
@@ -1491,15 +1493,15 @@ mod tests {
             workspace: None,
         };
         let old_request = |input: &Value| json!({
-            "protocol_version": contract::PROTOCOL_VERSION,
+            "protocol_version": crate::host::envelope::PUBLIC_PROTOCOL_VERSION,
             "request_id": "00000000-0000-4000-8000-000000000001",
             "payload": {"tool": "command", "action": "run", "input": input},
         });
         let input_overhead = old_request(&json!({"command": "\n"})).to_string().len();
-        let padding = "x".repeat(MAX_FRAME_BYTES as usize - input_overhead);
+        let padding = "x".repeat(FRAME_LIMIT - input_overhead);
         let at_limit = json!({"command": format!("{padding}\n")});
         let over_limit = json!({"command": format!("{padding}\n!")});
-        assert_eq!(old_request(&at_limit).to_string().len(), MAX_FRAME_BYTES as usize);
+        assert_eq!(old_request(&at_limit).to_string().len(), FRAME_LIMIT);
         assert!(tools.request("command", "run", at_limit).await.is_ok());
         let error = tools.request("command", "run", over_limit).await.unwrap_err();
         assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "RESOURCE_LIMIT");
@@ -1562,24 +1564,24 @@ mod tests {
             assert!(!reason.is_empty(), "{name}: missing reason in {parsed}");
         }
 
-        check::<contract::AskUserCall>("ask_user", json!({"options": ["a"]}), "question");
-        check::<contract::SkillCall>("skill", json!({"action": "load", "input": {}}), "name");
-        check::<contract::FetchCall>(
+        check::<crate::agent::tool_inputs::AskUserCall>("ask_user", json!({"options": ["a"]}), "question");
+        check::<crate::agent::tool_inputs::SkillCall>("skill", json!({"action": "load", "input": {}}), "name");
+        check::<crate::agent::tool_inputs::FetchCall>(
             "fetch",
             json!({"action": "get", "input": {"url": "https://a", "extra": 1}}),
             "extra",
         );
-        check::<contract::WebSearchCall>(
+        check::<crate::agent::tool_inputs::WebSearchCall>(
             "web_search",
             json!({"action": "query", "input": {"limit": "ten"}}),
             "query",
         );
-        check::<contract::SessionCall>(
+        check::<crate::agent::tool_inputs::SessionCall>(
             "session",
             json!({"action": "rename", "input": {"title": "ten"}}),
             "id",
         );
-        check::<contract::SessionCall>(
+        check::<crate::agent::tool_inputs::SessionCall>(
             "session",
             json!({"action": "read", "input": {"limit": "ten"}}),
             "limit",

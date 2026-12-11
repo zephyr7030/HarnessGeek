@@ -1,7 +1,7 @@
 //! Diffs of the agent's own file writes (architecture.md §4.6). The old content is read before
 //! the write and the new one after; only UTF-8 text up to [LIMIT_BYTES] gets a diff.
 
-use contract::FileChange;
+use crate::agent::records::FileChange;
 use similar::{ChangeTag, TextDiff};
 use std::path::Path;
 

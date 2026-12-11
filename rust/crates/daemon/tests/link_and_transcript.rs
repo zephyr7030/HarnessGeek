@@ -1,8 +1,7 @@
-use contract::{
-    FileChange, LinkFrame, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus,
-    TurnRunConfig, Usage, UserSource, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
-    WebSearchResult,
-};
+use daemon::agent::records::{FileChange, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, TurnRunConfig, Usage, UserSource};
+use daemon::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
+use daemon::host::link::LinkFrame;
+use daemon::id::UuidV4;
 use serde_json::{Value, json};
 
 fn round_trip<T>(value: &T, wire: Value)

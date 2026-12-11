@@ -1,5 +1,72 @@
-use crate::ErrorCode;
-use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt};
+
+string_enum!(ErrorCode {
+    InvalidArgument=>"INVALID_ARGUMENT", NotFound=>"NOT_FOUND", AlreadyExists=>"ALREADY_EXISTS", PermissionDenied=>"PERMISSION_DENIED",
+    CapabilityUnavailable=>"CAPABILITY_UNAVAILABLE", Unsupported=>"UNSUPPORTED", StaleAuthority=>"STALE_AUTHORITY", StaleReference=>"STALE_REFERENCE",
+    RevisionConflict=>"REVISION_CONFLICT", Timeout=>"TIMEOUT", Cancelled=>"CANCELLED", IoError=>"IO_ERROR", ProtocolIncompatible=>"PROTOCOL_INCOMPATIBLE",
+    ResourceLimit=>"RESOURCE_LIMIT", InternalError=>"INTERNAL_ERROR", NotEmpty=>"NOT_EMPTY",
+    RunAsUnavailable=>"RUN_AS_UNAVAILABLE", ExecutionFailed=>"EXECUTION_FAILED", CancelFailed=>"CANCEL_FAILED", CaptureFailed=>"CAPTURE_FAILED", HostTransitionPending=>"HOST_TRANSITION_PENDING"
+});
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ErrorDetailScalar {
+    Null,
+    Boolean(bool),
+    Signed(i64),
+    Unsigned(u64),
+    String(String),
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ErrorDetailValue {
+    Null,
+    Boolean(bool),
+    Signed(i64),
+    Unsigned(u64),
+    String(String),
+    Array(Vec<ErrorDetailScalar>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicError {
+    pub code: ErrorCode,
+    pub operation: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<BTreeMap<String, ErrorDetailValue>>,
+}
+
+impl PublicError {
+    pub fn new(code: ErrorCode, operation: impl Into<String>) -> Self {
+        Self {
+            code,
+            operation: operation.into(),
+            retryable: false,
+            message: None,
+            capability: None,
+            details: None,
+        }
+    }
+
+    pub fn invalid_argument(operation: String, field: String, reason: String) -> Self {
+        Self {
+            details: Some(BTreeMap::from([
+                ("field".to_owned(), ErrorDetailValue::String(field)),
+                ("reason".to_owned(), ErrorDetailValue::String(reason)),
+            ])),
+            ..Self::new(ErrorCode::InvalidArgument, operation)
+        }
+    }
+}
+
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ToolError {
@@ -61,7 +128,7 @@ impl std::error::Error for ToolError {}
 #[cfg(test)]
 mod tests {
     use super::ToolError;
-    use crate::ErrorCode;
+    use super::ErrorCode;
 
     #[test]
     fn os_failures_keep_their_step_and_errno() {

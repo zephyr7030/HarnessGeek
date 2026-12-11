@@ -1,4 +1,5 @@
-use contract::{CapabilityState, ErrorCode};
+use daemon::CapabilityState;
+use daemon::tools::error::ErrorCode;
 use daemon::{HelperHello, HelperRegistry, ModuleIdentity, ModuleObservation, SourceGeneration};
 
 fn observation() -> ModuleObservation {

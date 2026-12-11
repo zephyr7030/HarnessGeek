@@ -13,7 +13,7 @@ pub(crate) use error::error_chain;
 pub use error::{Failure, ProviderError};
 
 use crate::agent::settings::{Endpoint, Protocol};
-use contract::{ThinkingBlock, Usage};
+use crate::agent::records::{ThinkingBlock, Usage};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

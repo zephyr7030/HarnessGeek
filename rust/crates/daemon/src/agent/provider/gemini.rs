@@ -10,7 +10,7 @@ use super::{
     StreamEvent, ToolCall, error::Failure,
 };
 use crate::agent::settings::{Endpoint, ThinkingStyle};
-use contract::{ThinkingBlock, Usage};
+use crate::agent::records::{ThinkingBlock, Usage};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 

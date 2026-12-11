@@ -1,6 +1,6 @@
 //! I8-ANDROID Magisk helper family independence.
 
-use contract::CapabilityState;
+use daemon::CapabilityState;
 use daemon::{HelperFamily, helper_family_facts, reprobe_families};
 
 fn projection(

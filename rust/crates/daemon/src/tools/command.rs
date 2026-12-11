@@ -3,8 +3,10 @@
 //! ends, times out or is cancelled.
 
 use super::{Tools, tasks::Control};
-use contract::{CommandRunInput, ErrorCode, MotherTool, RunAs};
-use contract::ToolError;
+use crate::tools::command_types::{CommandRunInput, RunAs};
+use crate::tools::error::ErrorCode;
+use crate::tools::task_types::MotherTool;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     fs::File,

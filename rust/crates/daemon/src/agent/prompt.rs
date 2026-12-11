@@ -2,7 +2,7 @@
 //! text is a rendering of agent.md §4; when they differ, agent.md is right.
 
 use crate::agent::catalog::{AgentDef, Skill};
-use contract::UserSource;
+use crate::agent::records::UserSource;
 use std::fmt::Write as _;
 
 pub const BASE_RULES: &str = "\

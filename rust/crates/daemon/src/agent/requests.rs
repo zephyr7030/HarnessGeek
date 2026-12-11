@@ -4,8 +4,9 @@ use crate::agent::files::list_directory;
 use crate::agent::host::{AgentHost, lock};
 use crate::agent::images::upload_name;
 use crate::agent::settings::Settings;
-use contract::{FileListCursor, SESSION_IMAGE, SessionImageRequest, UuidV4};
-use contract::ToolError;
+use crate::agent::message::{FileListCursor, SESSION_IMAGE, SessionImageRequest};
+use crate::id::UuidV4;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 

@@ -1,7 +1,7 @@
 //! Inputs of the tools the agent subsystem implements itself (agent.md §3.2). Each call is
 //! `{action, input}`, like the Runtime tools, so one projection serves both.
 
-use crate::UuidV4;
+use crate::id::UuidV4;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

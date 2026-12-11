@@ -1,8 +1,10 @@
 //! Session storage (architecture.md §4.2, §5.2): `sessions/<id>/meta.json`, the append-only
 //! `transcript.jsonl` and `blobs/`.
 
-use contract::{ErrorCode, RecordBody, TranscriptRecord, UuidV4};
-use contract::ToolError;
+use crate::agent::records::{RecordBody, TranscriptRecord};
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -567,7 +569,7 @@ fn io_error(reason: &'static str, error: &std::io::Error) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::{TurnEndStatus, UserSource};
+    use crate::agent::records::{TurnEndStatus, UserSource};
 
     fn scratch(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

@@ -4,7 +4,7 @@
 //! the root manager install it and brings it live without a reboot.
 
 use crate::apk_cert;
-use contract::ToolError;
+use crate::tools::error::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

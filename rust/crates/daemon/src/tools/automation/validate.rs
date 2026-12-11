@@ -1,12 +1,10 @@
-use contract::ToolError;
-use contract::{
-    AndroidClipboardInput, AndroidLaunchInput, Automation, AutomationAction, AutomationAndroidCall,
-    AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput,
-    AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger,
-    AutomationVisualCall, CommandRunInput, ConditionOperator, ElementOperation,
-    FileTarget, FilesystemDownloadInput, FilesystemManageInput, NetworkDiagnoseInput, RunAs,
-    ScalarValue, VisualInteractInput,
-};
+use crate::tools::error::ToolError;
+use crate::tools::android_types::{AndroidClipboardInput, AndroidLaunchInput};
+use crate::tools::automation_types::{Automation, AutomationAction, AutomationAndroidCall, AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput, AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger, AutomationVisualCall, ConditionOperator, ElementOperation, ScalarValue};
+use crate::tools::command_types::{CommandRunInput, RunAs};
+use crate::tools::filesystem_types::{FileTarget, FilesystemDownloadInput, FilesystemManageInput};
+use crate::tools::network_types::NetworkDiagnoseInput;
+use crate::tools::visual_types::VisualInteractInput;
 use std::collections::BTreeMap;
 
 pub const MAX_AUTOMATION_DEPTH: u32 = 16;
@@ -38,7 +36,7 @@ fn scalar(value: &ScalarValue) -> Result<(), ToolError> {
 fn state(state: &BTreeMap<String, ScalarValue>) -> Result<(), ToolError> {
     if state.len() > 64 {
         return Err(ToolError::new(
-            contract::ErrorCode::ResourceLimit,
+            crate::tools::error::ErrorCode::ResourceLimit,
             "Automation state contains more than 64 keys",
         ));
     }
@@ -255,7 +253,7 @@ fn validate_call(call: &AutomationCompatibleCall) -> Result<(), ToolError> {
     }
 }
 
-fn validate_condition(condition: &contract::AutomationCondition) -> Result<(), ToolError> {
+fn validate_condition(condition: &crate::tools::automation_types::AutomationCondition) -> Result<(), ToolError> {
     bounded(
         &condition.key,
         1,
@@ -280,7 +278,7 @@ const LEGACY_VISUAL_AUTOMATION_REASON: &str =
 pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), ToolError> {
     if matches!(action, AutomationAction::LegacyVisual { .. }) {
         return Err(ToolError::new(
-            contract::ErrorCode::Unsupported,
+            crate::tools::error::ErrorCode::Unsupported,
             LEGACY_VISUAL_AUTOMATION_REASON,
         ));
     }
@@ -469,7 +467,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
 }
 
 pub fn evaluate_condition(
-    condition: &contract::AutomationCondition,
+    condition: &crate::tools::automation_types::AutomationCondition,
     values: &BTreeMap<String, ScalarValue>,
 ) -> bool {
     let observed = values.get(&condition.key);

@@ -7,9 +7,10 @@
 //! projection, and a row in which that boundary is ambiguous is refused instead of guessed.
 
 use crate::tools::spawn;
-use contract::{ErrorCode, FileEntry, FileTarget, FileTargetType, FileType};
-use contract::{FilesystemInspectInput, FilesystemInspectResult};
-use contract::ToolError;
+use crate::tools::error::ErrorCode;
+use crate::tools::filesystem_types::{FileEntry, FileTarget, FileTargetType, FileType};
+use crate::tools::filesystem_types::{FilesystemInspectInput, FilesystemInspectResult};
+use crate::tools::error::ToolError;
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
@@ -445,7 +446,8 @@ const fn io_error(reason: &'static str) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::{ContentUri, DOCUMENT_COLUMNS, parse_rows, percent_encode, provider_verdict};
-    use contract::{ErrorCode, FileTarget, FileTargetType};
+    use crate::tools::error::ErrorCode;
+    use crate::tools::filesystem_types::{FileTarget, FileTargetType};
 
     fn uri(value: &str) -> ContentUri {
         ContentUri::parse(&FileTarget {

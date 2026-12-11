@@ -1,10 +1,10 @@
 use daemon::agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use daemon::agent::tools::{RuntimePort, ToolCallError};
-use contract::{
-    ErrorCode, SessionNotification, SessionNotificationKind, UuidV4, WebSearchInput,
-    WebSearchResult,
-};
-use contract::ToolError;
+use daemon::agent::tool_inputs::{WebSearchInput, WebSearchResult};
+use daemon::host::notifications::{SessionNotification, SessionNotificationKind};
+use daemon::id::UuidV4;
+use daemon::tools::error::ErrorCode;
+use daemon::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -1632,7 +1632,8 @@ fn screenshot_expiry_keeps_the_transcript_and_image_attachments() {
     use daemon::agent::store::SessionStore;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
-    use contract::{RecordBody, SESSION_BLOBS_CHANGED, SESSION_IMAGE, ToolOutcome, UserSource};
+    use daemon::agent::message::{SESSION_BLOBS_CHANGED, SESSION_IMAGE};
+    use daemon::agent::records::{RecordBody, ToolOutcome, UserSource};
     use std::time::SystemTime;
 
     let dir = scratch();
@@ -1819,7 +1820,7 @@ fn a_deleted_agent_cannot_fall_back_to_the_default() {
 #[test]
 fn stopping_manual_compaction_keeps_the_transcript_intact() {
     use daemon::agent::store::SessionStore;
-    use contract::{RecordBody, TurnEndStatus, UserSource};
+    use daemon::agent::records::{RecordBody, TurnEndStatus, UserSource};
 
     let dir = scratch();
     let (release, hold) = std::sync::mpsc::channel();
@@ -2073,7 +2074,7 @@ fn t2_queued_turn_keeps_its_admitted_config_when_session_is_reconfigured() {
 #[test]
 fn t2_waiting_turn_resumes_with_opening_config_and_legacy_record_uses_meta() {
     use daemon::agent::store::SessionStore;
-    use contract::{RecordBody, UserSource};
+    use daemon::agent::records::{RecordBody, UserSource};
 
     let dir = scratch();
     let (release, hold) = std::sync::mpsc::channel();

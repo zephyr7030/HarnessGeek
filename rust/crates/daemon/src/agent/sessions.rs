@@ -4,8 +4,11 @@ use crate::agent::host::{AgentHost, DEFAULT_AGENT, Live, lock};
 use crate::agent::images::{is_upload, is_upload_name};
 use crate::agent::runner::{self, SessionState};
 use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
-use contract::{ErrorCode, SESSION_BLOBS_CHANGED, TranscriptRecord, UserSource, UuidV4};
-use contract::ToolError;
+use crate::agent::message::SESSION_BLOBS_CHANGED;
+use crate::agent::records::{self, TranscriptRecord, UserSource};
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -370,7 +373,7 @@ impl AgentHost {
         }
         let records = crate::agent::store::effective(transcript.records());
         let summary = records.iter().rev().find_map(|record| match &record.body {
-            contract::RecordBody::Summary { text, .. } => Some(cut_json_text(text, SUMMARY_BYTES)),
+            records::RecordBody::Summary { text, .. } => Some(cut_json_text(text, SUMMARY_BYTES)),
             _ => None,
         });
         let mut answer = json!({
@@ -461,7 +464,7 @@ pub(crate) struct ListSummary {
     updated_ms: Option<i64>,
     source: Option<UserSource>,
     waiting: bool,
-    last_end: Option<(u64, contract::TurnEndStatus)>,
+    last_end: Option<(u64, records::TurnEndStatus)>,
 }
 
 impl ListSummary {
@@ -474,7 +477,7 @@ impl ListSummary {
                 .into_iter()
                 .rev()
                 .find_map(|record| match &record.body {
-                    contract::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
+                    records::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
                     _ => None,
                 }),
         }
@@ -498,8 +501,8 @@ pub(crate) fn list_state_name(
         return "idle";
     };
     match summary.last_end {
-        Some((seq, contract::TurnEndStatus::Failed)) if seq > read_seq => "failed",
-        Some((seq, contract::TurnEndStatus::Completed)) if seq > read_seq => "completed",
+        Some((seq, records::TurnEndStatus::Failed)) if seq > read_seq => "failed",
+        Some((seq, records::TurnEndStatus::Completed)) if seq > read_seq => "completed",
         _ => "idle",
     }
 }
@@ -583,7 +586,7 @@ fn shrink_record(mut record: Value, room: usize) -> Value {
 
 fn first_source(records: &[TranscriptRecord]) -> Option<UserSource> {
     records.iter().find_map(|record| match &record.body {
-        contract::RecordBody::User { source, .. } => Some(*source),
+        records::RecordBody::User { source, .. } => Some(*source),
         _ => None,
     })
 }
@@ -676,16 +679,16 @@ mod tests {
 
     #[test]
     fn list_state_derives_five_statuses_and_clears_when_marked_read() {
-        let rec = |seq: u64, body: contract::RecordBody| TranscriptRecord {
+        let rec = |seq: u64, body: records::RecordBody| TranscriptRecord {
             seq,
             at_ms: 0,
             model: None,
             body,
         };
-        let end = |seq: u64, status: contract::TurnEndStatus| {
+        let end = |seq: u64, status: records::TurnEndStatus| {
             rec(
                 seq,
-                contract::RecordBody::TurnEnd {
+                records::RecordBody::TurnEnd {
                     status,
                     error: None,
                     cause: None,
@@ -694,7 +697,7 @@ mod tests {
         };
         let completed = vec![
             rec(1, runner::user_record("hi".into(), UserSource::Automation)),
-            end(2, contract::TurnEndStatus::Completed),
+            end(2, records::TurnEndStatus::Completed),
         ];
         // Active run / queued always wins over transcript state.
         assert_eq!(list_state_name(Some(true), &ListSummary::of(&completed), Some(2)), "running");
@@ -710,7 +713,7 @@ mod tests {
             rec(1, runner::user_record("hi".into(), UserSource::User)),
             rec(
                 2,
-                contract::RecordBody::Assistant {
+                records::RecordBody::Assistant {
                     thinking: vec![],
                     text: String::new(),
                     complete: true,
@@ -720,7 +723,7 @@ mod tests {
             ),
             rec(
                 3,
-                contract::RecordBody::ToolCall {
+                records::RecordBody::ToolCall {
                     call_id: "q1".into(),
                     tool: "ask_user".into(),
                     arguments: json!({"action": "ask", "input": {"question": "Ok?"}}),
@@ -733,7 +736,7 @@ mod tests {
         // Failed unread vs read.
         let failed = vec![
             rec(1, runner::user_record("hi".into(), UserSource::User)),
-            end(2, contract::TurnEndStatus::Failed),
+            end(2, records::TurnEndStatus::Failed),
         ];
         assert_eq!(list_state_name(None, &ListSummary::of(&failed), Some(0)), "failed");
         assert_eq!(list_state_name(None, &ListSummary::of(&failed), Some(2)), "idle");
@@ -741,7 +744,7 @@ mod tests {
         // Stopped / interrupted are idle (no light).
         let stopped = vec![
             rec(1, runner::user_record("hi".into(), UserSource::User)),
-            end(2, contract::TurnEndStatus::Stopped),
+            end(2, records::TurnEndStatus::Stopped),
         ];
         assert_eq!(list_state_name(None, &ListSummary::of(&stopped), Some(0)), "idle");
     }

@@ -1,6 +1,7 @@
 //! R-NET-006: every public `network.packet` decode source reaches the typed input.
 
-use contract::{FileTarget, FileTargetType, NetworkPacketInput, PacketDecodeSource};
+use daemon::tools::filesystem_types::{FileTarget, FileTargetType};
+use daemon::tools::network_types::{NetworkPacketInput, PacketDecodeSource};
 use serde_json::json;
 
 fn parse(value: serde_json::Value) -> Result<NetworkPacketInput, serde_json::Error> {

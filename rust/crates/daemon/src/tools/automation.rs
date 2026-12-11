@@ -4,13 +4,11 @@
 use super::{Tools, tasks::Control};
 use crate::network::DefaultNetwork;
 use chrono::{DateTime, LocalResult, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
-use contract::{
-    Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput,
-    AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger,
-    AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ErrorCode, MotherTool,
-    ScalarValue, VisualNode,
-};
-use contract::ToolError;
+use crate::platform::visual_types::VisualNode;
+use crate::tools::automation_types::{Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput, AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger, AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ScalarValue};
+use crate::tools::error::ErrorCode;
+use crate::tools::task_types::MotherTool;
+use crate::tools::error::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -274,7 +272,7 @@ impl Automations {
                     ));
                 }
                 let automation = Automation {
-                    automation_id: contract::UuidV4::parse(
+                    automation_id: crate::id::UuidV4::parse(
                         uuid::Uuid::new_v4().hyphenated().to_string(),
                     )
                     .map_err(|_| {
@@ -677,7 +675,7 @@ fn create(
         ));
     }
     let id = || {
-        contract::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
+        crate::id::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
             .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))
     };
     let (execution_id, task_id) = (id()?, id()?);
@@ -924,7 +922,7 @@ impl Run<'_> {
                 return call_encoding_failed();
             }
             let peer_reason = match details.remove("reason") {
-                Some(contract::ErrorDetailValue::String(reason)) => Some(reason),
+                Some(crate::tools::error::ErrorDetailValue::String(reason)) => Some(reason),
                 _ => None,
             };
             ToolError {

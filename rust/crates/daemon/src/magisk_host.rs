@@ -6,10 +6,10 @@ use crate::{
     unix_transport::{peer_uid, receive_json},
 };
 use common::SUPERVISOR_ALARM_ENV;
-use contract::{
-    ContextStatus, ErrorCode, UuidV4,
-};
-use contract::ToolError;
+use crate::id::UuidV4;
+use crate::tools::context_types::ContextStatus;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use std::{
     fs, io,
     os::fd::AsRawFd,

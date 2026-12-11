@@ -3,12 +3,10 @@
 use crate::agent::catalog::{self, SKILL_FILE, Skill, SkillSource};
 use crate::agent::images::ATTACHMENT_LIMIT_BYTES;
 use base64::Engine;
-use contract::{
-    AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName,
-    ErrorCode, SKILL_DELETE, SKILL_IMPORT_ABORT, SKILL_IMPORT_APPEND, SKILL_IMPORT_BEGIN,
-    SKILL_IMPORT_FINISH, SKILL_READ, SkillImportChunk, SkillImportTicket, UuidV4,
-};
-use contract::ToolError;
+use crate::agent::message::{AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName, SKILL_DELETE, SKILL_IMPORT_ABORT, SKILL_IMPORT_APPEND, SKILL_IMPORT_BEGIN, SKILL_IMPORT_FINISH, SKILL_READ, SkillImportChunk, SkillImportTicket};
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{

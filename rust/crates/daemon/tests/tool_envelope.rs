@@ -1,8 +1,8 @@
-use contract::*;
+use daemon::host::envelope::{PublicRequest, PublicResponse};
+use daemon::tools::automation_types::AutomationAction;
+use daemon::tools::schema as tool_schema;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::fs;
-use std::path::Path;
 
 const REQUEST_ID: &str = "018f47f2-26a8-4f26-8a65-728feb0e8461";
 
@@ -14,15 +14,8 @@ fn request(payload: Value) -> Value {
     })
 }
 
-fn repository_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("contract crate is nested under rust/crates")
-}
-
 #[test]
-fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
+fn request_and_response_envelopes_are_exclusive_and_versioned() {
     let parsed: PublicRequest = serde_json::from_value(request(json!({
         "tool": "context",
         "action": "status",
@@ -33,7 +26,6 @@ fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
         serde_json::to_value(&parsed).unwrap()["protocol_version"],
         1
     );
-    assert_eq!(canonical_payload_sha256(&parsed.payload).len(), 64);
 
     assert!(
         serde_json::from_value::<PublicRequest>(request(json!({
@@ -86,107 +78,7 @@ fn i1_g01_request_and_response_envelopes_are_exclusive_and_versioned() {
 }
 
 #[test]
-fn i1_g02_catalog_fields_defaults_bounds_and_internal_schemas_are_serializable() {
-    let metadata = contract_metadata();
-    assert_eq!(metadata["schema_version"], 1);
-    assert_eq!(metadata["error_codes"].as_array().unwrap().len(), 21);
-    assert_eq!(metadata["grants"].as_array().unwrap().len(), 10);
-    assert_eq!(
-        metadata["effective_capabilities"].as_array().unwrap().len(),
-        16
-    );
-    assert_eq!(serde_json::to_value(TaskState::Created).unwrap(), "created");
-    assert_eq!(metadata["actions"].as_array().unwrap().len(), 28);
-    assert_eq!(
-        metadata["result_schema_bindings"]
-            .as_object()
-            .unwrap()
-            .len(),
-        ACTION_SPECS.len()
-    );
-    for action in metadata["actions"].as_array().unwrap() {
-        let requirement = action["capability_requirement"].as_str().unwrap();
-        assert!(
-            matches!(requirement, "none" | "dynamic") || CAPABILITY_KEYS.contains(&requirement)
-        );
-    }
-    assert!(metadata["utf8_byte_bounds"].as_array().unwrap().len() >= 25);
-    assert_eq!(metadata["semantic_bounds"]["automation.tree_depth"], 16);
-
-    let schema_artifact = generated_artifacts()
-        .into_iter()
-        .find(|artifact| artifact.relative_path == "contract-schema.v1.json")
-        .unwrap();
-    let schema: Value = serde_json::from_slice(&schema_artifact.bytes).unwrap();
-    let encoded = serde_json::to_string(&schema).unwrap();
-    assert!(encoded.contains("maximum"));
-    assert!(encoded.contains("default"));
-    assert!(
-        metadata["effective_capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("filesystem.privileged_path"))
-    );
-    let status = schema["schemas"]["result.context.status"]["properties"]
-        .as_object()
-        .unwrap();
-    assert_eq!(
-        status.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        BTreeSet::from(["version", "sdk_int", "host_generation"])
-    );
-    assert!(
-        schema["schemas"]
-            .get("result.network.packet.decode")
-            .is_some()
-    );
-    assert!(schema["schemas"].get("result.visual.observe").is_some());
-    for names in metadata["result_schema_bindings"]
-        .as_object()
-        .unwrap()
-        .values()
-    {
-        for name in names.as_array().unwrap() {
-            assert!(
-                schema["schemas"].get(name.as_str().unwrap()).is_some(),
-                "missing bound result schema {name}"
-            );
-        }
-    }
-
-    assert!(serde_json::from_value::<True>(json!(false)).is_err());
-    assert!(serde_json::from_value::<True>(json!(true)).is_ok());
-}
-
-#[test]
-fn i1_g03_generated_schemas_are_byte_deterministic() {
-    let first = generated_artifacts();
-    let second = generated_artifacts();
-    assert_eq!(first, second);
-    assert_eq!(generated_artifact_hashes(), generated_artifact_hashes());
-    assert_eq!(first.len(), 3);
-    for artifact in first {
-        let path = repository_root()
-            .join(GENERATED_ROOT)
-            .join(artifact.relative_path);
-        assert_eq!(fs::read(path).unwrap(), artifact.bytes);
-    }
-}
-
-#[test]
-fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
-    let pairs: BTreeSet<_> = ACTION_SPECS
-        .iter()
-        .map(|spec| (spec.tool, spec.action))
-        .collect();
-    assert_eq!(pairs.len(), ACTION_SPECS.len());
-    assert_eq!(
-        ACTION_SPECS
-            .iter()
-            .filter(|spec| spec.automation_compatible)
-            .count(),
-        7
-    );
-
+fn dispatch_and_nested_domain_unions_are_unambiguous() {
     let coordinate: PublicRequest = serde_json::from_value(request(json!({
         "tool":"visual","action":"interact","input":{
             "operation":"tap","observation_id":REQUEST_ID,"x":10,"y":20
@@ -284,13 +176,8 @@ fn i1_g04_dispatch_and_nested_domain_unions_are_unambiguous() {
 /// A connector that hoists a union nested beside `properties` loses the parent's `operation`;
 /// every visual-interaction alternative therefore stands alone and is told apart by constants.
 #[test]
-fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
-    let artifact = generated_artifacts()
-        .into_iter()
-        .find(|artifact| artifact.relative_path == "contract-schema.v1.json")
-        .unwrap();
-    let schema: Value = serde_json::from_slice(&artifact.bytes).unwrap();
-    let alternatives = schema["schemas"]["public_request"]["$defs"]["VisualInteractInput"]["oneOf"]
+fn visual_interaction_alternatives_are_flat_and_disjoint() {
+    let alternatives = tool_schema::definitions()["VisualInteractInput"]["oneOf"]
         .as_array()
         .unwrap();
     let mut keys = BTreeSet::new();
@@ -308,35 +195,4 @@ fn i1_g04_visual_interaction_alternatives_are_flat_and_disjoint() {
         assert!(keys.insert(operation), "{operation} repeats");
     }
     assert_eq!(keys.len(), 5);
-}
-
-#[test]
-fn i1_g05_settlement_bounds_cover_escaped_terminal_shapes() {
-    let bounds = settlement_bounds();
-    let entries = bounds["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), ACTION_SPECS.len());
-    let operations: BTreeSet<_> = entries
-        .iter()
-        .map(|entry| entry["operation"].as_str().unwrap())
-        .collect();
-    assert_eq!(operations.len(), entries.len());
-    for entry in entries {
-        let bound = entry["maximum_escaped_terminal_bytes"].as_u64().unwrap();
-        assert!(bound >= SETTLEMENT_RESERVE_FLOOR);
-        assert!(bound < bounds["store_hard_cap_bytes"].as_u64().unwrap());
-        assert_eq!(bound, MAX_FRAME_BYTES);
-    }
-
-    let error = PublicResponse::<Value>::error(
-        None,
-        PublicError {
-            code: ErrorCode::InternalError,
-            operation: "contract.request".into(),
-            retryable: false,
-            message: Some("\0".repeat(4096)),
-            capability: None,
-            details: None,
-        },
-    );
-    assert!((serde_json::to_vec(&error).unwrap().len() as u64) < MAX_FRAME_BYTES);
 }

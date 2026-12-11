@@ -25,12 +25,13 @@ use common::{
     DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
     DAEMON_WATCH_NETWORK_LINE, DaemonStart,
 };
-use contract::{
-    ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId, SessionNotification,
-    ToolInput, UuidV4, tool_schema,
-    WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
-};
-use contract::ToolError;
+use crate::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
+use crate::host::envelope::{PublicRequest, PublicResponse, ToolInput};
+use crate::host::notifications::SessionNotification;
+use crate::id::{UuidV4, UuidV4 as RequestId};
+use crate::tools::error::{ErrorCode, PublicError};
+use crate::tools::schema as tool_schema;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
@@ -1069,7 +1070,7 @@ fn decode_envelope(
     let request_id = value["request_id"]
         .as_str()
         .and_then(|id| RequestId::parse(id.to_owned()).ok());
-    if value["protocol_version"].as_u64().is_some_and(|version| version != u64::from(contract::PROTOCOL_VERSION)) {
+    if value["protocol_version"].as_u64().is_some_and(|version| version != u64::from(crate::host::envelope::PUBLIC_PROTOCOL_VERSION)) {
         return Err(rejected(request_id, PublicError::new(ErrorCode::ProtocolIncompatible, "contract.request")));
     }
     serde_json::from_slice(encoded).map_err(|error| {

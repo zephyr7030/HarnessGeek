@@ -5,7 +5,7 @@ use super::{
     StreamEvent, parse_arguments, parts_text,
 };
 use crate::agent::settings::{Endpoint, ThinkingStyle};
-use contract::{ThinkingBlock, Usage};
+use crate::agent::records::{ThinkingBlock, Usage};
 use serde_json::{Map, Value, json};
 
 pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {

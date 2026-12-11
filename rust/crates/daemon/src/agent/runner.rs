@@ -9,10 +9,9 @@ use crate::agent::provider::{
 use crate::agent::settings::{Endpoint, ModelSpec, Protocol};
 use crate::agent::store::{Transcript, effective};
 use crate::agent::{compact, context};
-use contract::{
-    ErrorCode, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource,
-};
-use contract::ToolError;
+use crate::agent::records::{RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -118,7 +117,7 @@ pub struct ToolOutput {
     /// Blob names already written under the session's `blobs/`.
     pub images: Vec<String>,
     /// File changes the call made, recorded after its result (architecture.md §4.6).
-    pub diffs: Vec<(String, contract::FileChange)>,
+    pub diffs: Vec<(String, crate::agent::records::FileChange)>,
 }
 
 pub trait Tools: Send + Sync {
@@ -661,9 +660,9 @@ pub enum SessionState {
 
 /// The question one `ask_user` call asks, read as the contract reads it, the model's lenient
 /// shapes included. A call that names no question asks nothing.
-pub fn asked_question(call: &ToolCall) -> Option<contract::AskUserInput> {
-    match crate::agent::tools::parse_call::<contract::AskUserCall>(call) {
-        Ok(contract::AskUserCall::Ask(input)) if !input.question.trim().is_empty() => Some(input),
+pub fn asked_question(call: &ToolCall) -> Option<crate::agent::tool_inputs::AskUserInput> {
+    match crate::agent::tools::parse_call::<crate::agent::tool_inputs::AskUserCall>(call) {
+        Ok(crate::agent::tool_inputs::AskUserCall::Ask(input)) if !input.question.trim().is_empty() => Some(input),
         _ => None,
     }
 }

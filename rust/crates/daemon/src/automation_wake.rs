@@ -2,7 +2,7 @@
 
 use crate::{process::write_startup_line, recycle::Recycle};
 use common::DAEMON_ACTIVE_DUE_PREFIX;
-use contract::ToolError;
+use crate::tools::error::ToolError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI64, Ordering},

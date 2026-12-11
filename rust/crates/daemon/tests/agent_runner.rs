@@ -7,7 +7,7 @@ use daemon::agent::runner::{
     TurnSetup, answer_record, recover, run_turn, session_state, user_record,
 };
 use daemon::agent::store::Transcript;
-use contract::{RecordBody, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
+use daemon::agent::records::{RecordBody, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
 use serde_json::json;
 use std::{
     collections::VecDeque,

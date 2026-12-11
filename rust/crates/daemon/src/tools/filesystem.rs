@@ -3,13 +3,9 @@
 
 use super::Tools;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use contract::{
-    DataEncoding, ErrorCode, FileEntry, FileTarget, FileTargetType, FileType,
-    FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult,
-    FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult,
-    ManageOperation, Replacement, True,
-};
-use contract::ToolError;
+use crate::tools::error::ErrorCode;
+use crate::tools::filesystem_types::{DataEncoding, FileEntry, FileTarget, FileTargetType, FileType, FilesystemInspectInput, FilesystemInspectResult, FilesystemManageInput, FilesystemManageResult, FilesystemReadInput, FilesystemReadResult, FilesystemWriteInput, FilesystemWriteResult, ManageOperation, Replacement, True};
+use crate::tools::error::ToolError;
 use rustix::{
     fs::{CWD, RenameFlags, XattrFlags, fchmod, fchown, fsetxattr, getxattr, renameat_with},
     io::Errno,
@@ -753,10 +749,10 @@ pub(super) fn fs_error(error: std::io::Error) -> ToolError {
 /// is published at the destination once whole. Redirects are followed by hand, at most ten.
 pub(super) fn download(
     tools: &std::sync::Arc<Tools>,
-    input: contract::FilesystemDownloadInput,
+    input: crate::tools::filesystem_types::FilesystemDownloadInput,
 ) -> Value {
     let base = tools.base.clone();
-    let task_id = tools.tasks.start(contract::MotherTool::Filesystem, "download", move |task_id, control, _| {
+    let task_id = tools.tasks.start(crate::tools::task_types::MotherTool::Filesystem, "download", move |task_id, control, _| {
         let destination = absolute(&input.destination)?;
         existing_parent(&destination)?;
         if destination.exists() && !input.overwrite {

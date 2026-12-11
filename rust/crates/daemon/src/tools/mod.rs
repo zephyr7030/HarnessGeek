@@ -1,24 +1,65 @@
 //! Tool calls, run directly on this root host (architecture.md §13).
 
+#[cfg(unix)]
 mod android;
+#[cfg(unix)]
 pub(crate) mod artifacts;
+#[cfg(unix)]
 pub(crate) mod automation;
+#[cfg(unix)]
 mod capture;
+#[cfg(unix)]
 mod command;
+#[cfg(unix)]
 pub(crate) mod context;
+#[cfg(unix)]
 mod filesystem;
+#[cfg(unix)]
 mod network;
+#[cfg(unix)]
 pub(crate) mod tasks;
+#[cfg(unix)]
 pub(crate) mod visual;
 
+pub mod error;
+pub mod payload;
+pub mod schema;
+#[path = "android/types.rs"]
+pub mod android_types;
+#[path = "automation/types.rs"]
+pub mod automation_types;
+#[path = "command/types.rs"]
+pub mod command_types;
+#[path = "context/types.rs"]
+pub mod context_types;
+#[path = "filesystem/types.rs"]
+pub mod filesystem_types;
+#[path = "network/types.rs"]
+pub mod network_types;
+#[path = "tasks/types.rs"]
+pub mod task_types;
+#[path = "visual/types.rs"]
+pub mod visual_types;
+
+#[cfg(unix)]
 use crate::android::HelperPort;
-use contract::{
-    CommandCall, ContextCall, ContextStatus, ErrorCode, ErrorDetailValue, FilesystemCall,
-    NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload,
-    TaskControlCall, VisualCall, tool_schema::decode_tool_call,
+#[cfg(unix)]
+use self::{
+    command_types::CommandCall,
+    context_types::{ContextCall, ContextStatus},
+    error::{ErrorCode, ErrorDetailValue, PublicError},
+    filesystem_types::FilesystemCall,
+    network_types::{NetworkCall, NetworkCaptureInput, NetworkPacketInput},
+    payload::PublicPayload,
+    schema::decode_tool_call,
+    task_types::TaskControlCall,
+    visual_types::VisualCall,
 };
-use contract::ToolError;
+#[cfg(unix)]
+use crate::tools::error::ToolError;
+#[cfg(unix)]
 use serde_json::Value;
+#[cfg(unix)]
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -28,12 +69,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The largest frame on the link to the App.
-pub(crate) const FRAME_LIMIT: usize = 262_144;
+/// Maximum bytes in one public tool request or result.
+pub const FRAME_LIMIT: usize = 262_144;
+
+/// Encoded bytes in a v1 request besides the tool and action names and the input value.
+/// Tool and action names are ASCII identifiers.
+pub const PUBLIC_REQUEST_OVERHEAD: usize = 117;
+
+#[cfg(unix)]
 const TASKS_FILE: &str = "tasks.json";
+#[cfg(unix)]
 const AUTOMATIONS_FILE: &str = "automations.json";
+#[cfg(unix)]
 pub(crate) const STATE_CORRUPT: &str = "backend data is corrupt";
 
+#[cfg(unix)]
 pub(crate) struct Tools {
     base: std::path::PathBuf,
     helper: HelperPort,
@@ -52,8 +102,10 @@ pub(crate) struct Tools {
 }
 
 /// Starts an agent run with a prompt, for an automation's agent step.
+#[cfg(unix)]
 pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<(), ToolError> + Send + Sync;
 
+#[cfg(unix)]
 impl Tools {
     pub(crate) fn new(
         base: std::path::PathBuf,
@@ -233,6 +285,7 @@ impl Tools {
     }
 }
 
+#[cfg(unix)]
 fn read_state<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>, ToolError> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -246,6 +299,7 @@ fn read_state<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn clear_state(base: &std::path::Path) -> Result<(), ToolError> {
     let failed = |error| ToolError::os(ErrorCode::IoError, "cannot remove backend data", &error);
     for file in [TASKS_FILE, AUTOMATIONS_FILE] {
@@ -255,6 +309,7 @@ pub(crate) fn clear_state(base: &std::path::Path) -> Result<(), ToolError> {
     common::sync_directory(base).map_err(failed)
 }
 
+#[cfg(unix)]
 fn remove_absent(result: std::io::Result<()>) -> std::io::Result<()> {
     match result {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -262,6 +317,7 @@ fn remove_absent(result: std::io::Result<()>) -> std::io::Result<()> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn public_error(error: &ToolError, operation: &str) -> PublicError {
     let mut details = BTreeMap::from([(
         "reason".to_owned(),
@@ -292,6 +348,7 @@ pub(crate) fn public_error(error: &ToolError, operation: &str) -> PublicError {
 
 /// What a system program left: its exit status, standard error and, unless it went to a file,
 /// standard output.
+#[cfg(unix)]
 pub(crate) struct Ran {
     pub status: std::process::ExitStatus,
     pub stdout: Vec<u8>,
@@ -300,6 +357,7 @@ pub(crate) struct Ran {
 
 /// Runs one fixed system program as root. A program that runs past `timeout` is killed; output
 /// past `limit` bytes is a failure rather than a cut. Standard output goes to `into` when given.
+#[cfg(unix)]
 pub(crate) fn spawn(
     program: &str,
     arguments: &[&str],
@@ -392,6 +450,7 @@ pub(crate) fn spawn(
 }
 
 /// [spawn] for a program that must succeed; its standard output.
+#[cfg(unix)]
 fn run(
     program: &str,
     arguments: &[&str],
@@ -417,6 +476,7 @@ fn run(
 }
 
 /// The longest prefix of `text` within `byte_limit` bytes whose JSON string form fits `budget`.
+#[cfg(unix)]
 pub(crate) fn json_prefix(text: &str, byte_limit: usize, budget: usize) -> &str {
     let mut used = 0;
     let mut end = 0;
@@ -435,6 +495,7 @@ pub(crate) fn json_prefix(text: &str, byte_limit: usize, budget: usize) -> &str 
 }
 
 /// `value` without its null fields.
+#[cfg(unix)]
 fn without_nulls(mut value: Value) -> Value {
     if let Some(object) = value.as_object_mut() {
         object.retain(|_, field| !field.is_null());
@@ -443,6 +504,7 @@ fn without_nulls(mut value: Value) -> Value {
 }
 
 /// Writes `bytes` to `path` through a synced sibling renamed over it, creating its directory.
+#[cfg(unix)]
 pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
     let failed = |error| ToolError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
     let directory = path.parent().ok_or_else(|| {

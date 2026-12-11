@@ -5,8 +5,8 @@ use crate::{
     magisk_host::FrameworkProvider,
     unix_transport::{receive_json_cancellable, send_json},
 };
-use contract::ErrorCode;
-use contract::ToolError;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::Value;
 use std::{
     fs::File,
@@ -203,13 +203,13 @@ impl HelperPort {
             .request(&serde_json::json!({"operation": "network_dns"}))
     }
 
-    pub(crate) fn default_network(&self) -> Result<contract::FrameworkDefaultNetwork, ToolError> {
+    pub(crate) fn default_network(&self) -> Result<crate::platform::helper_types::FrameworkDefaultNetwork, ToolError> {
         let result = self
             .0
             .acquire(None)?
             .connection
             .request(&serde_json::json!({
-                "operation": contract::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
+                "operation": crate::platform::helper_types::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
             }))?;
         serde_json::from_value(result).map_err(|error| ToolError {
             code: ErrorCode::ProtocolIncompatible,
@@ -224,7 +224,7 @@ impl HelperPort {
         &self,
         source: &Path,
         output: &Path,
-        region: Option<&contract::Region>,
+        region: Option<&crate::platform::visual_types::Region>,
     ) -> Result<Value, ToolError> {
         self.0.acquire(None)?.connection.request(
             &serde_json::json!({

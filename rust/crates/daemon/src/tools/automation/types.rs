@@ -1,11 +1,23 @@
-use crate::{
-    AndroidClipboardInput, AndroidLaunchInput, AutomationExecutionState, AutomationId,
-    CommandRunInput, ExecutionId, FilesystemDownloadInput, FilesystemManageInput,
-    NetworkDiagnoseInput, ScalarValue, TaskId, VisualInteractInput,
-};
-use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::BTreeMap;
+use crate::id::UuidV4;
+use crate::tools::android_types::{AndroidClipboardInput, AndroidLaunchInput};
+use crate::tools::command_types::CommandRunInput;
+use crate::tools::filesystem_types::{FilesystemDownloadInput, FilesystemManageInput};
+use crate::tools::network_types::NetworkDiagnoseInput;
+use crate::tools::visual_types::VisualInteractInput;
+use serde::{Deserialize, Deserializer, Serialize, de};
+
+string_enum!(AutomationExecutionState { Queued=>"queued", Running=>"running", Completed=>"completed", Failed=>"failed", Cancelled=>"cancelled", Interrupted=>"interrupted" });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScalarValue {
+    Null,
+    Boolean(bool),
+    Integer(i64),
+    String(String),
+}
+
 fn d20() -> u32 {
     20
 }
@@ -16,14 +28,13 @@ fn d10s() -> u64 {
     10_000
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "type")]
 pub enum AutomationTrigger {
     #[serde(rename = "at")]
     At { at: String },
     #[serde(rename = "interval")]
     Interval {
-        #[schemars(range(min = 60000u64, max = 2592000000u64))]
         every_ms: u64,
     },
     #[serde(rename = "rrule")]
@@ -32,11 +43,10 @@ pub enum AutomationTrigger {
     Event {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[schemars(length(max = 32))]
         r#match: Option<BTreeMap<String, ScalarValue>>,
     },
 }
-#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ConditionSource {
     #[serde(rename = "state")]
     State,
@@ -47,7 +57,7 @@ pub enum ConditionSource {
     #[serde(rename = "result")]
     Result,
 }
-#[derive(Clone, Copy, Debug, Eq, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ConditionOperator {
     #[serde(rename = "equals")]
     Equals,
@@ -60,7 +70,7 @@ pub enum ConditionOperator {
     #[serde(rename = "exists")]
     Exists,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationCondition {
     pub source: ConditionSource,
@@ -70,9 +80,8 @@ pub struct AutomationCondition {
     pub value: Option<ScalarValue>,
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "tool")]
-#[schemars(deny_unknown_fields)]
 pub enum AutomationCompatibleCall {
     #[serde(rename = "filesystem")]
     Filesystem {
@@ -101,7 +110,7 @@ pub enum AutomationCompatibleCall {
     },
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "args")]
 pub enum AutomationFilesystemCall {
     #[serde(rename = "manage")]
@@ -110,21 +119,21 @@ pub enum AutomationFilesystemCall {
     Download(FilesystemDownloadInput),
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "args")]
 pub enum AutomationCommandCall {
     #[serde(rename = "run")]
     Run(CommandRunInput),
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "args")]
 pub enum AutomationNetworkCall {
     #[serde(rename = "diagnose")]
     Diagnose(NetworkDiagnoseInput),
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "args")]
 pub enum AutomationVisualCall {
     #[serde(rename = "interact")]
@@ -135,28 +144,26 @@ pub enum AutomationVisualCall {
     Element(AutomationElementInput),
 }
 
-crate::common::string_enum!(ElementOperation { Tap=>"tap", LongPress=>"long_press", Text=>"text" });
-crate::common::string_enum!(ElementMatch { Text=>"text", TextContains=>"text_contains", Description=>"description", ResourceId=>"resource_id" });
+string_enum!(ElementOperation { Tap=>"tap", LongPress=>"long_press", Text=>"text" });
+string_enum!(ElementMatch { Text=>"text", TextContains=>"text_contains", Description=>"description", ResourceId=>"resource_id" });
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationElementInput {
     pub operation: ElementOperation,
     /// `text` and `description` match exactly, `text_contains` matches part of the text or the
     /// description, and `resource_id` matches the full id or the part after `:id/`.
     pub by: ElementMatch,
-    #[schemars(length(min = 1, max = 1024))]
     pub value: String,
     /// The text to enter; required for `operation: text` and rejected otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// How long to keep observing for the element before the step fails with NOT_FOUND.
     #[serde(default = "d10s")]
-    #[schemars(range(max = 60000))]
     pub wait_ms: u64,
 }
 
-crate::common::string_enum!(AutomationStepFailure { Stop=>"stop", Continue=>"continue" });
+string_enum!(AutomationStepFailure { Stop=>"stop", Continue=>"continue" });
 
 #[allow(clippy::derivable_impls)]
 impl Default for AutomationStepFailure {
@@ -171,7 +178,7 @@ impl AutomationStepFailure {
     }
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "action", content = "args")]
 pub enum AutomationAndroidCall {
     #[serde(rename = "launch")]
@@ -180,9 +187,8 @@ pub enum AutomationAndroidCall {
     Clipboard(AndroidClipboardInput),
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type")]
-#[schemars(deny_unknown_fields)]
 pub enum AutomationAction {
     #[serde(rename = "call")]
     Call {
@@ -195,14 +201,11 @@ pub enum AutomationAction {
     },
     #[serde(rename = "agent")]
     Agent {
-        #[schemars(length(min = 1))]
         agent: String,
-        #[schemars(length(min = 1))]
         prompt: String,
     },
     #[serde(rename = "sequence")]
     Sequence {
-        #[schemars(length(min = 1, max = 64))]
         children: Vec<AutomationAction>,
     },
     #[serde(rename = "conditional")]
@@ -214,16 +217,13 @@ pub enum AutomationAction {
     },
     #[serde(rename = "repeat")]
     Repeat {
-        #[schemars(range(min = 1, max = 1000))]
         count: u32,
         action: Box<AutomationAction>,
         #[serde(default)]
-        #[schemars(range(max = 86400000))]
         delay_ms: u64,
     },
     #[serde(rename = "delay")]
     Delay {
-        #[schemars(range(min = 1, max = 86400000))]
         duration_ms: u64,
     },
     #[serde(rename = "set_state")]
@@ -331,25 +331,24 @@ impl<'de> Deserialize<'de> for AutomationAction {
             .map_err(de::Error::custom)
     }
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Automation {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
     pub name: String,
     pub enabled: bool,
     pub trigger: AutomationTrigger,
     pub action: AutomationAction,
-    #[schemars(length(max = 64))]
     pub state: BTreeMap<String, ScalarValue>,
     pub revision: u64,
     pub created_at: String,
     pub updated_at: String,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationExecutionSummary {
-    pub execution_id: ExecutionId,
-    pub task_id: TaskId,
+    pub execution_id: UuidV4,
+    pub task_id: UuidV4,
     pub state: AutomationExecutionState,
     pub triggered_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -359,50 +358,26 @@ pub struct AutomationExecutionSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationSummary {
-    pub automation_id: AutomationId,
-    pub name: String,
-    pub enabled: bool,
-    pub revision: u64,
-    pub updated_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_execution: Option<AutomationExecutionSummary>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationListInput {
     #[serde(default = "d100")]
-    #[schemars(range(min = 1, max = 500))]
     pub limit: u32,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationListResult {
-    pub automations: Vec<AutomationSummary>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationGetInput {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
     #[serde(default = "d20")]
-    #[schemars(range(min = 1, max = 100))]
     pub history_limit: u32,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationGetResult {
-    pub automation: Automation,
-    pub history: Vec<AutomationExecutionSummary>,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum AutomationSaveInput {
     Create(AutomationCreateInput),
     Update(AutomationUpdateInput),
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationCreateInput {
     pub name: String,
@@ -410,10 +385,10 @@ pub struct AutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationAction,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationUpdateInput {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
     /// Current revision from automation.get or automation.list. Read again after a revision conflict.
     pub expected_revision: u64,
     pub name: String,
@@ -421,44 +396,40 @@ pub struct AutomationUpdateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationAction,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationSetEnabledInput {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
     pub enabled: bool,
     /// Current revision from automation.get or automation.list. Read again after a revision conflict.
     pub expected_revision: u64,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationRunInput {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationRunResult {
-    pub automation_id: AutomationId,
-    /// The run starts once the scheduler admits it; its execution then appears in `get` history.
-    pub run_requested: crate::True,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AutomationDeleteInput {
-    pub automation_id: AutomationId,
+    pub automation_id: UuidV4,
     /// Current revision from automation.get or automation.list. Read again after a revision conflict.
     pub expected_revision: u64,
 }
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationDeleteResult {
-    pub automation_id: AutomationId,
-    pub deleted: crate::True,
-    pub previous_revision: u64,
-}
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AutomationTaskResult {
-    pub automation_id: AutomationId,
-    pub execution_id: ExecutionId,
-    pub completed: crate::True,
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "action", content = "input")]
+pub enum AutomationCall {
+    #[serde(rename = "list")]
+    List(AutomationListInput),
+    #[serde(rename = "get")]
+    Get(AutomationGetInput),
+    #[serde(rename = "save")]
+    Save(AutomationSaveInput),
+    #[serde(rename = "set_enabled")]
+    SetEnabled(AutomationSetEnabledInput),
+    #[serde(rename = "delete")]
+    Delete(AutomationDeleteInput),
+    #[serde(rename = "run")]
+    Run(AutomationRunInput),
 }

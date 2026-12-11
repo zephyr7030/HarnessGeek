@@ -19,12 +19,10 @@ if (Test-Path -LiteralPath $uiCommon -PathType Container) {
     }
 }
 
-# The remaining shared contract is migrated later in S6.
 $edges = @{
     common = @()
     supervisor = @('common')
-    daemon = @('common', 'contract')
-    contract = @()
+    daemon = @('common')
 }
 $cratesRoot = Join-Path $root 'rust/crates'
 foreach ($directory in Get-ChildItem -LiteralPath $cratesRoot -Directory) {

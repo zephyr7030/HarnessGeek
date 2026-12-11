@@ -9,13 +9,11 @@ use crate::network::{
     interface_entries, link_facts, looked_up_route, parse_sockets, route_entries, route_prefix,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use contract::{
-    DiagnosticOutcome, DnsRecordType, ErrorCode, EthernetBuild, EthernetHeader, FileTarget,
-    FileTargetType, IcmpHeader, Ipv4Header, Ipv6Header, NetworkBuild, NetworkDiagnoseInput,
-    NetworkDiagnoseResult, NetworkScope, PacketDecodeResult, PacketDecodeSource, PacketSource,
-    TcpHeader, TransportBuild, UdpHeader,
-};
-use contract::ToolError;
+use crate::platform::net_types::{EthernetHeader, IcmpHeader, Ipv4Header, Ipv6Header, PacketDecodeResult, TcpHeader, UdpHeader};
+use crate::tools::error::ErrorCode;
+use crate::tools::filesystem_types::{FileTarget, FileTargetType};
+use crate::tools::network_types::{DiagnosticOutcome, DnsRecordType, EthernetBuild, NetworkBuild, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, PacketDecodeSource, PacketSource, TransportBuild};
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

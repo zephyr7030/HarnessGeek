@@ -3,8 +3,9 @@
 
 use crate::agent::provider::{Message, Part, ToolCall, ToolResult};
 use crate::agent::store::effective;
-use contract::{ErrorCode, RecordBody, ToolOutcome, TranscriptRecord, UserSource};
-use contract::ToolError;
+use crate::agent::records::{RecordBody, ToolOutcome, TranscriptRecord, UserSource};
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::Value;
 
 const SUMMARY_PREFIX: &str = "Summary of the earlier conversation:\n";
@@ -199,7 +200,7 @@ pub fn output_text(output: &Value) -> String {
 }
 
 struct Assistant {
-    thinking: Vec<contract::ThinkingBlock>,
+    thinking: Vec<crate::agent::records::ThinkingBlock>,
     text: String,
     calls: Vec<ToolCall>,
 }
@@ -255,7 +256,7 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::{ThinkingBlock, TurnEndStatus};
+    use crate::agent::records::{ThinkingBlock, TurnEndStatus};
     use serde_json::json;
 
     fn records(bodies: Vec<RecordBody>) -> Vec<TranscriptRecord> {
@@ -428,7 +429,7 @@ mod tests {
 #[cfg(test)]
 mod compaction_tests {
     use super::*;
-    use contract::ToolOutcome;
+    use crate::agent::records::ToolOutcome;
     use serde_json::json;
 
     #[test]
@@ -462,7 +463,7 @@ mod compaction_tests {
             record(RecordBody::User {
                 text: "go".into(),
                 attachments: vec![],
-                source: contract::UserSource::User,
+                source: crate::agent::records::UserSource::User,
                 answers_call: None,
                 config: None,
             }),

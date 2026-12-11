@@ -3,11 +3,9 @@
 
 use super::{Tools, run};
 use crate::HelperFamily;
-use contract::{
-    AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput,
-    AndroidNotificationInput, AndroidPackageInput, ErrorCode, IntentExtraValue,
-};
-use contract::ToolError;
+use crate::tools::android_types::{AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, AndroidNotificationInput, AndroidPackageInput, IntentExtraValue};
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{

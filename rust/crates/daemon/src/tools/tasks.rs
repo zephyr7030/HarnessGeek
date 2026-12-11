@@ -1,8 +1,9 @@
 //! Tasks: tool calls that outlive their request. The table is held in memory and written whole to
 //! `tasks.json` on every change; a task that was running when the daemon ended is interrupted.
 
-use contract::{ErrorCode, MotherTool, PublicError, TaskState};
-use contract::ToolError;
+use crate::tools::error::{ErrorCode, PublicError};
+use crate::tools::task_types::{MotherTool, TaskState};
+use crate::tools::error::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{

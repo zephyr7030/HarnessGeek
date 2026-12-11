@@ -1,7 +1,7 @@
 use crate::frontend::{FrontendRequest, Pusher};
-use contract::ErrorCode;
+use crate::tools::error::ErrorCode;
 use common::ModuleIdentity;
-use contract::ToolError;
+use crate::tools::error::ToolError;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{

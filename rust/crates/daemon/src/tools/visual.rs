@@ -3,11 +3,10 @@
 //! tree first, so it never lands on a screen other than the one the caller observed.
 
 use super::{Tools, artifacts, run, spawn};
-use contract::{
-    DisplayGeometry, ErrorCode, NodeBounds, VisualInteractInput, VisualNode,
-    VisualObserveInput, VisualSource, VisualViewInput,
-};
-use contract::ToolError;
+use crate::platform::visual_types::{DisplayGeometry, NodeBounds, VisualNode};
+use crate::tools::error::ErrorCode;
+use crate::tools::visual_types::{VisualInteractInput, VisualObserveInput, VisualSource, VisualViewInput};
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -165,8 +164,8 @@ pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, Tool
             .open(path)
             .map_err(opened)?,
         VisualSource::ContentUri { content_uri } => crate::content::open(
-            &contract::FileTarget {
-                target_type: contract::FileTargetType::ContentUri,
+            &crate::tools::filesystem_types::FileTarget {
+                target_type: crate::tools::filesystem_types::FileTargetType::ContentUri,
                 value: content_uri.clone(),
             },
             &tools.base,
@@ -528,7 +527,7 @@ fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, ToolError
 fn encode(
     tools: &Tools,
     source: &Path,
-    region: Option<&contract::Region>,
+    region: Option<&crate::platform::visual_types::Region>,
 ) -> Result<(Vec<u8>, u32, u32), ToolError> {
     let (_, output) = scratch(&tools.base, "jpg")?;
     let encoded = (|| {

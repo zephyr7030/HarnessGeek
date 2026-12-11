@@ -1,4 +1,4 @@
-use contract::ContextStatus;
+use crate::tools::context_types::ContextStatus;
 
 pub(crate) fn status(sdk_int: u32, host_generation: u64) -> ContextStatus {
     ContextStatus {

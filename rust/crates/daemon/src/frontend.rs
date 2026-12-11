@@ -13,11 +13,10 @@ use crate::{
     ModuleIdentity,
     unix_transport::{peer_uid, receive_json, send_json},
 };
-use contract::{
-    DAEMON_ROLE, DaemonHello, ErrorCode, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello,
-    FrontendVisibility, LINK_PROTOCOL_VERSION, LinkFrame, UuidV4,
-};
-use contract::ToolError;
+use crate::host::link::{DAEMON_ROLE, DaemonHello, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello, FrontendVisibility, LINK_PROTOCOL_VERSION, LinkFrame};
+use crate::id::UuidV4;
+use crate::tools::error::ErrorCode;
+use crate::tools::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,

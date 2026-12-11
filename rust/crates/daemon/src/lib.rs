@@ -1,10 +1,20 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use contract::{CapabilityState, ErrorCode};
-use contract::ToolError;
+use tools::error::{ErrorCode, ToolError};
+
+macro_rules! string_enum {
+    ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub enum $name { $(#[serde(rename = $value)] $variant),+ }
+    };
+}
+
 use serde::{Deserialize, Serialize};
 
 pub mod agent;
+pub mod host;
+pub mod id;
+pub mod platform;
 
 #[cfg(unix)]
 mod android;
@@ -12,13 +22,14 @@ mod android;
 mod guard;
 #[path = "platform/tls.rs"]
 mod tls;
-#[cfg(unix)]
-mod tools;
+pub mod tools;
 #[cfg(any(unix, test))]
 #[path = "tools/visual/screen.rs"]
 mod screen;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub use host::link::LINK_PROTOCOL_VERSION as PROTOCOL_VERSION;
+
+string_enum!(CapabilityState { Available=>"available", Unavailable=>"unavailable", Unknown=>"unknown" });
 
 /// The product versionCode this daemon was built as, `major * 1_000_000 + minor * 1_000 + patch`
 /// of the crate version. The build requires that version to equal the one `gradle.properties`
@@ -374,7 +385,7 @@ pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), ToolError
 #[cfg(test)]
 mod b7_tests {
     use super::validate_working_directory;
-    use contract::ErrorCode;
+    use crate::tools::error::ErrorCode;
     use std::path::PathBuf;
 
     #[test]
@@ -410,20 +421,20 @@ mod b7_tests {
 
 /// Explains a helper `NOT_FOUND` on `android.launch` by naming the missing package or component.
 pub fn explain_launch_error(
-    input: &contract::AndroidLaunchInput,
+    input: &crate::tools::android_types::AndroidLaunchInput,
     error: ToolError,
 ) -> ToolError {
     if error.code != ErrorCode::NotFound {
         return error;
     }
     match input {
-        contract::AndroidLaunchInput::Package { package_name } => ToolError {
+        crate::tools::android_types::AndroidLaunchInput::Package { package_name } => ToolError {
             code: ErrorCode::NotFound,
             reason: "package is not installed or has no launchable activity",
             os_error: error.os_error,
             peer_reason: Some(format!("package is not installed: {package_name}")),
         },
-        contract::AndroidLaunchInput::Component {
+        crate::tools::android_types::AndroidLaunchInput::Component {
             package_name,
             class_name,
         } => ToolError {
@@ -480,8 +491,9 @@ mod v4_tests {
 #[cfg(test)]
 mod b8_tests {
     use super::explain_launch_error;
-    use contract::{AndroidLaunchInput, ErrorCode};
-    use contract::ToolError;
+    use crate::tools::android_types::AndroidLaunchInput;
+    use crate::tools::error::ErrorCode;
+    use crate::tools::error::ToolError;
 
     #[test]
     fn b8_missing_package_launch_reports_uninstalled_and_package_name() {

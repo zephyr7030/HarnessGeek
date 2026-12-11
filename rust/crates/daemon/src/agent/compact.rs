@@ -6,7 +6,7 @@
 use crate::agent::provider::{ChatRequest, Message, Part};
 use crate::agent::runner::Model;
 use crate::agent::store::effective;
-use contract::{RecordBody, TranscriptRecord};
+use crate::agent::records::{RecordBody, TranscriptRecord};
 
 /// Thresholds of one model, from settings and the model's window (agent.md §6).
 #[derive(Clone, Copy, Debug)]
@@ -160,7 +160,7 @@ pub fn fallback_boundary(records: &[TranscriptRecord], keep: u64) -> Option<(u64
         ) && !matches!(
             record.body,
             RecordBody::User {
-                source: contract::UserSource::Answer,
+                source: crate::agent::records::UserSource::Answer,
                 ..
             }
         );
@@ -308,7 +308,7 @@ fn split(text: &str, part_tokens: u64) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use contract::{ToolOutcome, Usage, UserSource};
+    use crate::agent::records::{ToolOutcome, Usage, UserSource};
     use serde_json::json;
 
     fn records(bodies: Vec<RecordBody>) -> Vec<TranscriptRecord> {
