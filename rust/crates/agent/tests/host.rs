@@ -1,5 +1,5 @@
 use agent::host::{AgentHost, DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
-use agent::tools::RuntimePort;
+use agent::tools::{RuntimePort, ToolCallError};
 use contract::{
     ErrorCode, SessionNotification, SessionNotificationKind, UuidV4, WebSearchInput,
     WebSearchResult,
@@ -17,21 +17,18 @@ struct FakeRuntime {
 }
 
 impl RuntimePort for FakeRuntime {
-    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
-        let envelope: Value = serde_json::from_slice(&envelope).unwrap();
-        let payload = envelope["payload"].clone();
-        self.calls.lock().unwrap().push(payload.clone());
-        let result = match (payload["tool"].as_str(), payload["action"].as_str()) {
-            (Some("command"), Some("run"))
-                if payload["input"]["command"]
+    fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
+        self.calls.lock().unwrap().push(json!({"tool": tool, "action": action, "input": input}));
+        Ok(match (tool, action) {
+            ("command", "run")
+                if input["command"]
                     .as_str()
                     .is_some_and(|command| command.starts_with("exec /system/bin/sh ")) =>
             {
                 json!({"task_id": "search", "state": "queued"})
             }
-            (Some("command"), Some("run")) => json!({"task_id": "t1", "state": "queued"}),
-            (Some("filesystem"), Some("write")) => {
-                let input = &payload["input"];
+            ("command", "run") => json!({"task_id": "t1", "state": "queued"}),
+            ("filesystem", "write") => {
                 std::fs::write(
                     input["target"]["value"].as_str().unwrap(),
                     input["content"].as_str().unwrap(),
@@ -39,16 +36,15 @@ impl RuntimePort for FakeRuntime {
                 .unwrap();
                 json!({"bytes_written": 1})
             }
-            (Some("task_control"), Some("get")) if payload["input"]["task_id"] == "search" => {
+            ("task_control", "get") if input["task_id"] == "search" => {
                 json!({"task_id": "search", "state": "completed", "result": {"exit_code": 0,
                     "stdout": r#"[{"title":"Skill result","url":"https://example.com/skill","snippet":"Search skill"}]"#}})
             }
-            (Some("task_control"), Some("get")) => {
+            ("task_control", "get") => {
                 json!({"task_id": "t1", "state": "completed", "result": {"exit_code": 0, "stdout": "uid=0(root)"}})
             }
             _ => json!({}),
-        };
-        Ok(serde_json::to_vec(&json!({"outcome": "success", "protocol_version": 1, "request_id": envelope["request_id"], "result": result})).unwrap())
+        })
     }
 
     fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {

@@ -116,19 +116,22 @@ impl<'de> Deserialize<'de> for PublicPayload {
                 "payload must contain exactly tool, action, and input",
             ));
         }
-        let tool = object
-            .remove("tool")
-            .and_then(|value| value.as_str().map(ToOwned::to_owned))
+        let tool = object.remove("tool").expect("checked for tool above");
+        let tool = tool
+            .as_str()
             .ok_or_else(|| de::Error::custom("tool must be a string"))?;
-        let call = serde_json::Value::Object(object.clone());
+        Self::decode(tool, &value).map_err(de::Error::custom)
+    }
+}
+
+impl PublicPayload {
+    pub(crate) fn decode(tool: &str, call: &serde_json::Value) -> Result<Self, serde_json::Error> {
         macro_rules! decode {
             ($type:ty, $variant:ident) => {
-                serde_json::from_value::<$type>(call)
-                    .map(|call| Self::$variant { call })
-                    .map_err(de::Error::custom)
+                <$type>::deserialize(call).map(|call| Self::$variant { call })
             };
         }
-        match tool.as_str() {
+        match tool {
             "context" => decode!(ContextCall, Context),
             "filesystem" => decode!(FilesystemCall, Filesystem),
             "command" => decode!(CommandCall, Command),

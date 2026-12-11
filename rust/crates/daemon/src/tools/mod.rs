@@ -14,8 +14,8 @@ pub(crate) mod visual;
 use crate::android::HelperPort;
 use contract::{
     CommandCall, ContextCall, ContextStatus, ErrorCode, ErrorDetailValue, FilesystemCall,
-    NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload, PublicResponse,
-    RequestId, TaskControlCall, VisualCall,
+    NetworkCall, NetworkCaptureInput, NetworkPacketInput, PublicError, PublicPayload,
+    TaskControlCall, VisualCall, decode_tool_call,
 };
 use domain::DomainError;
 use serde_json::Value;
@@ -97,23 +97,27 @@ impl Tools {
         &self.status
     }
 
-    /// The response to one decoded request.
     pub(crate) fn call(
         self: &std::sync::Arc<Self>,
-        request_id: RequestId,
-        operation: &str,
-        payload: &PublicPayload,
-    ) -> PublicResponse<Value> {
+        tool: &str,
+        action: &str,
+        input: Value,
+    ) -> Result<Value, PublicError> {
+        self.dispatch(decode_tool_call(tool, action, input)?)
+            .map_err(|error| public_error(&error, &format!("{tool}.{action}")))
+    }
+
+    fn dispatch(self: &std::sync::Arc<Self>, payload: PublicPayload) -> Result<Value, DomainError> {
         let task_not_found = || DomainError::new(ErrorCode::NotFound, "Task not found");
-        let result = match payload {
+        match payload {
             PublicPayload::Context {
                 call: ContextCall::Status(_),
             } => Ok(serde_json::json!(self.status())),
-            PublicPayload::Android { call } => android::call(self, call),
-            PublicPayload::Automation { call } => self.automations.call(call.clone()),
+            PublicPayload::Android { call } => android::call(self, &call),
+            PublicPayload::Automation { call } => self.automations.call(call),
             PublicPayload::Command {
                 call: CommandCall::Run(input),
-            } => command::run(self, input.clone()),
+            } => command::run(self, input),
             PublicPayload::TaskControl { call } => match call {
                 TaskControlCall::List(input) => {
                     self.tasks.list(input.states.as_deref(), input.limit)
@@ -121,7 +125,7 @@ impl Tools {
                 TaskControlCall::Get(input) => self.tasks.get(input.task_id.as_str()).ok_or_else(task_not_found),
                 TaskControlCall::Cancel(input) => self.tasks.cancel(input.task_id.as_str()).ok_or_else(task_not_found),
             },
-            PublicPayload::Filesystem { call } => match call.clone() {
+            PublicPayload::Filesystem { call } => match call {
                 FilesystemCall::Inspect(input) => filesystem::inspect(input),
                 FilesystemCall::Read(input) => filesystem::read(self, input),
                 FilesystemCall::Write(input) => filesystem::write(input),
@@ -132,9 +136,9 @@ impl Tools {
                 NetworkCall::Inspect(input) => {
                     network::inspect(self, input.scope, input.max_entries)
                 }
-                NetworkCall::Diagnose(input) => network::diagnose(self, input),
+                NetworkCall::Diagnose(input) => network::diagnose(self, &input),
                 NetworkCall::Packet(NetworkPacketInput::Decode { source }) => {
-                    network::decode(self, source)
+                    network::decode(self, &source)
                 }
                 NetworkCall::Capture(NetworkCaptureInput::Start {
                     interface,
@@ -145,14 +149,14 @@ impl Tools {
                     persist_to,
                 }) => capture::start(
                     self,
-                    interface.clone(),
-                    filter.clone(),
+                    interface,
+                    filter,
                     capture::Limits {
-                        max_packets: *max_packets,
-                        max_bytes: *max_bytes,
-                        max_duration_ms: *max_duration_ms,
+                        max_packets,
+                        max_bytes,
+                        max_duration_ms,
                     },
-                    persist_to.clone(),
+                    persist_to,
                 ),
                 NetworkCall::Capture(NetworkCaptureInput::Stop { capture_id }) => {
                     capture::stop(self, capture_id.as_str())
@@ -162,7 +166,7 @@ impl Tools {
                     offset_packet,
                     max_packets,
                     include_payload,
-                }) => capture::read(file, *offset_packet, *max_packets, *include_payload),
+                }) => capture::read(&file, offset_packet, max_packets, include_payload),
                 NetworkCall::Packet(NetworkPacketInput::Build {
                     ethernet,
                     network,
@@ -171,8 +175,8 @@ impl Tools {
                 }) => network::build(
                     self,
                     ethernet.as_ref(),
-                    network,
-                    transport,
+                    &network,
+                    &transport,
                     payload_base64.as_deref(),
                 ),
                 NetworkCall::Packet(NetworkPacketInput::Inject {
@@ -180,17 +184,13 @@ impl Tools {
                     packet,
                     count,
                     interval_ms,
-                }) => network::inject(self, interface, packet, *count, *interval_ms),
+                }) => network::inject(self, &interface, &packet, count, interval_ms),
             },
             PublicPayload::Visual { call } => match call {
-                VisualCall::Observe(input) => visual::observe(self, input),
-                VisualCall::View(input) => visual::view(self, input),
-                VisualCall::Interact(input) => visual::interact(self, input),
+                VisualCall::Observe(input) => visual::observe(self, &input),
+                VisualCall::View(input) => visual::view(self, &input),
+                VisualCall::Interact(input) => visual::interact(self, &input),
             },
-        };
-        match result {
-            Ok(result) => PublicResponse::success(request_id, result),
-            Err(error) => PublicResponse::error(Some(request_id), public_error(&error, operation)),
         }
     }
 }

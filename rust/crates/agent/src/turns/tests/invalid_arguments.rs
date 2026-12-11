@@ -2,7 +2,7 @@ use super::*;
 use crate::host::{DeviceFacts, DevicePort, EventPort, TurnDeviceFacts};
 use crate::provider::{Completion, ProviderError, StopReason, ToolResult};
 use crate::store::Transcript;
-use crate::tools::RuntimePort;
+use crate::tools::{RuntimePort, ToolCallError};
 use std::{
     collections::BTreeSet,
     fs,
@@ -196,12 +196,12 @@ struct ValidationPort {
 }
 
 impl RuntimePort for ValidationPort {
-    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+    fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
         self.submitted.fetch_add(1, Ordering::Relaxed);
-        let error = runtime::decode_public(&envelope)
+        let error = contract::decode_tool_call(tool, action, input)
             .expect_err("an invalid argument case passed the decoder");
         self.decoded.fetch_add(1, Ordering::Relaxed);
-        Ok(serde_json::to_vec(&error).unwrap())
+        Err(ToolCallError::Tool(error))
     }
 
     fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {

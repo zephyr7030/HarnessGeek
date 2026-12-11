@@ -17,7 +17,7 @@ use crate::{
 };
 use agent::{
     host::{AgentHost, EventPort},
-    tools::RuntimePort,
+    tools::{RuntimePort, ToolCallError},
 };
 use chrono::{SecondsFormat, Utc};
 use common::{
@@ -26,8 +26,8 @@ use common::{
     DAEMON_WATCH_NETWORK_LINE, DaemonStart,
 };
 use contract::{
-    ErrorCode, RuntimeHost, SessionNotification, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput,
-    WebSearchResult,
+    ErrorCode, PublicResponse, RuntimeHost, SessionNotification, ToolInput, UuidV4,
+    WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
 };
 use domain::DomainError;
 use persistence::{
@@ -696,9 +696,24 @@ impl Daemon {
             .filter(|value| value.is_object())
             .ok_or_else(invalid_payload)?;
         let encoded = serde_json::to_vec(envelope).map_err(|_| invalid_payload())?;
-        let response = self.submitter()?.submit_blocking(encoded)?;
-        serde_json::from_slice(&response)
-            .map_err(|_| io_error("Magisk Runtime response is invalid"))
+        let host = self.submitter()?;
+        let tools = host.tools()?;
+        let response = match runtime::decode_public_envelope(&encoded) {
+            Ok(request) => {
+                let ToolInput {
+                    tool,
+                    action,
+                    input,
+                } = request.payload;
+                match tools.call(&tool, &action, input) {
+                    Ok(result) => PublicResponse::success(request.request_id, result),
+                    Err(error) => PublicResponse::error(Some(request.request_id), error),
+                }
+            }
+            Err(error) => *error,
+        };
+        serde_json::to_value(response)
+            .map_err(|_| DomainError::new(ErrorCode::InternalError, "tool response encoding failed"))
     }
 
     /// The Runtime session and the current host status for diagnostics.
@@ -1100,8 +1115,13 @@ impl RuntimePort for DaemonRuntime {
         })
     }
 
-    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
-        self.daemon()?.submitter()?.submit_blocking(envelope)
+    fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
+        let host = self.daemon().and_then(|daemon| daemon.submitter())
+            .map_err(ToolCallError::Host)?;
+        host.tools()
+            .map_err(ToolCallError::Host)?
+            .call(tool, action, input)
+            .map_err(ToolCallError::Tool)
     }
 
     fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError> {

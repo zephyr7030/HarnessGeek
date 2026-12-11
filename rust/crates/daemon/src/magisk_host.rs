@@ -51,34 +51,18 @@ pub(crate) struct MagiskHost {
     async_runtime: tokio::runtime::Runtime,
 }
 
-/// The one path from a public request to this host's Core.
+/// Access to this host's tools while its lifetime lease is valid.
 #[derive(Clone)]
 pub(crate) struct HostSubmitter {
     store: Arc<StateStore>,
     lease: Arc<LifetimeLease>,
-    handle: tokio::runtime::Handle,
     tools: Arc<crate::tools::Tools>,
 }
 
 impl HostSubmitter {
-    async fn submit(&self, encoded: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+    pub(crate) fn tools(&self) -> Result<&Arc<crate::tools::Tools>, DomainError> {
         self.store.validate_lease(&self.lease)?;
-        let response = match runtime::decode_public(&encoded) {
-            Ok((request, operation)) => {
-                let tools = Arc::clone(&self.tools);
-                tokio::task::spawn_blocking(move || {
-                    tools.call(request.request_id, &operation, &request.payload)
-                })
-                .await
-                .map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "a tool call ended unexpectedly")
-                })?
-            }
-            Err(error) => *error,
-        };
-        serde_json::to_vec(&response).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "tool response encoding failed")
-        })
+        Ok(&self.tools)
     }
 
     /// Waits until the screen is free and holds it for an agent turn.
@@ -100,19 +84,6 @@ impl HostSubmitter {
             .mime
             .ok_or_else(|| DomainError::new(ErrorCode::IoError, "the image has no MIME type"))?;
         Ok((artifacts.open(image_ref)?, mime))
-    }
-
-    /// Submits one public envelope from a thread outside this host's reactor.
-    pub(crate) fn submit_blocking(&self, encoded: Vec<u8>) -> Result<Vec<u8>, DomainError> {
-        let submitter = self.clone();
-        self.handle
-            .block_on(
-                self.handle
-                    .spawn(async move { submitter.submit(encoded).await }),
-            )
-            .map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "Magisk Runtime submission ended")
-            })?
     }
 }
 
@@ -242,7 +213,6 @@ impl MagiskHost {
         let submitter = HostSubmitter {
             store: Arc::clone(&store),
             lease: Arc::clone(&lease),
-            handle: async_runtime.handle().clone(),
             tools,
         };
         Ok(Self {

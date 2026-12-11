@@ -1,4 +1,4 @@
-use crate::UuidV4;
+use crate::{ACTION_SPECS, ErrorCode, ErrorDetailValue, PublicError, PublicPayload, UuidV4};
 use schemars::{Schema, schema_for};
 use serde_json::{Map, Value};
 use std::{
@@ -46,6 +46,48 @@ fn agent_tool_schema_value(tool: &str) -> Option<Value> {
 /// Diagnose why `value` failed to deserialize as a `PublicRequest`, returning `(field_path, reason)`.
 pub fn diagnose_public_request_error(value: &Value, serde_error: &str) -> (String, String) {
     diagnose_value_against_schema(value, public_request_schema_value(), "$", serde_error)
+}
+
+/// Parse a tool's arguments and preserve the field paths clients already receive.
+pub fn decode_tool_call(tool: &str, action: &str, input: Value) -> Result<PublicPayload, PublicError> {
+    let mut call = Value::Object(Map::from_iter([
+        ("action".to_owned(), Value::String(action.to_owned())),
+        ("input".to_owned(), input),
+    ]));
+    PublicPayload::decode(tool, &call).map_err(|error| {
+        static SCHEMA: OnceLock<Value> = OnceLock::new();
+        let schema = SCHEMA.get_or_init(|| {
+            serde_json::to_value(schema_for!(PublicPayload))
+                .expect("PublicPayload schema serializes to JSON")
+        });
+        call["tool"] = Value::String(tool.to_owned());
+        let (field, reason) =
+            diagnose_value_against_schema(&call, schema, "payload", &error.to_string());
+        PublicError::invalid_argument(tool_operation(tool, action), field, reason)
+    })
+}
+
+pub fn tool_operation(tool: &str, action: &str) -> String {
+    if ACTION_SPECS
+        .iter()
+        .any(|spec| spec.tool == tool && spec.action == action)
+    {
+        format!("{tool}.{action}")
+    } else {
+        "contract.request".to_owned()
+    }
+}
+
+impl PublicError {
+    pub fn invalid_argument(operation: String, field: String, reason: String) -> Self {
+        Self {
+            details: Some(BTreeMap::from([
+                ("field".to_owned(), ErrorDetailValue::String(field)),
+                ("reason".to_owned(), ErrorDetailValue::String(reason)),
+            ])),
+            ..Self::new(ErrorCode::InvalidArgument, operation)
+        }
+    }
 }
 
 /// Diagnose why an agent tool argument value (`{action, input}`) failed to deserialize, returning

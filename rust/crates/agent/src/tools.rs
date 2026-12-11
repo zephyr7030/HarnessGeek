@@ -9,7 +9,8 @@ use crate::diff;
 use crate::provider::{ToolCall, ToolSpec};
 use crate::runner::{BoxFuture, Control, ToolOutput, Tools};
 use contract::{
-    ErrorCode, ToolOutcome, UuidV4, WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult,
+    ErrorCode, PUBLIC_REQUEST_OVERHEAD, PublicError, ToolOutcome, UuidV4, WEB_SEARCH_OPERATION,
+    WebSearchInput, WebSearchResult,
 };
 use domain::DomainError;
 use serde_json::{Map, Value, json};
@@ -363,8 +364,8 @@ pub trait RuntimePort: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
-    /// One public request envelope in, its response envelope out. Blocks.
-    fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError>;
+    /// Calls one daemon tool. Blocks.
+    fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError>;
     /// The bytes and MIME type of a Runtime image artifact. Blocks.
     fn read_image(&self, image_ref: &str) -> Result<(Vec<u8>, String), DomainError>;
     /// The frontend browser's search response. Blocks until the link answers or times out.
@@ -374,6 +375,12 @@ pub trait RuntimePort: Send + Sync {
             "frontend web search is unavailable",
         ))
     }
+}
+
+#[derive(Debug)]
+pub enum ToolCallError {
+    Tool(PublicError),
+    Host(DomainError),
 }
 
 /// Runtime tool calls for one session's turn.
@@ -558,36 +565,33 @@ impl RuntimeTools {
         })
     }
 
-    /// One Runtime request: its result, or the error it reported as text.
+    /// One backend call: its result, or the error it reported as text.
     async fn request(&self, tool: &str, action: &str, input: Value) -> Result<Value, String> {
-        let envelope = json!({
-            "protocol_version": contract::PROTOCOL_VERSION,
-            "request_id": uuid::Uuid::new_v4().hyphenated().to_string(),
-            "payload": {"tool": tool, "action": action, "input": input},
-        });
+        // Keep the existing model input limit after removing the request envelope.
+        let size = serde_json::to_vec(&input)
+            .map_err(|error| error.to_string())?
+            .len();
+        if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > runtime::UI_ENVELOPE_LIMIT_BYTES
+        {
+            return Err(json!(PublicError::new(ErrorCode::ResourceLimit, "contract.request"))
+                .to_string());
+        }
         let port = Arc::clone(&self.port);
-        let bytes = serde_json::to_vec(&envelope).map_err(|error| error.to_string())?;
-        let response = tokio::task::spawn_blocking(move || port.submit(bytes))
+        let (tool_name, action_name) = (tool.to_owned(), action.to_owned());
+        let result = tokio::task::spawn_blocking(move || port.call(&tool_name, &action_name, input))
             .await
-            .map_err(|_| "the Runtime call was abandoned".to_owned())?
-            .map_err(|error| format!("{:?}: {}", error.code, error.reason))?;
-        let response: Value = serde_json::from_slice(&response)
-            .map_err(|_| "the Runtime answer is not JSON".to_owned())?;
-        match response["outcome"].as_str() {
-            Some("success") => Ok(response["result"].clone()),
-            _ => {
-                let error = response
-                    .get("error")
-                    .map_or_else(|| response.to_string(), Value::to_string);
-                // The Runtime names no field; the model needs the shape to fix its call.
-                Err(if response["error"]["code"] == "INVALID_ARGUMENT" {
-                    match input_shape(tool, action) {
-                        Some(shape) => format!("{error}\n{tool}.{action} input: {shape}"),
-                        None => error,
-                    }
-                } else {
-                    error
-                })
+            .map_err(|_| "the Runtime call was abandoned".to_owned())?;
+        match result {
+            Ok(result) => Ok(result),
+            Err(ToolCallError::Host(error)) => Err(format!("{:?}: {}", error.code, error.reason)),
+            Err(ToolCallError::Tool(error)) => {
+                let text = json!(error).to_string();
+                if error.code == ErrorCode::InvalidArgument
+                    && let Some(shape) = input_shape(tool, action)
+                {
+                    return Err(format!("{text}\n{tool}.{action} input: {shape}"));
+                }
+                Err(text)
             }
         }
     }
@@ -833,19 +837,12 @@ impl Drop for CancelOnDrop {
         let Some(task_id) = self.task_id.take() else {
             return;
         };
-        let envelope = json!({
-            "protocol_version": contract::PROTOCOL_VERSION,
-            "request_id": uuid::Uuid::new_v4().hyphenated().to_string(),
-            "payload": {"tool": "task_control", "action": "cancel", "input": {"task_id": task_id}},
-        });
         let port = Arc::clone(&self.port);
-        if let Ok(bytes) = serde_json::to_vec(&envelope) {
-            // The stop that dropped this call has already been recorded; the cancel's outcome
-            // shows in the task list.
-            std::thread::spawn(move || {
-                let _ = port.submit(bytes);
-            });
-        }
+        // The stop that dropped this call has already been recorded; the cancel's outcome
+        // shows in the task list.
+        std::thread::spawn(move || {
+            let _ = port.call("task_control", "cancel", json!({"task_id": task_id}));
+        });
     }
 }
 
@@ -1642,25 +1639,42 @@ mod tests {
     struct EndlessCommand(std::sync::Mutex<Vec<String>>);
 
     impl RuntimePort for EndlessCommand {
-        fn submit(&self, envelope: Vec<u8>) -> Result<Vec<u8>, DomainError> {
-            let envelope: Value = serde_json::from_slice(&envelope).unwrap();
-            let payload = &envelope["payload"];
-            let call = format!(
-                "{}.{}",
-                payload["tool"].as_str().unwrap(),
-                payload["action"].as_str().unwrap()
-            );
-            self.0.lock().unwrap().push(call);
-            if let Some(cwd) = payload["input"]["cwd"].as_str() {
+        fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
+            self.0.lock().unwrap().push(format!("{tool}.{action}"));
+            if let Some(cwd) = input["cwd"].as_str() {
                 self.0.lock().unwrap().push(format!("cwd={cwd}"));
             }
-            let result = json!({"task_id": "t1", "state": "running"});
-            Ok(serde_json::to_vec(&json!({"outcome": "success", "result": result})).unwrap())
+            Ok(json!({"task_id": "t1", "state": "running"}))
         }
 
         fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {
             unreachable!()
         }
+    }
+
+    #[tokio::test]
+    async fn direct_calls_preserve_the_model_input_limit() {
+        let port = Arc::new(EndlessCommand(std::sync::Mutex::default()));
+        let tools = RuntimeTools {
+            port: port.clone(),
+            blobs: PathBuf::new(),
+            foreground_wait: Duration::ZERO,
+            workspace: None,
+        };
+        let old_request = |input: &Value| json!({
+            "protocol_version": contract::PROTOCOL_VERSION,
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "payload": {"tool": "command", "action": "run", "input": input},
+        });
+        let input_overhead = old_request(&json!({"command": "\n"})).to_string().len();
+        let padding = "x".repeat(runtime::UI_ENVELOPE_LIMIT_BYTES - input_overhead);
+        let at_limit = json!({"command": format!("{padding}\n")});
+        let over_limit = json!({"command": format!("{padding}\n!")});
+        assert_eq!(old_request(&at_limit).to_string().len(), runtime::UI_ENVELOPE_LIMIT_BYTES);
+        assert!(tools.request("command", "run", at_limit).await.is_ok());
+        let error = tools.request("command", "run", over_limit).await.unwrap_err();
+        assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "RESOURCE_LIMIT");
+        assert_eq!(*port.0.lock().unwrap(), ["command.run"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1761,7 +1775,7 @@ mod tests {
     async fn b9_failed_web_search_suggests_fetch() {
         struct OfflineSearch;
         impl RuntimePort for OfflineSearch {
-            fn submit(&self, _: Vec<u8>) -> Result<Vec<u8>, DomainError> {
+            fn call(&self, _: &str, _: &str, _: Value) -> Result<Value, ToolCallError> {
                 unreachable!()
             }
             fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), DomainError> {

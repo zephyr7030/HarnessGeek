@@ -2,12 +2,12 @@ use crate::{
     ArtifactPort, CapabilityPort, ExecutionPort, HostControlPort, PersistencePort, RuntimeCore,
 };
 use contract::{
-    ACTION_SPECS, ErrorCode, ErrorDetailValue, PublicError, PublicRequest, PublicResponse,
-    RequestId, diagnose_public_request_error,
+    ErrorCode, PublicError, PublicRequest, PublicResponse, RequestId, ToolInput,
+    diagnose_public_request_error, tool_operation,
 };
 use domain::DomainError;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 /// Why a public tool call has no result: a refusal before any execution settled, or the
 /// settled execution's own public error, which the reply carries unchanged.
@@ -156,6 +156,18 @@ where
 pub fn decode_public(
     encoded: &[u8],
 ) -> Result<(PublicRequest, String), Box<PublicResponse<Value>>> {
+    decode_request(encoded)
+}
+
+pub fn decode_public_envelope(
+    encoded: &[u8],
+) -> Result<PublicRequest<ToolInput>, Box<PublicResponse<Value>>> {
+    decode_request(encoded).map(|(request, _)| request)
+}
+
+fn decode_request<T: DeserializeOwned>(
+    encoded: &[u8],
+) -> Result<(PublicRequest<T>, String), Box<PublicResponse<Value>>> {
     if encoded.len() > crate::UI_ENVELOPE_LIMIT_BYTES {
         return Err(Box::new(public_failure(
             None,
@@ -186,14 +198,10 @@ pub fn decode_public(
             "contract.request",
         )));
     }
-    let operation = ACTION_SPECS
-        .iter()
-        .find(|spec| {
-            value.pointer("/payload/tool").and_then(Value::as_str) == Some(spec.tool)
-                && value.pointer("/payload/action").and_then(Value::as_str) == Some(spec.action)
-        })
-        .map(|spec| format!("{}.{}", spec.tool, spec.action))
-        .unwrap_or_else(|| "contract.request".to_owned());
+    let operation = tool_operation(
+        value.pointer("/payload/tool").and_then(Value::as_str).unwrap_or_default(),
+        value.pointer("/payload/action").and_then(Value::as_str).unwrap_or_default(),
+    );
     serde_json::from_slice(encoded)
         .map(|request| (request, operation.clone()))
         .map_err(|error| {
@@ -210,20 +218,7 @@ fn invalid_argument_failure(
 ) -> Box<PublicResponse<Value>> {
     Box::new(PublicResponse::error(
         request_id,
-        PublicError {
-            code: ErrorCode::InvalidArgument,
-            operation: operation.to_owned(),
-            retryable: false,
-            message: None,
-            capability: None,
-            details: Some(BTreeMap::from([
-                ("field".to_owned(), ErrorDetailValue::String(field.to_owned())),
-                (
-                    "reason".to_owned(),
-                    ErrorDetailValue::String(reason.to_owned()),
-                ),
-            ])),
-        },
+        PublicError::invalid_argument(operation.to_owned(), field.to_owned(), reason.to_owned()),
     ))
 }
 
@@ -252,17 +247,7 @@ pub(crate) fn public_failure(
     code: ErrorCode,
     operation: &str,
 ) -> PublicResponse<Value> {
-    PublicResponse::error(
-        request_id,
-        PublicError {
-            code,
-            operation: operation.to_owned(),
-            retryable: false,
-            message: None,
-            capability: None,
-            details: None,
-        },
-    )
+    PublicResponse::error(request_id, PublicError::new(code, operation))
 }
 
 pub(crate) fn encode_public(response: PublicResponse<Value>) -> Vec<u8> {

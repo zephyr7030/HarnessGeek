@@ -719,6 +719,10 @@ fn cancelled() -> DomainError {
     DomainError::new(ErrorCode::Cancelled, "AutomationExecution was cancelled")
 }
 
+fn call_encoding_failed() -> DomainError {
+    DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed")
+}
+
 impl Run<'_> {
     fn remaining(&self) -> Duration {
         BUDGET.saturating_sub(self.started.elapsed())
@@ -860,21 +864,19 @@ impl Run<'_> {
                 .element(input, lease_id.unwrap_or_default())
                 .map(|()| (None, None));
         }
-        let mut payload = serde_json::to_value(call).map_err(|_| {
-            DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed")
-        })?;
-        if let Some(args) = payload
+        let mut payload = serde_json::to_value(call).map_err(|_| call_encoding_failed())?;
+        let mut input = payload
             .as_object_mut()
             .and_then(|object| object.remove("args"))
-        {
-            payload["input"] = args;
-        }
+            .ok_or_else(call_encoding_failed)?;
+        let tool = payload["tool"].as_str().ok_or_else(call_encoding_failed)?;
+        let action = payload["action"].as_str().ok_or_else(call_encoding_failed)?;
         if let Some(lease_id) = lease_id
-            && payload["action"] == "interact"
+            && action == "interact"
         {
-            payload["input"]["lease_id"] = lease_id;
+            input["lease_id"] = lease_id;
         }
-        let mut result = self.submit(payload)?;
+        let mut result = self.call_tool(tool, action, input)?;
         if let Some(task_id) = result["task_id"].as_str().map(str::to_owned) {
             result = self.await_task(&task_id)?;
         }
@@ -894,33 +896,21 @@ impl Run<'_> {
         Ok((None, None))
     }
 
-    fn submit(&self, payload: Value) -> Result<Value, DomainError> {
-        let request = contract::PublicRequest {
-            protocol_version: contract::ProtocolVersion,
-            request_id: contract::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
-                .map_err(|_| {
-                    DomainError::new(ErrorCode::InternalError, "UUID generation failed")
-                })?,
-            payload: serde_json::from_value(payload).map_err(|_| {
-                DomainError::new(ErrorCode::InternalError, "Automation Call encoding failed")
-            })?,
-        };
-        let operation = String::new();
-        match self
-            .tools
-            .call(request.request_id.clone(), &operation, &request.payload)
-        {
-            contract::PublicResponse::Success { result, .. } => Ok(result),
-            contract::PublicResponse::Error { error, .. } => Err(DomainError {
-                peer_reason: error.details.as_ref().and_then(|details| {
-                    match details.get("reason") {
-                        Some(contract::ErrorDetailValue::String(reason)) => Some(reason.clone()),
-                        _ => None,
-                    }
-                }),
+    fn call_tool(&self, tool: &str, action: &str, input: Value) -> Result<Value, DomainError> {
+        self.tools.call(tool, action, input).map_err(|error| {
+            let mut details = error.details.unwrap_or_default();
+            if details.contains_key("field") {
+                return call_encoding_failed();
+            }
+            let peer_reason = match details.remove("reason") {
+                Some(contract::ErrorDetailValue::String(reason)) => Some(reason),
+                _ => None,
+            };
+            DomainError {
+                peer_reason,
                 ..DomainError::new(error.code, "Automation Call failed")
-            }),
-        }
+            }
+        })
     }
 
     /// Waits for a task the run started; stopping the run cancels it first.
@@ -981,10 +971,8 @@ impl Run<'_> {
                 return Err(absent);
             }
             first = false;
-            let observed = self.submit(json!({
-                "tool": "visual",
-                "action": "observe",
-                "input": {"include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES},
+            let observed = self.call_tool("visual", "observe", json!({
+                "include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES,
             }));
             match observed {
                 Ok(observation) if observation.get("nodes").is_some() => {
@@ -1002,7 +990,7 @@ impl Run<'_> {
                             }
                             let mut interaction = interaction;
                             interaction["lease_id"] = lease_id.clone();
-                            self.submit(json!({"tool": "visual", "action": "interact", "input": interaction}))?;
+                            self.call_tool("visual", "interact", interaction)?;
                         }
                         return Ok(());
                     }

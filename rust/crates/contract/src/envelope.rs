@@ -5,12 +5,25 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+/// Encoded bytes in a v1 request besides the tool and action names and the input value.
+/// Tool and action names are ASCII identifiers.
+pub const PUBLIC_REQUEST_OVERHEAD: usize = 117;
+
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PublicRequest {
+#[schemars(rename = "PublicRequest")]
+pub struct PublicRequest<T = PublicPayload> {
     pub protocol_version: ProtocolVersion,
     pub request_id: RequestId,
-    pub payload: PublicPayload,
+    pub payload: T,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolInput {
+    pub tool: String,
+    pub action: String,
+    pub input: Value,
 }
 
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]

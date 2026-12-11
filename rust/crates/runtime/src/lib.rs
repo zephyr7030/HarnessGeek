@@ -32,7 +32,7 @@ pub use command::*;
 pub use core::*;
 pub use execution::*;
 pub use filesystem::*;
-pub use ingress::{ToolFailure, decode_public, submit_public};
+pub use ingress::{ToolFailure, decode_public, decode_public_envelope, submit_public};
 pub use network::*;
 pub use output_files::{OUTPUT_FILE_LIFETIME, OutputFiles, OutputKind, read_regular_file};
 pub use ports::*;

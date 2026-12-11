@@ -283,6 +283,20 @@ pub struct PublicError {
     #[schemars(length(max = 32))]
     pub details: Option<BTreeMap<String, ErrorDetailValue>>,
 }
+
+impl PublicError {
+    pub fn new(code: ErrorCode, operation: impl Into<String>) -> Self {
+        Self {
+            code,
+            operation: operation.into(),
+            retryable: false,
+            message: None,
+            capability: None,
+            details: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Availability {
