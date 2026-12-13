@@ -625,7 +625,9 @@ root 管理器自带 busybox，网页和下载由 `fetch`、`filesystem.download
 - 计数：`python tools/count-lines.py [<git 版本>]`。计 git 跟踪的 `.rs`（截到第一个 `#[cfg(test)]`）、`.kt`、`.java`、`.ts`、
   `.tsx`、`.css`、`.mjs`、`.sh`、`.kts`；不计 `tools/`，不计路径中含 `tests`、`test`、`androidTest`、`examples`、`benches`
   目录的文件和 `*.test.*`。JSON 数据文件不计行，结算时单独报。
-- 基线 `v0.1.1` 按该脚本为 69,538 行（早先手工统计的 69,809 口径不同，作废）；目标不超过 **34,769** 行（一半）。
+- 基线 `v0.1.1` 按该脚本为 69,538 行（早先手工统计的 69,809 口径不同，作废）；原定目标不超过 34,769 行（一半）。
+- **所有者 2026-12-13 决定瘦身到此为止**：停在 41,293 行（比基线少 40.6%），不再为行数重写；13.10 的预算不再施工，
+  S9（App、对话页、Java 精简）取消。之后的改动只需不让行数无故增长。
 - 测试不计入，随内部结构一起改写为只测对外行为，覆盖不降。
 - Rust 的排版由 `rust/rustfmt.toml` 决定（`max_width = 120`、`use_small_heuristics = "Max"`），`cargo fmt --all --check` 必须通过。
   所有者 2026-12-13 决定：排版省下的行（45,815 → 41,780）计入目标。
