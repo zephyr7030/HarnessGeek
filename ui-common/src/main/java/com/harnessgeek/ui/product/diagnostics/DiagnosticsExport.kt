@@ -19,7 +19,10 @@ object DiagnosticsExport {
 
     fun fileName(now: Instant): String = "harnessgeek-diagnostics-${fileStamp.format(now)}.json"
 
-    /** Builds the export; the live snapshot is included exactly when it carries a completed status read. */
+    /**
+     * Builds the export; the daemon's snapshot is included whenever it answered in its schema, also
+     * when the Runtime did not start and the snapshot holds only the reason and the log.
+     */
     fun build(
         generatedAt: Instant,
         productVersions: JsonObject,
@@ -29,8 +32,7 @@ object DiagnosticsExport {
         val liveSnapshot = liveSnapshotReply?.let { reply ->
             runCatching { Json.parseToJsonElement(reply).jsonObject }.getOrNull()
         }?.takeIf { snapshot ->
-            (snapshot["schema_version"] as? JsonPrimitive)?.let { !it.isString && it.content == "1" } == true &&
-                snapshot["status"] is JsonObject
+            (snapshot["schema_version"] as? JsonPrimitive)?.let { !it.isString && it.content == "1" } == true
         }
         val encoded = buildJsonObject {
             put("schema_version", 1)

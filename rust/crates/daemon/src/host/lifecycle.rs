@@ -604,15 +604,20 @@ impl Daemon {
             .map_err(|_| ToolError::new(ErrorCode::InternalError, "tool response encoding failed"))
     }
 
-    /// The Runtime session and the current host status for diagnostics.
+    /// The Runtime session, the current host status or why it did not start, and the daemon's
+    /// recent stderr (the supervisor's log files, oldest first), for the App's diagnostics export.
     fn diagnostics_snapshot(&self) -> Value {
         let slot = self.slot();
         let mut snapshot = json!({
             "schema_version": 1,
             "session": {"started": slot.host.is_some(), "host": "magisk_backend"},
+            "log": daemon_log(&self.base.join("logs")),
         });
         if let Some(host) = &slot.host {
             snapshot["status"] = json!(host.status());
+        }
+        if let Some(error) = &slot.failure {
+            snapshot["start_failure"] = error_payload(error)["error"].clone();
         }
         snapshot
     }
@@ -894,6 +899,18 @@ fn resolve_lifecycle_activity(
     let revision = (started && !working && !app_visible).then_some(frontend_revision);
     let snapshot = LifecycleSnapshot { state: if working { "working" } else { "standby" }, reasons, app_visible };
     (revision, snapshot)
+}
+
+/// The supervisor's daemon log, its rotated files first; each file is at most 64 KiB.
+fn daemon_log(directory: &std::path::Path) -> String {
+    let current = directory.join(common::LOG_FILE_NAME);
+    (1..=common::LOG_BACKUP_FILES)
+        .rev()
+        .map(|index| common::log_backup_path(&current, index))
+        .chain([current.clone()])
+        .filter_map(|path| std::fs::read(path).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect()
 }
 
 #[cfg(test)]

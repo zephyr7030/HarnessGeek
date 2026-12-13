@@ -21,7 +21,7 @@ class I11_ProductDataTest {
     @Test
     fun diagnosticsExportsTheAvailableSnapshotWithoutFaultFiles() {
         val now = Instant.parse("2026-09-15T08:09:10.123456Z")
-        for (live in listOf(null, "not json", """{"schema_version":1,"session":{"started":false}}""")) {
+        for (live in listOf(null, "not json", """{"schema_version":2,"session":{"started":false}}""")) {
             val export = Json.parseToJsonElement(
                 DiagnosticsExport.build(now, buildJsonObject { put("apk_version_name", "0.1.0") }, live, buildJsonObject { }),
             ).jsonObject
@@ -35,6 +35,16 @@ class I11_ProductDataTest {
         ).jsonObject
         assertEquals("available", available.getValue("live_status").jsonPrimitive.content)
         assertTrue(available.getValue("live_snapshot").jsonObject.containsKey("status"))
+        // A Runtime that did not start still exports its reason and the daemon's log.
+        val failed = Json.parseToJsonElement(
+            DiagnosticsExport.build(
+                now,
+                buildJsonObject { },
+                """{"schema_version":1,"start_failure":{"code":"IO_ERROR"},"log":"boom"}""",
+                buildJsonObject { },
+            ),
+        ).jsonObject
+        assertEquals("boom", failed.getValue("live_snapshot").jsonObject.getValue("log").jsonPrimitive.content)
         assertEquals("harnessgeek-diagnostics-20260915-080910.json", DiagnosticsExport.fileName(now))
     }
 

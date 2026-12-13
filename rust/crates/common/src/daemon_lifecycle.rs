@@ -44,3 +44,15 @@ impl DaemonStart {
             .find(|start| start.argument() == reason)
     }
 }
+
+/// The file in the data root's `logs/` where the supervisor keeps the daemon's stderr.
+pub const LOG_FILE_NAME: &str = "daemon-stderr.log";
+/// The rotated files kept behind the current one; the oldest is discarded once the chain is full.
+pub const LOG_BACKUP_FILES: usize = 2;
+
+/// The `index`th rotated file behind the log at `path`; `1` is the newest.
+pub fn log_backup_path(path: &std::path::Path, index: usize) -> std::path::PathBuf {
+    let mut shifted = path.as_os_str().to_owned();
+    shifted.push(format!(".{index}"));
+    std::path::PathBuf::from(shifted)
+}

@@ -30,10 +30,10 @@ private const val GATE_RECHECK_MILLIS = 2_000L
 
 /**
  * Stands in for the conversation until the root backend is connected and its Runtime started:
- * without it no message can run a single tool.
+ * without it no message can run a single tool. When it is not coming, diagnostics can be saved.
  */
 @Composable
-fun BackendGate(state: RootUiState, recheck: () -> Unit) {
+fun BackendGate(state: RootUiState, recheck: () -> Unit, export: () -> Unit, exportFailed: Boolean) {
     LaunchedEffect(Unit) {
         while (true) {
             recheck()
@@ -83,6 +83,18 @@ fun BackendGate(state: RootUiState, recheck: () -> Unit) {
             }
             Spacer(Modifier.height(24.dp))
             Button(onClick = recheck) { Text(stringResource(R.string.gate_retry)) }
+            if (status == BackendStatus.Faulty || status == BackendStatus.NotRunning) {
+                OutlinedButton(onClick = export, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(stringResource(com.harnessgeek.ui.R.string.action_export_diagnostics))
+                }
+                if (exportFailed) {
+                    Text(
+                        stringResource(com.harnessgeek.ui.R.string.state_error),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
         }
     }
 }

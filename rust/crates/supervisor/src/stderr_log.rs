@@ -4,6 +4,7 @@
 //! silent death cannot go unexplained.
 
 use chrono::{SecondsFormat, Utc};
+use common::{LOG_BACKUP_FILES, LOG_FILE_NAME, log_backup_path};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -15,10 +16,6 @@ static WRITER: Mutex<()> = Mutex::new(());
 
 /// The bytes one log file holds before the writer rotates to a fresh file.
 pub const LOG_FILE_LIMIT_BYTES: u64 = 65_536;
-/// The rotated files kept behind the current one; the oldest is discarded once the chain is full.
-pub const LOG_BACKUP_FILES: usize = 2;
-/// The file the supervisor writes the daemon's stderr to, inside the log directory it is given.
-pub const LOG_FILE_NAME: &str = "daemon-stderr.log";
 /// One read from the daemon's stderr: a stalled writer is drained at this size.
 const DRAIN_CHUNK_BYTES: usize = 8_192;
 /// Owner-only: the log directory and every log file are root's alone.
@@ -45,7 +42,7 @@ pub fn append(directory: &Path, bytes: &[u8]) -> io::Result<()> {
     // world-writable.
     restrict(directory, DIRECTORY_MODE)?;
     for index in 0..=LOG_BACKUP_FILES {
-        let file = if index == 0 { path.clone() } else { backup_path(&path, index) };
+        let file = if index == 0 { path.clone() } else { log_backup_path(&path, index) };
         if file.exists() {
             restrict(&file, FILE_MODE)?;
         }
@@ -237,21 +234,15 @@ fn restrict(path: &Path, mode: u32) -> io::Result<()> {
 /// Shifts the chain back by one, discarding the oldest file that the shift would overwrite.
 fn rotate(path: &Path) -> io::Result<()> {
     for index in (1..LOG_BACKUP_FILES).rev() {
-        let from = backup_path(path, index);
+        let from = log_backup_path(path, index);
         if from.exists() {
-            fs::rename(from, backup_path(path, index + 1))?;
+            fs::rename(from, log_backup_path(path, index + 1))?;
         }
     }
     if path.exists() {
-        fs::rename(path, backup_path(path, 1))?;
+        fs::rename(path, log_backup_path(path, 1))?;
     }
     Ok(())
-}
-
-fn backup_path(path: &Path, index: usize) -> PathBuf {
-    let mut shifted = path.as_os_str().to_owned();
-    shifted.push(format!(".{index}"));
-    PathBuf::from(shifted)
 }
 
 #[cfg(test)]
@@ -289,22 +280,22 @@ mod tests {
 
         append(&directory, &second).unwrap();
         assert_eq!(sizes(&directory), [LOG_FILE_LIMIT_BYTES, LOG_FILE_LIMIT_BYTES]);
-        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), first);
+        assert_eq!(fs::read(log_backup_path(&path, 1)).unwrap(), first);
         assert_eq!(fs::read(&path).unwrap(), second);
 
         // A third file shifts the whole chain back by one, so the oldest file sits at the end.
         append(&directory, &third).unwrap();
         assert_eq!(sizes(&directory), [LOG_FILE_LIMIT_BYTES; 3]);
         assert_eq!(fs::read(&path).unwrap(), third);
-        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), second);
-        assert_eq!(fs::read(backup_path(&path, 2)).unwrap(), first);
+        assert_eq!(fs::read(log_backup_path(&path, 1)).unwrap(), second);
+        assert_eq!(fs::read(log_backup_path(&path, 2)).unwrap(), first);
 
         // A fourth file fills the chain: the oldest is discarded, not kept, and the newest bytes
         // that passed the limit are the ones left in front.
         append(&directory, b"tail").unwrap();
         assert_eq!(files(&directory).len(), LOG_BACKUP_FILES + 1);
         assert_eq!(fs::read(&path).unwrap(), b"tail");
-        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), third);
+        assert_eq!(fs::read(log_backup_path(&path, 1)).unwrap(), third);
         assert!(sizes(&directory).iter().all(|size| *size <= LOG_FILE_LIMIT_BYTES));
         assert!(!files(&directory).iter().any(|file| fs::read(file).unwrap() == first));
 
@@ -321,15 +312,15 @@ mod tests {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
         fs::write(&path, b"old").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
-        fs::write(backup_path(&path, 1), b"older").unwrap();
-        fs::set_permissions(backup_path(&path, 1), fs::Permissions::from_mode(0o666)).unwrap();
+        fs::write(log_backup_path(&path, 1), b"older").unwrap();
+        fs::set_permissions(log_backup_path(&path, 1), fs::Permissions::from_mode(0o666)).unwrap();
 
         append(&directory, b"new").unwrap();
 
         let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&directory), 0o700);
         assert_eq!(mode(&path), 0o600);
-        assert_eq!(mode(&backup_path(&path, 1)), 0o600);
+        assert_eq!(mode(&log_backup_path(&path, 1)), 0o600);
 
         fs::remove_dir_all(directory).unwrap();
     }

@@ -95,6 +95,26 @@ class MaintenanceViewModel(
     }
 }
 
+/** Opens the system save dialog and writes a fresh diagnostics export to the file chosen there. */
+@Composable
+fun rememberDiagnosticsExport(viewModel: MaintenanceViewModel): () -> Unit {
+    val resolver = LocalContext.current.contentResolver
+    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MIME)) { uri ->
+        viewModel.export(uri, resolver)
+    }
+    return { createDocument.launch(viewModel.fileName()) }
+}
+
+@Composable
+fun DiagnosticsExportAction(viewModel: MaintenanceViewModel) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val export = rememberDiagnosticsExport(viewModel)
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.action_export_diagnostics)) },
+        modifier = Modifier.clickable(enabled = !state.working, onClick = export).testTag("settings:export-diagnostics"),
+    )
+}
+
 @Composable
 fun RuntimeResetAction(viewModel: MaintenanceViewModel, onReset: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -114,10 +134,7 @@ fun RuntimeResetAction(viewModel: MaintenanceViewModel, onReset: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 fun MaintenanceRecoveryRoute(viewModel: MaintenanceViewModel, onRecovered: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val resolver = LocalContext.current.contentResolver
-    val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(JSON_MIME)) { uri ->
-        viewModel.export(uri, resolver)
-    }
+    val export = rememberDiagnosticsExport(viewModel)
     LaunchedEffect(Unit) { viewModel.load() }
     LaunchedEffect(state.recovered) { if (state.recovered) onRecovered() }
     Scaffold(
@@ -147,7 +164,7 @@ fun MaintenanceRecoveryRoute(viewModel: MaintenanceViewModel, onRecovered: () ->
                             headlineContent = { Text(stringResource(R.string.action_export_diagnostics)) },
                             leadingContent = { Icon(painterResource(R.drawable.ic_download), contentDescription = null) },
                             modifier = Modifier
-                                .clickable(enabled = !state.working) { createDocument.launch(viewModel.fileName()) }
+                                .clickable(enabled = !state.working, onClick = export)
                                 .testTag("maintenance:export"),
                         )
                     }

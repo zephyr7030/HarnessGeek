@@ -23,8 +23,10 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.harnessgeek.ui.maintenance.DiagnosticsExportAction
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
 import com.harnessgeek.ui.maintenance.MaintenanceViewModel
+import com.harnessgeek.ui.maintenance.rememberDiagnosticsExport
 import com.harnessgeek.ui.maintenance.RuntimeResetAction
 import com.harnessgeek.ui.product.about.ProductInfo
 import com.harnessgeek.ui.settings.AboutRoute
@@ -120,9 +122,13 @@ fun RootUi(
                 entry<Chat> {
                     if (!state.ready) {
                         chat.setVisible(false)
+                        val maintenance = viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }
+                        val exporting by maintenance.state.collectAsStateWithLifecycle()
                         BackendGate(
                             state = state,
                             recheck = root::recheck,
+                            export = rememberDiagnosticsExport(maintenance),
+                            exportFailed = exporting.failed,
                         )
                         return@entry
                     }
@@ -171,10 +177,9 @@ fun RootUi(
                         SettingsPage.Skills -> SkillsPage(settings, open = { backStack.add(SkillDefinition(it)) }, back = back)
                         SettingsPage.Context -> NumbersPage(settings, key.page, back)
                         SettingsPage.Run -> NumbersPage(settings, key.page, back) {
-                            RuntimeResetAction(
-                                viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) },
-                                onReset = settings::loadStorage,
-                            )
+                            val maintenance = viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }
+                            RuntimeResetAction(maintenance, onReset = settings::loadStorage)
+                            DiagnosticsExportAction(maintenance)
                         }
                         SettingsPage.About -> AboutRoute(
                             repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
