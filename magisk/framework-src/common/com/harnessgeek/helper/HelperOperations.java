@@ -1,15 +1,23 @@
 package com.harnessgeek.helper;
 
+import android.app.INotificationManager;
 import android.app.Notification;
 import android.app.PendingIntent;
+import android.content.ComponentName;
+import android.content.IClipboard;
 import android.content.Intent;
 import android.net.Uri;
+import android.content.pm.ParceledListSlice;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.RemoteException;
+import android.os.ServiceManager;
+import android.service.notification.INotificationListener;
 import android.service.notification.StatusBarNotification;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -39,16 +47,53 @@ interface NotificationSink {
     void invalidateAll();
 }
 
-interface PlatformBinding {
-    void registerListener(NotificationSink sink) throws RemoteException;
+/** The notification Binder calls every API level shares; `ApiBinding` adds the ones that differ. */
+abstract class PlatformBinding {
+    static final String SHELL_PACKAGE = "com.android.shell";
+    private static final ComponentName LISTENER_COMPONENT =
+        new ComponentName(SHELL_PACKAGE, HarnessGeekFrameworkHelper.class.getName());
 
-    void probeListener() throws RemoteException;
+    private final INotificationManager notifications =
+        INotificationManager.Stub.asInterface(ServiceManager.getService("notification"));
+    private INotificationListener listener;
 
-    List<StatusBarNotification> activeNotifications() throws RemoteException;
+    abstract INotificationListener newListener(NotificationSink sink);
 
-    void cancel(String key) throws RemoteException;
+    abstract void sendAction(PendingIntent intent) throws PendingIntent.CanceledException;
 
-    void sendAction(PendingIntent intent) throws PendingIntent.CanceledException;
+    synchronized void registerListener(NotificationSink sink) throws RemoteException {
+        INotificationListener candidate = newListener(sink);
+        requireNotifications().registerListener(candidate, LISTENER_COMPONENT, 0);
+        listener = candidate;
+    }
+
+    void probeListener() throws RemoteException {
+        INotificationListener probe = newListener(NotificationSink.NONE);
+        INotificationManager manager = requireNotifications();
+        manager.registerListener(probe, LISTENER_COMPONENT, 0);
+        manager.unregisterListener(probe, 0);
+    }
+
+    @SuppressWarnings("unchecked")
+    synchronized List<StatusBarNotification> activeNotifications() throws RemoteException {
+        ParceledListSlice slice = requireNotifications().getActiveNotificationsFromListener(listener, null, 0);
+        return slice == null ? Collections.emptyList() : (List<StatusBarNotification>) slice.getList();
+    }
+
+    synchronized void cancel(String key) throws RemoteException {
+        requireNotifications().cancelNotificationsFromListener(listener, new String[] {key});
+    }
+
+    static IClipboard clipboard(IBinder service) throws RemoteException {
+        IClipboard clipboard = IClipboard.Stub.asInterface(service);
+        if (clipboard == null) throw new RemoteException("clipboard service unavailable");
+        return clipboard;
+    }
+
+    private INotificationManager requireNotifications() throws RemoteException {
+        if (notifications == null) throw new RemoteException("notification service unavailable");
+        return notifications;
+    }
 }
 
 final class HelperException extends Exception {
