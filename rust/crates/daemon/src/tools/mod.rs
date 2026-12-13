@@ -20,6 +20,8 @@ mod network;
 pub(crate) mod tasks;
 #[cfg(unix)]
 pub(crate) mod visual;
+#[cfg(all(test, unix))]
+mod tests;
 
 pub mod error;
 pub mod payload;
