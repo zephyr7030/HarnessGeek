@@ -505,6 +505,38 @@ mod tests {
     }
 
     #[test]
+    fn boundary_values_match_the_reference_at_every_frequency() {
+        let utc = Zone::test_rule("UTC0");
+        let parts = [
+            "BYDAY=0MO", "BYDAY=+1MO", "BYDAY=-0MO", "BYDAY=99999MO", "BYDAY=XMO", "BYDAY=mo,2tu",
+            "BYDAY=5FR", "BYDAY=-4FR", "BYDAY=6FR", "BYDAY=-5FR", "BYDAY=53MO", "BYDAY=-52MO",
+            "BYDAY=54MO", "BYDAY=-53MO", "BYDAY=8SU", "BYDAY=-7SU", "BYDAY=9SU", "BYDAY=-8SU",
+            "BYDAY=4TH", "BYDAY=-3TH", "BYDAY=10SA", "BYDAY=-9SA", "BYDAY=",
+            "BYMONTHDAY=0", "BYMONTHDAY=31", "BYMONTHDAY=-31", "BYMONTHDAY=32", "BYMONTHDAY=-32",
+            "BYMONTHDAY=-1", "BYMONTHDAY=1,-1", "BYMONTHDAY=-28,-29", "BYMONTHDAY=0,-2",
+            "BYYEARDAY=0", "BYYEARDAY=366", "BYYEARDAY=-366", "BYYEARDAY=367",
+            "BYWEEKNO=0", "BYWEEKNO=53", "BYWEEKNO=-53", "BYWEEKNO=54",
+            "BYMONTH=0", "BYMONTH=12", "BYMONTH=13",
+            "BYHOUR=23", "BYHOUR=24", "BYMINUTE=59", "BYMINUTE=60", "BYSECOND=59", "BYSECOND=60",
+            "BYSETPOS=0", "BYSETPOS=1", "BYSETPOS=-1", "BYSETPOS=366", "BYSETPOS=-366", "BYSETPOS=367",
+            "WKST=SU", "WKST=su", "WKST=XX", "INTERVAL=1", "COUNT=1",
+        ];
+        let mut differing = Vec::new();
+        for frequency in ["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY", "MINUTELY"] {
+            for part in parts {
+                let rule = format!("FREQ={frequency};{part};COUNT=8");
+                let compared = std::panic::catch_unwind(|| {
+                    compare("20240228T152030", &rule, "UTC", &utc);
+                });
+                if compared.is_err() {
+                    differing.push(rule);
+                }
+            }
+        }
+        assert!(differing.is_empty(), "{differing:#?}");
+    }
+
+    #[test]
     fn generated_rules_match_the_first_32_occurrences() {
         let mut seed = 0x12345678_u32;
         let mut draw = |limit| {

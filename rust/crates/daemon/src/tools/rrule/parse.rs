@@ -65,7 +65,8 @@ impl Rule {
         month_days.retain(|&day| day != 0);
         let year_days = numbers(parts.remove("BYYEARDAY"), -366, 366, false)?;
         let weeks = numbers(parts.remove("BYWEEKNO"), -53, 53, false)?;
-        if (!month_days.is_empty() && frequency == Frequency::Week)
+        // The reference parser keeps negative month days apart, where its WEEKLY check misses them.
+        if (month_days.iter().any(|&day| day > 0) && frequency == Frequency::Week)
             || (!year_days.is_empty()
                 && matches!(
                     frequency,
@@ -82,14 +83,14 @@ impl Rule {
                 let split = day.len().checked_sub(2)?;
                 let (number, name) = day.split_at_checked(split)?;
                 let day = weekday(name)?;
-                if number.is_empty() {
-                    weekdays.push(day);
-                } else {
-                    let n: i32 = number.parse().ok()?;
-                    if !(-max_position / 7..=max_position / 7 + 1).contains(&n) {
-                        return None;
+                // As the reference parser does, an ordinal that is not an i16, or is 0, means
+                // every such weekday.
+                match number.parse::<i16>().map(i32::from) {
+                    Ok(0) | Err(_) => weekdays.push(day),
+                    Ok(n) if (-max_position / 7..=max_position / 7 + 1).contains(&n) => {
+                        ordinal_days.push((day, n));
                     }
-                    ordinal_days.push((day, n));
+                    Ok(_) => return None,
                 }
             }
         }
