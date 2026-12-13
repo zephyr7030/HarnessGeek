@@ -2,24 +2,24 @@
 
 use crate::agent::catalog::{self, AgentDef, SkillSource};
 use crate::agent::compact;
-use crate::agent::state::{Agent, Live, lock};
 use crate::agent::images::{is_device_file, is_upload_name, resolve_blob};
+use crate::agent::message::{SessionNotification, SessionNotificationKind};
 use crate::agent::prompt::{self, FixedFacts, TurnFacts};
 use crate::agent::provider::{ChatRequest, Message, Part, StreamEvent, ToolCall};
+use crate::agent::records::{self, TranscriptRecord, UserSource};
 use crate::agent::runner::{
-    self, BoxFuture, Control, Events, HttpModel, Model, Session, SessionState, ToolOutput, Tools,
-    TurnOutcome, TurnSetup, user_record, user_record_with,
+    self, BoxFuture, Control, Events, HttpModel, Model, Session, SessionState, ToolOutput, Tools, TurnOutcome,
+    TurnSetup, user_record, user_record_with,
 };
 use crate::agent::sessions::default_title;
 use crate::agent::settings::{ModelSpec, ProviderConfig, Settings};
+use crate::agent::state::{Agent, Live, lock};
 use crate::agent::store::{SessionMeta, TitleOrigin};
-use crate::agent::tools::{self, BackendTools, tool_specs};
 use crate::agent::tool_inputs;
-use crate::agent::records::{self, TranscriptRecord, UserSource};
-use crate::agent::message::{SessionNotification, SessionNotificationKind};
-use crate::id::UuidV4;
+use crate::agent::tools::{self, BackendTools, tool_specs};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -73,11 +73,7 @@ impl Agent {
                     output: json!("the user stopped the turn"),
                     images: Vec::new(),
                 },
-                records::RecordBody::TurnEnd {
-                    status: records::TurnEndStatus::Stopped,
-                    error: None,
-                    cause: None,
-                },
+                records::RecordBody::TurnEnd { status: records::TurnEndStatus::Stopped, error: None, cause: None },
             ] {
                 let record = transcript.append(runner::now_ms(), None, body)?;
                 self.emit_record(id, record);
@@ -105,21 +101,12 @@ impl Agent {
                 is_upload_name(name) && blobs.join(name).is_file()
             };
             if !found {
-                return Err(ToolError::new(
-                    ErrorCode::NotFound,
-                    "an attachment was not uploaded or no longer exists",
-                ));
+                return Err(ToolError::new(ErrorCode::NotFound, "an attachment was not uploaded or no longer exists"));
             }
         }
         self.start(
             id,
-            records::RecordBody::User {
-                text,
-                attachments,
-                source: UserSource::User,
-                answers_call: None,
-                config: None,
-            },
+            records::RecordBody::User { text, attachments, source: UserSource::User, answers_call: None, config: None },
         )
     }
 
@@ -137,10 +124,7 @@ impl Agent {
             if let Some(call) = &call
                 && runner::open_question(lock(&live.transcript).records()).as_ref() != Some(call)
             {
-                return Err(ToolError::new(
-                    ErrorCode::StaleReference,
-                    "that question is no longer open",
-                ));
+                return Err(ToolError::new(ErrorCode::StaleReference, "that question is no longer open"));
             }
             if let Some(control) = run.as_ref() {
                 control.answer(text);
@@ -151,18 +135,10 @@ impl Agent {
         self.start(id, answer)
     }
 
-    pub fn start_automation(
-        self: &Arc<Self>,
-        agent: &str,
-        prompt: &str,
-    ) -> Result<UuidV4, ToolError> {
-        let (agents, _) =
-            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+    pub fn start_automation(self: &Arc<Self>, agent: &str, prompt: &str) -> Result<UuidV4, ToolError> {
+        let (agents, _) = catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
         if !agents.contains_key(agent) {
-            return Err(ToolError::new(
-                ErrorCode::NotFound,
-                "the automation's agent does not exist",
-            ));
+            return Err(ToolError::new(ErrorCode::NotFound, "the automation's agent does not exist"));
         }
         let id = self.create(Some(agent.to_owned()), None, None)?;
         self.start(&id, user_record(prompt.to_owned(), UserSource::Automation))?;
@@ -170,11 +146,7 @@ impl Agent {
     }
 
     /// Appends the record that starts or resumes a turn, then runs it.
-    pub fn start(
-        self: &Arc<Self>,
-        id: &UuidV4,
-        record: records::RecordBody,
-    ) -> Result<Value, ToolError> {
+    pub fn start(self: &Arc<Self>, id: &UuidV4, record: records::RecordBody) -> Result<Value, ToolError> {
         self.begin(id, None, Some(record), None)
     }
 
@@ -185,12 +157,7 @@ impl Agent {
 
     /// Edit and resend: voids the user message at `seq` and everything after it, then sends
     /// `text` in its place with the same attachments.
-    pub(crate) fn edit(
-        self: &Arc<Self>,
-        id: &UuidV4,
-        seq: u64,
-        text: String,
-    ) -> Result<Value, ToolError> {
+    pub(crate) fn edit(self: &Arc<Self>, id: &UuidV4, seq: u64, text: String) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let attachments = {
             let transcript = lock(&live.transcript);
@@ -199,26 +166,14 @@ impl Agent {
                 .find(|record| record.seq == seq)
                 .map(|record| &record.body)
             {
-                Some(records::RecordBody::User {
-                    attachments,
-                    source: UserSource::User,
-                    ..
-                }) => attachments.clone(),
+                Some(records::RecordBody::User { attachments, source: UserSource::User, .. }) => attachments.clone(),
                 _ => {
-                    return Err(ToolError::new(
-                        ErrorCode::NotFound,
-                        "no message of the user has that seq",
-                    ));
+                    return Err(ToolError::new(ErrorCode::NotFound, "no message of the user has that seq"));
                 }
             }
         };
-        let record = records::RecordBody::User {
-            text,
-            attachments,
-            source: UserSource::User,
-            answers_call: None,
-            config: None,
-        };
+        let record =
+            records::RecordBody::User { text, attachments, source: UserSource::User, answers_call: None, config: None };
         self.begin(id, Some(seq - 1), Some(record), None)
     }
 
@@ -234,13 +189,11 @@ impl Agent {
         let opening = {
             let transcript = lock(&live.transcript);
             let records = crate::agent::store::effective(transcript.records());
-            if !records.iter().any(|record| {
-                record.seq == seq && matches!(record.body, records::RecordBody::Assistant { .. })
-            }) {
-                return Err(ToolError::new(
-                    ErrorCode::NotFound,
-                    "no reply has that seq",
-                ));
+            if !records
+                .iter()
+                .any(|record| record.seq == seq && matches!(record.body, records::RecordBody::Assistant { .. }))
+            {
+                return Err(ToolError::new(ErrorCode::NotFound, "no reply has that seq"));
             }
             records
                 .iter()
@@ -277,12 +230,7 @@ impl Agent {
             if let Some(existing) = run.as_ref() {
                 if rewind_to.is_none()
                     && model.is_none()
-                    && let Some(records::RecordBody::User {
-                        text,
-                        attachments,
-                        source: UserSource::User,
-                        ..
-                    }) = record
+                    && let Some(records::RecordBody::User { text, attachments, source: UserSource::User, .. }) = record
                 {
                     existing.interject(text, attachments);
                     return Ok(json!({"accepted": true}));
@@ -304,35 +252,20 @@ impl Agent {
                 &record,
                 Some(records::RecordBody::User { source, .. }) if *source != UserSource::Answer
             );
-            if let Some(records::RecordBody::User {
-                source: UserSource::Answer,
-                answers_call,
-                ..
-            }) = &record
-            {
+            if let Some(records::RecordBody::User { source: UserSource::Answer, answers_call, .. }) = &record {
                 match runner::session_state(&kept) {
-                    SessionState::Waiting { call_id }
-                        if answers_call.as_ref() == Some(&call_id) => {}
+                    SessionState::Waiting { call_id } if answers_call.as_ref() == Some(&call_id) => {}
                     _ => {
-                        return Err(ToolError::new(
-                            ErrorCode::StaleReference,
-                            "that question is no longer open",
-                        ));
+                        return Err(ToolError::new(ErrorCode::StaleReference, "that question is no longer open"));
                     }
                 }
             }
             if opens_turn
                 && (runner::session_state(&kept) != SessionState::Idle
                     || (rewind_to.is_some()
-                        && matches!(
-                            runner::session_state(transcript.records()),
-                            SessionState::Waiting { .. }
-                        )))
+                        && matches!(runner::session_state(transcript.records()), SessionState::Waiting { .. })))
             {
-                return Err(ToolError::new(
-                    ErrorCode::RevisionConflict,
-                    "the session is waiting for an answer",
-                ));
+                return Err(ToolError::new(ErrorCode::RevisionConflict, "the session is waiting for an answer"));
             }
             let needs_read_init = meta.read_seq.is_none();
             let config = if opens_turn || model.is_some() {
@@ -368,25 +301,17 @@ impl Agent {
             }
             if opens_turn
                 && let Ok(resolved) = &config
-                && let Some(records::RecordBody::User {
-                    config: slot, ..
-                }) = &mut record
+                && let Some(records::RecordBody::User { config: slot, .. }) = &mut record
             {
                 *slot = Some(resolved.record_config());
             }
             if let Some(to_seq) = rewind_to {
-                let appended = transcript.append(
-                    runner::now_ms(),
-                    None,
-                    records::RecordBody::Rewind { to_seq },
-                )?;
+                let appended = transcript.append(runner::now_ms(), None, records::RecordBody::Rewind { to_seq })?;
                 self.emit_record(id, appended);
             }
             if let Some(record) = record {
                 let title = match &record {
-                    records::RecordBody::User { text, source, .. }
-                        if *source != UserSource::Answer =>
-                    {
+                    records::RecordBody::User { text, source, .. } if *source != UserSource::Answer => {
                         Some(default_title(text))
                     }
                     _ => None,
@@ -498,20 +423,16 @@ impl Agent {
                     });
                     // Other messages join the resumed turn after the answer.
                     next.extend(
-                        messages.drain(..).map(|item| {
-                            user_record_with(
-                                item.text,
-                                item.attachments,
-                                UserSource::Interjection,
-                            )
-                        }),
+                        messages
+                            .drain(..)
+                            .map(|item| user_record_with(item.text, item.attachments, UserSource::Interjection)),
                     );
-                } else if outcome.is_ok()
-                    && runner::session_state(transcript.records()) == SessionState::Idle
-                {
-                    next.extend(messages.into_iter().map(|item| {
-                        user_record_with(item.text, item.attachments, UserSource::User)
-                    }));
+                } else if outcome.is_ok() && runner::session_state(transcript.records()) == SessionState::Idle {
+                    next.extend(
+                        messages
+                            .into_iter()
+                            .map(|item| user_record_with(item.text, item.attachments, UserSource::User)),
+                    );
                 }
                 if next.is_empty() {
                     if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
@@ -527,14 +448,9 @@ impl Agent {
                     break outcome;
                 }
                 if !matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
-                    config = host
-                        .sessions
-                        .meta(&id)
-                        .and_then(|meta| host.turn_config(meta));
+                    config = host.sessions.meta(&id).and_then(|meta| host.turn_config(meta));
                     if let Ok(resolved) = &config
-                        && let Some(records::RecordBody::User {
-                            config: slot, ..
-                        }) = next.first_mut()
+                        && let Some(records::RecordBody::User { config: slot, .. }) = next.first_mut()
                     {
                         *slot = Some(resolved.record_config());
                     }
@@ -594,8 +510,7 @@ impl Agent {
         if let Some(saved) = saved
             && let Some(thinking) = saved.thinking
         {
-            config.thinking =
-                thinking && config.spec.thinking != crate::agent::settings::ThinkingStyle::None;
+            config.thinking = thinking && config.spec.thinking != crate::agent::settings::ThinkingStyle::None;
         }
         Ok(config)
     }
@@ -603,8 +518,7 @@ impl Agent {
     fn turn_config(&self, meta: SessionMeta) -> Result<TurnConfig, ToolError> {
         let settings = self.config.settings()?;
         let providers = self.config.providers()?;
-        let (agents, _) =
-            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        let (agents, _) = catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
         let agent = agents
             .get(&meta.agent)
             .cloned()
@@ -616,20 +530,11 @@ impl Agent {
             .or_else(|| settings.default_model.clone())
             .or_else(|| providers.first())
             .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "no model is configured"))?;
-        let (provider, spec) = providers.resolve(&model_ref).ok_or_else(|| {
-            ToolError::new(ErrorCode::NotFound, "the session's model is not configured")
-        })?;
-        let thinking =
-            spec.thinking != crate::agent::settings::ThinkingStyle::None && spec.thinking_enabled;
-        Ok(TurnConfig {
-            meta,
-            agent,
-            settings,
-            model_ref,
-            provider: provider.clone(),
-            spec: spec.clone(),
-            thinking,
-        })
+        let (provider, spec) = providers
+            .resolve(&model_ref)
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the session's model is not configured"))?;
+        let thinking = spec.thinking != crate::agent::settings::ThinkingStyle::None && spec.thinking_enabled;
+        Ok(TurnConfig { meta, agent, settings, model_ref, provider: provider.clone(), spec: spec.clone(), thinking })
     }
 
     async fn run(
@@ -639,15 +544,7 @@ impl Agent {
         control: &Control,
         config: &TurnConfig,
     ) -> Result<TurnOutcome, ToolError> {
-        let TurnConfig {
-            meta,
-            agent,
-            settings,
-            model_ref,
-            provider,
-            spec,
-            thinking,
-        } = config;
+        let TurnConfig { meta, agent, settings, model_ref, provider, spec, thinking } = config;
         let model = self.http_model(provider, spec);
         // Summaries use the session's own model (owner, 2026-12-02); see `summary_model`.
         let summary_model = model.clone();
@@ -655,28 +552,19 @@ impl Agent {
         // Another provider must not receive this one's reasoning: summarize everything before
         // the turn first (architecture.md §4.1).
         if provider_switched(lock(&live.transcript).records(), &provider.name) {
-            self.summarize(
-                id,
-                live,
-                &summary_model,
-                thresholds.summary_trigger,
-                true,
-                control,
-            )
-            .await?;
+            self.summarize(id, live, &summary_model, thresholds.summary_trigger, true, control).await?;
         }
         let thinking = *thinking;
         let skills_roots = self.skill_roots(agent);
         let (skills, _) = catalog::skills(&skills_roots);
         let skills: Vec<catalog::Skill> = skills
             .into_iter()
-            .filter(|skill| {
-                agent.allows_skill(&skill.name) && !settings.disabled_skills.contains(&skill.name)
-            })
+            .filter(|skill| agent.allows_skill(&skill.name) && !settings.disabled_skills.contains(&skill.name))
             .collect();
-        let workspace_rules = agent.workspace.as_ref().and_then(|workspace| {
-            std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok()
-        });
+        let workspace_rules = agent
+            .workspace
+            .as_ref()
+            .and_then(|workspace| std::fs::read_to_string(Path::new(workspace).join("AGENTS.md")).ok());
         let device = (self.device)();
         let data_dir = self.base.display().to_string();
         let system = prompt::system_prompt(
@@ -706,10 +594,7 @@ impl Agent {
             free_data: turn.free_data.as_deref(),
             network: turn.network.as_deref(),
         });
-        let tools: Vec<_> = tool_specs()?
-            .into_iter()
-            .filter(|spec| agent.allows_tool(&spec.name))
-            .collect();
+        let tools: Vec<_> = tool_specs()?.into_iter().filter(|spec| agent.allows_tool(&spec.name)).collect();
         let setup = TurnSetup {
             system,
             tools,
@@ -737,18 +622,9 @@ impl Agent {
         };
         let vision = spec.vision;
         let resolve = move |name: &str| resolve_blob(&blobs, vision, name);
-        let events = SessionEvents {
-            host: self,
-            id,
-            live,
-        };
-        let session = Session {
-            id: id.as_str(),
-            transcript: &live.transcript,
-            resolve: &resolve,
-            events: &events,
-            control,
-        };
+        let events = SessionEvents { host: self, id, live };
+        let session =
+            Session { id: id.as_str(), transcript: &live.transcript, resolve: &resolve, events: &events, control };
         let outcome = runner::run_turn(&session, &setup, &model, &summary_model, &tools).await?;
         if matches!(outcome, TurnOutcome::Completed)
             && meta.title_origin == TitleOrigin::Default
@@ -759,13 +635,7 @@ impl Agent {
         Ok(outcome)
     }
 
-    fn spawn_title(
-        self: &Arc<Self>,
-        id: UuidV4,
-        live: Arc<Live>,
-        mut model: HttpModel,
-        input: TitleInput,
-    ) {
+    fn spawn_title(self: &Arc<Self>, id: UuidV4, live: Arc<Live>, mut model: HttpModel, input: TitleInput) {
         self.title_requests.fetch_add(1, Ordering::AcqRel);
         (self.events.activity_changed)();
         let title_request = PendingTitle(Arc::clone(self));
@@ -773,8 +643,7 @@ impl Agent {
             let pending = title_request;
             let host = &pending.0;
             model.spec.max_output = model.spec.max_output.min(TITLE_OUTPUT_TOKENS);
-            let contents =
-                json!({"first_message": input.user, "last_reply": input.answer}).to_string();
+            let contents = json!({"first_message": input.user, "last_reply": input.answer}).to_string();
             let messages = [Message::User(vec![Part::Text(contents)])];
             let request = ChatRequest {
                 session_id: id.as_str(),
@@ -787,10 +656,7 @@ impl Agent {
             let completion = match model.complete(request, &mut ignore).await {
                 Ok(completion) => completion,
                 Err(error) => {
-                    eprintln!(
-                        "harnessgeekd: cannot generate session title: {}",
-                        error.failure.code()
-                    );
+                    eprintln!("harnessgeekd: cannot generate session title: {}", error.failure.code());
                     return;
                 }
             };
@@ -800,10 +666,7 @@ impl Agent {
                 return;
             }
             let transcript = lock(&live.transcript);
-            if !crate::agent::store::effective(transcript.records())
-                .iter()
-                .any(|record| record.seq == input.end_seq)
-            {
+            if !crate::agent::store::effective(transcript.records()).iter().any(|record| record.seq == input.end_seq) {
                 return;
             }
             let changed = host.sessions.set_generated_title(&id, title);
@@ -812,10 +675,7 @@ impl Agent {
                 Ok(true) => host.sessions_changed(),
                 Ok(false) => {}
                 Err(error) if error.code == ErrorCode::NotFound => {}
-                Err(error) => eprintln!(
-                    "harnessgeekd: cannot save generated session title: {}",
-                    error.reason
-                ),
+                Err(error) => eprintln!("harnessgeekd: cannot save generated session title: {}", error.reason),
             }
         });
     }
@@ -843,9 +703,7 @@ impl Agent {
                         matches!(
                             record.body,
                             records::RecordBody::User {
-                                source: UserSource::User
-                                    | UserSource::Automation
-                                    | UserSource::Session,
+                                source: UserSource::User | UserSource::Automation | UserSource::Session,
                                 ..
                             }
                         )
@@ -879,11 +737,7 @@ impl Agent {
         let record = transcript.append(
             runner::now_ms(),
             None,
-            records::RecordBody::Summary {
-                text: summary,
-                first_seq,
-                last_seq,
-            },
+            records::RecordBody::Summary { text: summary, first_seq, last_seq },
         )?;
         self.emit_record(id, record);
         Ok(())
@@ -896,20 +750,11 @@ impl Agent {
         let (control, config) = {
             let mut run = lock(&live.run);
             if run.is_some() {
-                return Err(ToolError::new(
-                    ErrorCode::RevisionConflict,
-                    "wait for the turn to end",
-                ));
+                return Err(ToolError::new(ErrorCode::RevisionConflict, "wait for the turn to end"));
             }
             // The summary would take in the open question, and its answer then pairs with nothing.
-            if matches!(
-                runner::session_state(lock(&live.transcript).records()),
-                SessionState::Waiting { .. }
-            ) {
-                return Err(ToolError::new(
-                    ErrorCode::RevisionConflict,
-                    "answer or stop the question first",
-                ));
+            if matches!(runner::session_state(lock(&live.transcript).records()), SessionState::Waiting { .. }) {
+                return Err(ToolError::new(ErrorCode::RevisionConflict, "answer or stop the question first"));
             }
             let config = self.turn_config(self.sessions.meta(id)?)?;
             let control = Arc::new(Control::default());
@@ -926,17 +771,12 @@ impl Agent {
             let pending = {
                 let mut run = lock(&live.run);
                 *lock(&live.running) = false;
-                run.take()
-                    .map(|control| control.take_pending().0)
-                    .unwrap_or_default()
+                run.take().map(|control| control.take_pending().0).unwrap_or_default()
             };
             slot_guard.disarm();
             if let Err(error) = done {
                 // Named, so the App can tell a failed compaction from a message it could not send.
-                host.emit_global(
-                    "error",
-                    json!({"session_id": id, "operation": "compact", "reason": error.reason}),
-                );
+                host.emit_global("error", json!({"session_id": id, "operation": "compact", "reason": error.reason}));
             }
             host.sessions_changed();
             for item in pending {
@@ -957,17 +797,13 @@ impl Agent {
     ) -> Result<(), ToolError> {
         let model = self.http_model(&config.provider, &config.spec);
         let thresholds = compact::Thresholds::new(&config.settings, config.spec.context_window);
-        self.summarize(id, live, &model, thresholds.summary_trigger, false, control)
-            .await
+        self.summarize(id, live, &model, thresholds.summary_trigger, false, control).await
     }
 
     fn skill_roots(&self, agent: &AgentDef) -> Vec<(std::path::PathBuf, SkillSource)> {
         let mut roots = Vec::new();
         if let Some(workspace) = &agent.workspace {
-            roots.push((
-                Path::new(workspace).join(".agents/skills"),
-                SkillSource::Workspace,
-            ));
+            roots.push((Path::new(workspace).join(".agents/skills"), SkillSource::Workspace));
         }
         roots.push((self.base.join("skills"), SkillSource::User));
         roots.push((self.module_root.join("skills"), SkillSource::Builtin));
@@ -1014,19 +850,16 @@ impl Tools for TurnTools<'_> {
                     },
                     Err(error) => Err(error),
                 },
-                tool_inputs::WEB_SEARCH_OPERATION => {
-                    match tools::parse_call::<tool_inputs::WebSearchCall>(call) {
-                        Ok(tool_inputs::WebSearchCall::Query(input)) => {
-                            let result =
-                                self.runtime.web_search(&self.skills, input, control).await;
-                            if control.stopped() {
-                                return runner::cancelled_output();
-                            }
-                            result
+                tool_inputs::WEB_SEARCH_OPERATION => match tools::parse_call::<tool_inputs::WebSearchCall>(call) {
+                    Ok(tool_inputs::WebSearchCall::Query(input)) => {
+                        let result = self.runtime.web_search(&self.skills, input, control).await;
+                        if control.stopped() {
+                            return runner::cancelled_output();
                         }
-                        Err(error) => Err(error),
+                        result
                     }
-                }
+                    Err(error) => Err(error),
+                },
                 "session" => match tools::parse_call::<tool_inputs::SessionCall>(call) {
                     Ok(parsed) => {
                         // A read may first wait for another conversation's run to end, so a
@@ -1035,8 +868,8 @@ impl Tools for TurnTools<'_> {
                             && let (Some(id), Some(wait_ms)) = (&input.id, input.wait_ms)
                             && id != self.id
                         {
-                            let deadline = tokio::time::Instant::now()
-                                + std::time::Duration::from_millis(wait_ms.min(600_000));
+                            let deadline =
+                                tokio::time::Instant::now() + std::time::Duration::from_millis(wait_ms.min(600_000));
                             while self.host.is_active(id) && tokio::time::Instant::now() < deadline {
                                 tokio::select! {
                                     () = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
@@ -1061,11 +894,7 @@ impl Tools for TurnTools<'_> {
                         }
                     }
                     let lease = screen.as_ref().map(|screen| screen.id());
-                    return self
-                        .runtime
-                        .dispatch(call, control, lease)
-                        .await
-                        .unwrap_or_else(tool_error);
+                    return self.runtime.dispatch(call, control, lease).await.unwrap_or_else(tool_error);
                 }
                 _ => return self.runtime.call(call, control).await,
             };
@@ -1073,12 +902,7 @@ impl Tools for TurnTools<'_> {
                 Ok(output) => (records::ToolOutcome::Ok, output),
                 Err(error) => (records::ToolOutcome::Error, Value::from(error)),
             };
-            ToolOutput {
-                outcome,
-                output,
-                images: Vec::new(),
-                diffs: Vec::new(),
-            }
+            ToolOutput { outcome, output, images: Vec::new(), diffs: Vec::new() }
         })
     }
 }
@@ -1099,31 +923,18 @@ impl TurnTools<'_> {
             tool_inputs::SessionCall::List(_) => self.host.list().map_err(text),
             tool_inputs::SessionCall::Read(input) => self
                 .host
-                .read_for_model(
-                    input.id.as_ref().unwrap_or(self.id),
-                    input.before_seq,
-                    input.seq,
-                )
+                .read_for_model(input.id.as_ref().unwrap_or(self.id), input.before_seq, input.seq)
                 .map_err(text),
             tool_inputs::SessionCall::Create(input) => {
                 // A conversation that session.create started cannot start another.
                 if self.source == UserSource::Session {
-                    return Err(
-                        "a conversation started by session.create cannot create another".into(),
-                    );
+                    return Err("a conversation started by session.create cannot create another".into());
                 }
-                let id = self
-                    .host
-                    .create(input.agent, None, input.title)
-                    .map_err(text)?;
-                self.host
-                    .start(&id, user_record(input.prompt, UserSource::Session))
-                    .map_err(text)?;
+                let id = self.host.create(input.agent, None, input.title).map_err(text)?;
+                self.host.start(&id, user_record(input.prompt, UserSource::Session)).map_err(text)?;
                 Ok(json!({"id": id, "state": "started"}))
             }
-            tool_inputs::SessionCall::Rename(input) => {
-                self.host.rename(&input.id, input.title).map_err(text)
-            }
+            tool_inputs::SessionCall::Rename(input) => self.host.rename(&input.id, input.title).map_err(text),
             tool_inputs::SessionCall::Compact(input) => {
                 if input.id == *self.id {
                     self.control.compact_after();
@@ -1171,12 +982,7 @@ impl Events for SessionEvents<'_> {
         self.host.emit_record(self.id, record);
     }
 
-    fn retry(
-        &self,
-        attempt: u32,
-        delay: std::time::Duration,
-        error: &crate::agent::provider::ProviderError,
-    ) {
+    fn retry(&self, attempt: u32, delay: std::time::Duration, error: &crate::agent::provider::ProviderError) {
         let seq = lock(&self.live.transcript).next_seq();
         let payload = json!({
             "attempt": attempt,
@@ -1207,10 +1013,7 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
         .rev()
         .find_map(|record| match &record.body {
             records::RecordBody::User { source, .. }
-                if matches!(
-                    source,
-                    UserSource::User | UserSource::Automation | UserSource::Session
-                ) =>
+                if matches!(source, UserSource::User | UserSource::Automation | UserSource::Session) =>
             {
                 Some(*source)
             }
@@ -1221,17 +1024,14 @@ fn turn_source(records: &[TranscriptRecord]) -> UserSource {
 
 /// The run configuration recorded on the opening `user` record of the latest effective turn.
 fn turn_opening_config(records: &[TranscriptRecord]) -> Option<records::TurnRunConfig> {
-    crate::agent::store::effective(records)
-        .iter()
-        .rev()
-        .find_map(|record| match &record.body {
-            records::RecordBody::User {
-                source: UserSource::User | UserSource::Automation | UserSource::Session,
-                config,
-                ..
-            } => config.clone(),
-            _ => None,
-        })
+    crate::agent::store::effective(records).iter().rev().find_map(|record| match &record.body {
+        records::RecordBody::User {
+            source: UserSource::User | UserSource::Automation | UserSource::Session,
+            config,
+            ..
+        } => config.clone(),
+        _ => None,
+    })
 }
 
 struct TitleInput {
@@ -1254,34 +1054,18 @@ fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
     use crate::agent::records::{RecordBody, TurnEndStatus};
     let records = crate::agent::store::effective(records);
     let end = records.last()?;
-    if !matches!(
-        end.body,
-        RecordBody::TurnEnd {
-            status: TurnEndStatus::Completed,
-            error: None,
-            ..
-        }
-    ) {
+    if !matches!(end.body, RecordBody::TurnEnd { status: TurnEndStatus::Completed, error: None, .. }) {
         return None;
     }
     if records.iter().any(|record| {
-        record.seq < end.seq
-            && matches!(
-                record.body,
-                RecordBody::TurnEnd {
-                    status: TurnEndStatus::Completed,
-                    ..
-                }
-            )
+        record.seq < end.seq && matches!(record.body, RecordBody::TurnEnd { status: TurnEndStatus::Completed, .. })
     }) {
         return None;
     }
     let mut openings = records.iter().filter_map(|record| match &record.body {
-        RecordBody::User {
-            text,
-            source: UserSource::User | UserSource::Automation | UserSource::Session,
-            ..
-        } => Some(text),
+        RecordBody::User { text, source: UserSource::User | UserSource::Automation | UserSource::Session, .. } => {
+            Some(text)
+        }
         _ => None,
     });
     let user = openings.next()?.clone();
@@ -1289,32 +1073,18 @@ fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
         return None;
     }
     let answer = records.iter().rev().find_map(|record| match &record.body {
-        RecordBody::Assistant {
-            text,
-            complete: true,
-            ..
-        } if !text.trim().is_empty() => Some(text.clone()),
+        RecordBody::Assistant { text, complete: true, .. } if !text.trim().is_empty() => Some(text.clone()),
         _ => None,
     })?;
-    Some(TitleInput {
-        end_seq: end.seq,
-        user,
-        answer,
-    })
+    Some(TitleInput { end_seq: end.seq, user, answer })
 }
 
 fn trim_title(text: &str) -> String {
     const MAX_HALF_WIDTHS: u32 = 24;
     let trim = |ch: char| {
-        ch.is_whitespace()
-            || matches!(ch, '"' | '\'' | '\u{0060}' | '\u{2018}'..='\u{201f}' | '\u{300c}'..='\u{300f}')
+        ch.is_whitespace() || matches!(ch, '"' | '\'' | '\u{0060}' | '\u{2018}'..='\u{201f}' | '\u{300c}'..='\u{300f}')
     };
-    let line = text
-        .trim()
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim_matches(trim);
+    let line = text.trim().lines().next().unwrap_or_default().trim_matches(trim);
     let mut remaining = MAX_HALF_WIDTHS;
     let mut title = String::new();
     for ch in line.chars() {
@@ -1362,11 +1132,7 @@ struct RunSlotGuard {
 
 impl RunSlotGuard {
     fn new(host: Arc<Agent>, live: Arc<Live>) -> Self {
-        Self {
-            host,
-            live,
-            armed: true,
-        }
+        Self { host, live, armed: true }
     }
 
     fn disarm(&mut self) {
@@ -1401,17 +1167,8 @@ mod tests {
 
     #[test]
     fn generated_title_respects_half_widths_and_removes_punctuation() {
-        assert_eq!(
-            trim_title("\u{201c}\u{4efb}\u{52a1} ABC\u{3002}\u{201d}"),
-            "\u{4efb}\u{52a1} ABC"
-        );
-        assert_eq!(
-            trim_title("abcdefghijklmnopqrstuvwxyz"),
-            "abcdefghijklmnopqrstuvwx"
-        );
-        assert_eq!(
-            trim_title(&format!("a{}tail", "\u{ff21}".repeat(12))),
-            format!("a{}", "\u{ff21}".repeat(11)),
-        );
+        assert_eq!(trim_title("\u{201c}\u{4efb}\u{52a1} ABC\u{3002}\u{201d}"), "\u{4efb}\u{52a1} ABC");
+        assert_eq!(trim_title("abcdefghijklmnopqrstuvwxyz"), "abcdefghijklmnopqrstuvwx");
+        assert_eq!(trim_title(&format!("a{}tail", "\u{ff21}".repeat(12))), format!("a{}", "\u{ff21}".repeat(11)),);
     }
 }

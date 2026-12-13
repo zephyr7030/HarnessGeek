@@ -1,16 +1,15 @@
 //! Device-independent tests of the daemon's network observations.
 
-use daemon::platform::helper_types::FrameworkDefaultNetwork;
 use daemon::error::ErrorCode;
+use daemon::error::ToolError;
+use daemon::platform::helper_types::FrameworkDefaultNetwork;
+use daemon::platform::netlink::{
+    DEFAULT_NETWORK_PROBES, LinkFacts, RouteChoice, SOCKET_TABLES, complete_prefix, enrich_native_default_transport,
+    interface_entries, link_facts, looked_up_route, native_default_event_from_lookups, parse_sockets,
+    reply_is_complete, route_entries, route_prefix, socket_protocol_for_table,
+};
 #[cfg(not(target_os = "android"))]
 use daemon::platform::pcap::CaptureBackend;
-use daemon::platform::netlink::{
-    DEFAULT_NETWORK_PROBES, LinkFacts, RouteChoice, SOCKET_TABLES, complete_prefix,
-    enrich_native_default_transport, interface_entries, link_facts, looked_up_route,
-    native_default_event_from_lookups, parse_sockets, reply_is_complete, route_entries,
-    route_prefix, socket_protocol_for_table,
-};
-use daemon::error::ToolError;
 
 fn padded(mut message: Vec<u8>) -> Vec<u8> {
     while !message.len().is_multiple_of(4) {
@@ -63,13 +62,7 @@ fn link_message(index: u32, flags: u32, name: &str, mtu: u32) -> Vec<u8> {
     netlink_message(16, &body)
 }
 
-fn address_message(
-    family: u8,
-    prefix: u8,
-    index: u32,
-    local: &[u8],
-    peer: Option<&[u8]>,
-) -> Vec<u8> {
+fn address_message(family: u8, prefix: u8, index: u32, local: &[u8], peer: Option<&[u8]>) -> Vec<u8> {
     let mut body = vec![family, prefix, 0, 0];
     body.extend_from_slice(&index.to_ne_bytes());
     body.extend_from_slice(&attribute(2, local));
@@ -121,29 +114,19 @@ fn route_dump() -> Vec<u8> {
         AF_INET,
         0,
         0,
-        &[
-            attribute(5, &[192, 0, 2, 1]),
-            attribute(4, &2u32.to_ne_bytes()),
-            attribute(6, &100u32.to_ne_bytes()),
-        ],
+        &[attribute(5, &[192, 0, 2, 1]), attribute(4, &2u32.to_ne_bytes()), attribute(6, &100u32.to_ne_bytes())],
     );
     dump.extend_from_slice(&route_message(
         AF_INET,
         24,
         0,
-        &[
-            attribute(1, &[192, 0, 2, 0]),
-            attribute(4, &2u32.to_ne_bytes()),
-        ],
+        &[attribute(1, &[192, 0, 2, 0]), attribute(4, &2u32.to_ne_bytes())],
     ));
     dump.extend_from_slice(&route_message(
         AF_INET6,
         0,
         0,
-        &[
-            attribute(5, &[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
-            attribute(4, &2u32.to_ne_bytes()),
-        ],
+        &[attribute(5, &[0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), attribute(4, &2u32.to_ne_bytes())],
     ));
     dump.extend_from_slice(&netlink_done());
     dump
@@ -151,10 +134,7 @@ fn route_dump() -> Vec<u8> {
 
 /// The kernel's answer to one route lookup: the route it takes, as `ip route get` prints it.
 fn route_lookup_reply(destination: [u8; 4], interface: u32, gateway: Option<[u8; 4]>) -> Vec<u8> {
-    let mut attributes = vec![
-        attribute(1, &destination),
-        attribute(4, &interface.to_ne_bytes()),
-    ];
+    let mut attributes = vec![attribute(1, &destination), attribute(4, &interface.to_ne_bytes())];
     if let Some(gateway) = gateway {
         attributes.push(attribute(5, &gateway));
     }
@@ -301,15 +281,8 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
     assert_eq!(route_prefix(&routes[2].destination), Some(0));
 
     // A table above 255 is named by its attribute, as Android names each network's table.
-    let mut per_network = route_message(
-        AF_INET,
-        0,
-        0,
-        &[
-            attribute(4, &2u32.to_ne_bytes()),
-            attribute(15, &1_012u32.to_ne_bytes()),
-        ],
-    );
+    let mut per_network =
+        route_message(AF_INET, 0, 0, &[attribute(4, &2u32.to_ne_bytes()), attribute(15, &1_012u32.to_ne_bytes())]);
     per_network.extend_from_slice(&netlink_done());
     let entries = route_entries(&per_network, &links).expect("routes");
     assert_eq!(entries[0].table, Some(1_012));
@@ -317,24 +290,11 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
     // A lookup reply is the route the kernel takes, after its policy rules; its "no route"
     // answer is no route rather than a failure, and any other refusal is a failure.
     assert_eq!(
-        looked_up_route(
-            &route_lookup_reply([198, 51, 100, 7], 2, Some([192, 0, 2, 1])),
-            &links
-        )
-        .expect("lookup"),
-        Some(RouteChoice {
-            interface: Some("wlan0".to_owned()),
-            gateway: Some("192.0.2.1".to_owned()),
-        }),
+        looked_up_route(&route_lookup_reply([198, 51, 100, 7], 2, Some([192, 0, 2, 1])), &links).expect("lookup"),
+        Some(RouteChoice { interface: Some("wlan0".to_owned()), gateway: Some("192.0.2.1".to_owned()) }),
     );
-    assert_eq!(
-        looked_up_route(&route_lookup_error(101), &links).expect("lookup"),
-        None
-    );
-    assert_eq!(
-        looked_up_route(&route_lookup_error(113), &links).expect("lookup"),
-        None
-    );
+    assert_eq!(looked_up_route(&route_lookup_error(101), &links).expect("lookup"), None);
+    assert_eq!(looked_up_route(&route_lookup_error(113), &links).expect("lookup"), None);
     assert!(looked_up_route(&route_lookup_error(1), &links).is_err());
 
     // A routing-cache entry is not a routing-table entry.
@@ -357,35 +317,14 @@ fn i8_net_g03_route_replies_become_exact_route_entries() {
 
 #[test]
 fn i8_net_g04_proc_net_tables_decode_exact_socket_facts() {
-    assert_eq!(
-        socket_protocol_for_table("tcp"),
-        daemon::platform::net_types::SocketProtocol::Tcp
-    );
-    assert_eq!(
-        socket_protocol_for_table("tcp6"),
-        daemon::platform::net_types::SocketProtocol::Tcp
-    );
-    assert_eq!(
-        socket_protocol_for_table("udp"),
-        daemon::platform::net_types::SocketProtocol::Udp
-    );
-    assert_eq!(
-        socket_protocol_for_table("udp6"),
-        daemon::platform::net_types::SocketProtocol::Udp
-    );
-    assert_eq!(
-        socket_protocol_for_table("packet"),
-        daemon::platform::net_types::SocketProtocol::Other
-    );
+    assert_eq!(socket_protocol_for_table("tcp"), daemon::platform::net_types::SocketProtocol::Tcp);
+    assert_eq!(socket_protocol_for_table("tcp6"), daemon::platform::net_types::SocketProtocol::Tcp);
+    assert_eq!(socket_protocol_for_table("udp"), daemon::platform::net_types::SocketProtocol::Udp);
+    assert_eq!(socket_protocol_for_table("udp6"), daemon::platform::net_types::SocketProtocol::Udp);
+    assert_eq!(socket_protocol_for_table("packet"), daemon::platform::net_types::SocketProtocol::Other);
     assert_eq!(SOCKET_TABLES, ["tcp", "tcp6", "udp", "udp6"]);
 
-    let text = socket_table(&[
-        LISTEN_ROW,
-        ESTABLISHED_ROW,
-        IPV6_LISTEN_ROW,
-        MALFORMED_ROW,
-        SHORT_ROW,
-    ]);
+    let text = socket_table(&[LISTEN_ROW, ESTABLISHED_ROW, IPV6_LISTEN_ROW, MALFORMED_ROW, SHORT_ROW]);
     let sockets = parse_sockets("tcp", &text);
     assert_eq!(sockets.len(), 3);
 
@@ -435,10 +374,7 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
     })
     .expect("default route");
     assert_eq!(observed.network_id.as_deref(), Some("wlan0"));
-    assert_eq!(
-        observed.transport, None,
-        "netlink does not establish Android transport"
-    );
+    assert_eq!(observed.transport, None, "netlink does not establish Android transport");
     assert_eq!(asked, [DEFAULT_NETWORK_PROBES[0]]);
 
     // No IPv4 route falls back to IPv6; no route in either family is an established loss.
@@ -453,26 +389,18 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
 
     // A route through an interface this host did not enumerate is not an established loss.
     assert_eq!(
-        native_default_event_from_lookups(&links, |_| Ok(route_lookup_reply(
-            [1, 1, 1, 1],
-            99,
-            None
-        )))
-        .expect_err("an unresolved interface is not an established loss")
-        .code,
+        native_default_event_from_lookups(&links, |_| Ok(route_lookup_reply([1, 1, 1, 1], 99, None)))
+            .expect_err("an unresolved interface is not an established loss")
+            .code,
         ErrorCode::IoError,
     );
 
     // Helper transport failure degrades to transport=None while preserving kernel network_id.
-    let mut with_helper_error = native_default_event_from_lookups(&links, |_| {
-        Ok(route_lookup_reply([1, 1, 1, 1], 2, Some([192, 0, 2, 1])))
-    })
-    .expect("default route");
+    let mut with_helper_error =
+        native_default_event_from_lookups(&links, |_| Ok(route_lookup_reply([1, 1, 1, 1], 2, Some([192, 0, 2, 1]))))
+            .expect("default route");
     let err = enrich_native_default_transport(&mut with_helper_error, || {
-        Err(ToolError::new(
-            ErrorCode::IoError,
-            "framework helper unavailable",
-        ))
+        Err(ToolError::new(ErrorCode::IoError, "framework helper unavailable"))
     });
     assert!(err.is_some());
     assert_eq!(with_helper_error.network_id.as_deref(), Some("wlan0"));
@@ -482,10 +410,7 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
     let mut matching = with_helper_error.clone();
     assert!(
         enrich_native_default_transport(&mut matching, || {
-            Ok(FrameworkDefaultNetwork {
-                interface_name: Some("wlan0".into()),
-                transport: Some("wifi".into()),
-            })
+            Ok(FrameworkDefaultNetwork { interface_name: Some("wlan0".into()), transport: Some("wifi".into()) })
         })
         .is_none()
     );
@@ -494,10 +419,7 @@ fn i8_net_g16_native_default_source_is_the_interface_the_kernel_routes_internet_
     let mut mismatched = with_helper_error;
     assert!(
         enrich_native_default_transport(&mut mismatched, || {
-            Ok(FrameworkDefaultNetwork {
-                interface_name: Some("rmnet0".into()),
-                transport: Some("cellular".into()),
-            })
+            Ok(FrameworkDefaultNetwork { interface_name: Some("rmnet0".into()), transport: Some("cellular".into()) })
         })
         .is_none()
     );
@@ -513,10 +435,7 @@ fn i8_net_host_build_capture_backend_refuses_every_open() {
                 .open(interface, filter)
                 .err()
                 .expect("a host build has no capture device");
-            assert_eq!(
-                refused,
-                "packet capture backend is only available on Android"
-            );
+            assert_eq!(refused, "packet capture backend is only available on Android");
         }
     }
 }

@@ -11,10 +11,8 @@ fn main() {
     }
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
     // rust/crates/daemon -> rust/crates -> rust -> the repository root.
-    let root = std::path::Path::new(&manifest)
-        .ancestors()
-        .nth(3)
-        .expect("the crate manifest lies inside the repository");
+    let root =
+        std::path::Path::new(&manifest).ancestors().nth(3).expect("the crate manifest lies inside the repository");
     let library = root.join("build/i0-cache/libpcap-1.10.6-android-arm64");
     println!("cargo:rustc-link-search=native={}", library.display());
     println!("cargo:rustc-link-lib=static=pcap");

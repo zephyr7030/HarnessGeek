@@ -3,11 +3,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Timelike, Utc, Weekda
 use std::collections::BTreeMap;
 
 impl Rule {
-    pub(super) fn parse(
-        text: &str,
-        start: NaiveDateTime,
-        start_utc: DateTime<Utc>,
-    ) -> Option<Self> {
+    pub(super) fn parse(text: &str, start: NaiveDateTime, start_utc: DateTime<Utc>) -> Option<Self> {
         let mut parts = BTreeMap::new();
         for pair in text.trim_end().split(';').filter(|part| !part.is_empty()) {
             let (name, value) = pair.split_once('=')?;
@@ -67,11 +63,7 @@ impl Rule {
         let weeks = numbers(parts.remove("BYWEEKNO"), -53, 53, false)?;
         // The reference parser keeps negative month days apart, where its WEEKLY check misses them.
         if (month_days.iter().any(|&day| day > 0) && frequency == Frequency::Week)
-            || (!year_days.is_empty()
-                && matches!(
-                    frequency,
-                    Frequency::Month | Frequency::Week | Frequency::Day
-                ))
+            || (!year_days.is_empty() && matches!(frequency, Frequency::Month | Frequency::Week | Frequency::Day))
             || (!weeks.is_empty() && frequency != Frequency::Year)
         {
             return None;
@@ -192,20 +184,9 @@ fn numbers(value: Option<&str>, min: i32, max: i32, zero: bool) -> Option<Vec<i3
 }
 
 fn until_utc(value: &str) -> Option<DateTime<Utc>> {
-    let value = value
-        .strip_suffix('Z')
-        .or_else(|| value.strip_suffix('z'))?;
+    let value = value.strip_suffix('Z').or_else(|| value.strip_suffix('z'))?;
     if value.len() == 8 {
-        return Some(
-            NaiveDate::parse_from_str(value, "%Y%m%d")
-                .ok()?
-                .and_hms_opt(0, 0, 0)?
-                .and_utc(),
-        );
+        return Some(NaiveDate::parse_from_str(value, "%Y%m%d").ok()?.and_hms_opt(0, 0, 0)?.and_utc());
     }
-    Some(
-        NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S")
-            .ok()?
-            .and_utc(),
-    )
+    Some(NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok()?.and_utc())
 }

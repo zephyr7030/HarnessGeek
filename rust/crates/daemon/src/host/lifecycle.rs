@@ -2,6 +2,14 @@
 //! only Runtime host that store ever has and answers the frontend App, which only shows and
 //! changes this daemon's state.
 
+use crate::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
+use crate::agent::{Agent, AgentEvents, backend::Backend};
+use crate::error::ErrorCode;
+use crate::error::ToolError;
+use crate::host::envelope::{PublicRequest, PublicResponse, ToolInput};
+use crate::id::UuidV4 as RequestId;
+use crate::tools::error::PublicError;
+use crate::tools::schema as tool_schema;
 use crate::{
     ModuleIdentity, ModuleObservation, build_identity,
     host::device_facts,
@@ -10,27 +18,16 @@ use crate::{
     host::recycle::Recycle,
     host::reverse::ReverseFrontend,
     host::session_notifications::{NoticeQueue, grant_frontend_permission},
-    tools::{self, Tools},
-    platform::{helper::fixed_property, socket::connect_abstract, supervisor::write_startup_line},
     host::update::Updater,
     host::wake_lock::WakeLock,
-};
-use crate::agent::{
-    Agent, AgentEvents, backend::Backend,
+    platform::{helper::fixed_property, socket::connect_abstract, supervisor::write_startup_line},
+    tools::{self, Tools},
 };
 use chrono::{SecondsFormat, Utc};
 use common::{
-    ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE, DAEMON_IDLE_EXIT,
-    DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
-    DAEMON_WATCH_NETWORK_LINE, DaemonStart,
+    ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE, DAEMON_IDLE_EXIT, DAEMON_MAINTENANCE_DUE_PREFIX,
+    DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DAEMON_WATCH_NETWORK_LINE, DaemonStart,
 };
-use crate::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
-use crate::host::envelope::{PublicRequest, PublicResponse, ToolInput};
-use crate::id::UuidV4 as RequestId;
-use crate::error::ErrorCode;
-use crate::tools::error::PublicError;
-use crate::tools::schema as tool_schema;
-use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     ffi::CString,
@@ -68,10 +65,7 @@ pub fn main(argument: Option<&str>) -> ExitCode {
         return match grant_frontend_permission(build_identity()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!(
-                    "harnessgeekd: cannot grant frontend notification permission: {}",
-                    error.reason
-                );
+                eprintln!("harnessgeekd: cannot grant frontend notification permission: {}", error.reason);
                 ExitCode::from(1)
             }
         };
@@ -87,12 +81,9 @@ pub fn main(argument: Option<&str>) -> ExitCode {
 }
 
 fn run() -> Result<(), ToolError> {
-    let reason = std::env::args()
-        .nth(1)
-        .map_or(Ok(DaemonStart::Boot), |argument| {
-            DaemonStart::from_argument(&argument)
-                .ok_or_else(|| ToolError::invalid("invalid daemon startup reason"))
-        })?;
+    let reason = std::env::args().nth(1).map_or(Ok(DaemonStart::Boot), |argument| {
+        DaemonStart::from_argument(&argument).ok_or_else(|| ToolError::invalid("invalid daemon startup reason"))
+    })?;
     eprintln!("harnessgeekd: starting ({})", reason.argument());
     let handoff = Arc::new(Daemon::discover()?).run(reason)?;
     if let Some(due) = handoff.next_due {
@@ -134,10 +125,9 @@ struct HostSlot {
 
 impl Daemon {
     fn discover() -> Result<Self, ToolError> {
-        let executable = fs::canonicalize(
-            std::env::current_exe().map_err(|_| io_error("cannot resolve daemon executable"))?,
-        )
-        .map_err(|_| io_error("cannot canonicalize daemon executable"))?;
+        let executable =
+            fs::canonicalize(std::env::current_exe().map_err(|_| io_error("cannot resolve daemon executable"))?)
+                .map_err(|_| io_error("cannot canonicalize daemon executable"))?;
         let module_root = executable
             .parent()
             .and_then(Path::parent)
@@ -156,12 +146,7 @@ impl Daemon {
             .parse()
             .ok()
             .filter(|value| (33..=37).contains(value))
-            .ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "device SDK has no fixed helper",
-                )
-            })?;
+            .ok_or_else(|| ToolError::new(ErrorCode::CapabilityUnavailable, "device SDK has no fixed helper"))?;
         let base = identity.state_base();
         initialize_store(&base)?;
         let recycle = Arc::new(Recycle::default());
@@ -199,10 +184,7 @@ impl Daemon {
         watch_modules(&self.module_root, Arc::clone(&self.recycle))?;
         let mut wake_lock = WakeLock::new(self.identity);
         let daemon = Arc::downgrade(&self);
-        let frontend = Arc::new(ReverseFrontend::new(
-            self.identity,
-            Arc::clone(&self.pusher),
-        ));
+        let frontend = Arc::new(ReverseFrontend::new(self.identity, Arc::clone(&self.pusher)));
         let notices = NoticeQueue::start(Arc::clone(&frontend), self.identity, move |notice| {
             let Some(daemon) = daemon.upgrade() else {
                 return Ok(false);
@@ -215,10 +197,12 @@ impl Daemon {
         let backend = Backend::new(
             {
                 let daemon = Arc::downgrade(&self);
-                move || daemon
-                    .upgrade()
-                    .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "the daemon has ended"))?
-                    .tools()
+                move || {
+                    daemon
+                        .upgrade()
+                        .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "the daemon has ended"))?
+                        .tools()
+                }
             },
             move |input| browser_search(&frontend, input),
         );
@@ -283,27 +267,18 @@ impl Daemon {
             let expiry = self.refresh_file_expiry(&agent);
             self.maintain_host();
             self.connect_frontend();
-            let alarm_available = self
-                .slot()
-                .host
-                .as_ref()
-                .is_some_and(MagiskHost::wake_alarm_ready);
-            let alarm_processed = self.alarm.take_processed()
-                || (!alarm_available && self.alarm.acknowledge_unhandled());
+            let alarm_available = self.slot().host.as_ref().is_some_and(MagiskHost::wake_alarm_ready);
+            let alarm_processed =
+                self.alarm.take_processed() || (!alarm_available && self.alarm.acknowledge_unhandled());
             let (revision, lifecycle, grace) = self.lifecycle_activity();
             if let Some(update) = self.update.get() {
-                let others_idle = lifecycle
-                    .reasons
-                    .iter()
-                    .all(|reason| matches!(*reason, "update" | "frontend_request"));
+                let others_idle =
+                    lifecycle.reasons.iter().all(|reason| matches!(*reason, "update" | "frontend_request"));
                 update.apply_if_due(others_idle, self.pusher.frontend_visible());
             }
             wake_lock.set(!lifecycle.reasons.is_empty());
             if last_lifecycle.as_ref() != Some(&lifecycle) {
-                eprintln!(
-                    "{}",
-                    lifecycle.format_line(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true))
-                );
+                eprintln!("{}", lifecycle.format_line(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)));
                 last_lifecycle = Some(lifecycle);
             }
             let now = boottime()?;
@@ -331,11 +306,7 @@ impl Daemon {
                 .next_host_deadline()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .into_iter()
-                .chain(expiry.map(|deadline| {
-                    deadline
-                        .duration_since(SystemTime::now())
-                        .unwrap_or_default()
-                }))
+                .chain(expiry.map(|deadline| deadline.duration_since(SystemTime::now()).unwrap_or_default()))
                 .chain(idle_remaining)
                 .min();
             self.recycle.wait(timeout);
@@ -363,11 +334,7 @@ impl Daemon {
             reasons,
             self.slot().host.as_ref().map(MagiskHost::activity),
         );
-        let grace = if frontend.app_used {
-            APP_IDLE_PERIOD
-        } else {
-            BACKGROUND_IDLE_PERIOD
-        };
+        let grace = if frontend.app_used { APP_IDLE_PERIOD } else { BACKGROUND_IDLE_PERIOD };
         (revision, snapshot, grace)
     }
 
@@ -377,13 +344,7 @@ impl Daemon {
             let next = agent.next_screenshot_expiry()?;
             if next.is_some_and(|due| due <= now) {
                 agent.expire_screenshots()?;
-                Ok(agent.next_screenshot_expiry()?.map(|due| {
-                    if due <= now {
-                        now + FILE_EXPIRY_RETRY
-                    } else {
-                        due
-                    }
-                }))
+                Ok(agent.next_screenshot_expiry()?.map(|due| if due <= now { now + FILE_EXPIRY_RETRY } else { due }))
             } else {
                 Ok(next)
             }
@@ -395,10 +356,7 @@ impl Daemon {
                 Some(now + FILE_EXPIRY_RETRY)
             }
         };
-        next_screenshot
-            .into_iter()
-            .chain(self.remove_expired_outputs())
-            .min()
+        next_screenshot.into_iter().chain(self.remove_expired_outputs()).min()
     }
 
     fn remove_expired_outputs(&self) -> Option<SystemTime> {
@@ -415,15 +373,11 @@ impl Daemon {
     fn bind_wake_socket(&self) -> Result<ActiveWakeSocket, ToolError> {
         let pusher = Arc::clone(&self.pusher);
         let alarm = Arc::clone(&self.alarm);
-        ActiveWakeSocket::bind(
-            &self.base,
-            Arc::clone(&self.recycle),
-            move |wake| match wake {
-                DAEMON_APP_WAKE => pusher.app_woke(),
-                DAEMON_ALARM_WAKE => alarm.wake(),
-                _ => (),
-            },
-        )
+        ActiveWakeSocket::bind(&self.base, Arc::clone(&self.recycle), move |wake| match wake {
+            DAEMON_APP_WAKE => pusher.app_woke(),
+            DAEMON_ALARM_WAKE => alarm.wake(),
+            _ => (),
+        })
     }
 
     fn try_idle_exit(
@@ -455,10 +409,7 @@ impl Daemon {
                 // Without a wake socket nothing could reach this daemon: exit idle instead of
                 // failing, so the supervisor takes wakes again without crash backoff.
                 Err(error) => {
-                    eprintln!(
-                        "harnessgeekd: cannot reopen the wake socket, exiting idle: {}",
-                        error.reason
-                    );
+                    eprintln!("harnessgeekd: cannot reopen the wake socket, exiting idle: {}", error.reason);
                     true
                 }
             }
@@ -473,30 +424,21 @@ impl Daemon {
         };
         let host = slot.host.take().expect("idle host is present");
         drop(slot);
-        let expiry = self
-            .agent
-            .get()
-            .and_then(|agent| match agent.next_screenshot_expiry() {
-                Ok(due) => due,
-                Err(error) => {
-                    eprintln!("harnessgeekd: cannot schedule screenshot expiry: {error}");
-                    None
-                }
-            });
+        let expiry = self.agent.get().and_then(|agent| match agent.next_screenshot_expiry() {
+            Ok(due) => due,
+            Err(error) => {
+                eprintln!("harnessgeekd: cannot schedule screenshot expiry: {error}");
+                None
+            }
+        });
         let expiry_ms = expiry
             .and_then(|due| crate::timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL))
             .into_iter()
-            .chain(
-                self.remove_expired_outputs()
-                    .and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))),
-            )
+            .chain(self.remove_expired_outputs().and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))))
             .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
-        Ok(Some(IdleHandoff {
-            next_due,
-            watch_network,
-        }))
+        Ok(Some(IdleHandoff { next_due, watch_network }))
     }
 
     /// Activates the host when its retry is due and observes an active host's facts.
@@ -509,10 +451,7 @@ impl Daemon {
             }
             return;
         }
-        if slot
-            .observation_retry_at
-            .is_some_and(|deadline| now < deadline)
-        {
+        if slot.observation_retry_at.is_some_and(|deadline| now < deadline) {
             return;
         }
         // Only the module's presence is rechecked: its version was checked at start, and a
@@ -521,10 +460,7 @@ impl Daemon {
             Ok(observation) => observation,
             Err(error) => {
                 slot.observation_retry_at = Some(now + MODULE_OBSERVATION_RETRY);
-                eprintln!(
-                    "harnessgeekd: module observation failed: {:?} {}",
-                    error.code, error.reason
-                );
+                eprintln!("harnessgeekd: module observation failed: {:?} {}", error.code, error.reason);
                 return;
             }
         };
@@ -568,12 +504,8 @@ impl Daemon {
                 slot.observation_retry_at = None;
             }
             Err(error) => {
-                eprintln!(
-                    "harnessgeekd: Runtime activation failed: {:?} {}",
-                    error.code, error.reason
-                );
-                let delay = ACTIVATION_DELAYS_SECONDS
-                    [slot.failures.min(ACTIVATION_DELAYS_SECONDS.len() - 1)];
+                eprintln!("harnessgeekd: Runtime activation failed: {:?} {}", error.code, error.reason);
+                let delay = ACTIVATION_DELAYS_SECONDS[slot.failures.min(ACTIVATION_DELAYS_SECONDS.len() - 1)];
                 slot.failures += 1;
                 slot.retry_at = Instant::now() + Duration::from_secs(delay);
                 slot.failure = Some(error);
@@ -598,10 +530,7 @@ impl Daemon {
             };
             if let Err(error) = frontend::serve(stream, &daemon.identity, handler, &daemon.pusher) {
                 // The only record of a frontend connection that ended or was refused.
-                eprintln!(
-                    "harnessgeekd: frontend connection ended: {:?} {}",
-                    error.code, error.reason
-                );
+                eprintln!("harnessgeekd: frontend connection ended: {:?} {}", error.code, error.reason);
             }
             daemon.frontend_connected.store(false, Ordering::Release);
             daemon.recycle.changed();
@@ -609,11 +538,7 @@ impl Daemon {
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
-        if let Some(answered) = self
-            .agent
-            .get()
-            .and_then(|agent| agent.handle(operation, payload))
-        {
+        if let Some(answered) = self.agent.get().and_then(|agent| agent.handle(operation, payload)) {
             return answered.unwrap_or_else(|error| error_payload(&error));
         }
         let answered = match operation {
@@ -623,12 +548,7 @@ impl Daemon {
             "maintenance_state" => Ok(self.maintenance_state()),
             "reset_runtime_data" => self.reset_runtime_data(),
             "update.status" | "update.check" | "update.install" => self.update.get().map_or_else(
-                || {
-                    Err(ToolError::new(
-                        ErrorCode::CapabilityUnavailable,
-                        "the updater is not ready",
-                    ))
-                },
+                || Err(ToolError::new(ErrorCode::CapabilityUnavailable, "the updater is not ready")),
                 |update| {
                     match operation {
                         "update.check" => update.check(payload["force"] == true),
@@ -638,10 +558,7 @@ impl Daemon {
                     Ok(update.status())
                 },
             ),
-            _ => Err(ToolError::new(
-                ErrorCode::ProtocolIncompatible,
-                "unknown frontend operation",
-            )),
+            _ => Err(ToolError::new(ErrorCode::ProtocolIncompatible, "unknown frontend operation")),
         };
         answered.unwrap_or_else(|error| error_payload(&error))
     }
@@ -670,19 +587,12 @@ impl Daemon {
     }
 
     fn submit(&self, payload: &Value) -> Result<Value, ToolError> {
-        let envelope = payload
-            .get("envelope")
-            .filter(|value| value.is_object())
-            .ok_or_else(invalid_payload)?;
+        let envelope = payload.get("envelope").filter(|value| value.is_object()).ok_or_else(invalid_payload)?;
         let encoded = serde_json::to_vec(envelope).map_err(|_| invalid_payload())?;
         let tools = self.tools()?;
         let response = match decode_envelope(envelope, &encoded) {
             Ok(request) => {
-                let ToolInput {
-                    tool,
-                    action,
-                    input,
-                } = request.payload;
+                let ToolInput { tool, action, input } = request.payload;
                 match tools.call(&tool, &action, input) {
                     Ok(result) => PublicResponse::success(request.request_id, result),
                     Err(error) => PublicResponse::error(Some(request.request_id), error),
@@ -769,40 +679,22 @@ impl LifecycleSnapshot {
 struct ActiveWakeSocket(PathBuf);
 
 impl ActiveWakeSocket {
-    fn bind(
-        base: &Path,
-        recycle: Arc<Recycle>,
-        on_wake: impl Fn(u8) + Send + 'static,
-    ) -> Result<Self, ToolError> {
+    fn bind(base: &Path, recycle: Arc<Recycle>, on_wake: impl Fn(u8) + Send + 'static) -> Result<Self, ToolError> {
         let path = base.join(ACTIVE_DAEMON_WAKE_SOCKET);
         let mut result = UnixDatagram::bind(&path);
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse)
-        {
-            let stale = fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| metadata.file_type().is_socket())
+        if result.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse) {
+            let stale = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_socket())
                 && UnixDatagram::unbound()
                     .and_then(|probe| probe.connect(&path))
                     .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
             if stale {
-                fs::remove_file(&path).map_err(|error| {
-                    ToolError::os(
-                        ErrorCode::IoError,
-                        "cannot remove stale wake socket",
-                        &error,
-                    )
-                })?;
+                fs::remove_file(&path)
+                    .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot remove stale wake socket", &error))?;
                 result = UnixDatagram::bind(&path);
             }
         }
-        let socket = result.map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot listen for forwarded App wakes",
-                &error,
-            )
-        })?;
+        let socket = result
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot listen for forwarded App wakes", &error))?;
         let guard = Self(path);
         thread::Builder::new()
             .name("daemon-app-wake".to_owned())
@@ -821,9 +713,7 @@ impl ActiveWakeSocket {
                     }
                 }
             })
-            .map_err(|error| {
-                ToolError::os(ErrorCode::IoError, "cannot start App wake receiver", &error)
-            })?;
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot start App wake receiver", &error))?;
         Ok(guard)
     }
 }
@@ -840,8 +730,7 @@ impl Drop for ActiveWakeSocket {
 
 fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> {
     fn name(path: &Path) -> Result<CString, ToolError> {
-        CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| ToolError::invalid("module watch path contains NUL"))
+        CString::new(path.as_os_str().as_bytes()).map_err(|_| ToolError::invalid("module watch path contains NUL"))
     }
 
     const MASK: u32 = libc::IN_ATTRIB
@@ -852,9 +741,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> 
         | libc::IN_MOVED_TO
         | libc::IN_DELETE_SELF
         | libc::IN_MOVE_SELF;
-    let directory = module
-        .parent()
-        .ok_or_else(|| ToolError::invalid("module has no parent"))?;
+    let directory = module.parent().ok_or_else(|| ToolError::invalid("module has no parent"))?;
     let modules = [
         name(&directory.join(ModuleIdentity::stable().module_id))?,
         name(&directory.join(ModuleIdentity::debug().module_id))?,
@@ -862,11 +749,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> 
     let directory = name(directory)?;
     let descriptor = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
     if descriptor < 0 {
-        return Err(ToolError::os(
-            ErrorCode::IoError,
-            "cannot initialize module watcher",
-            &io::Error::last_os_error(),
-        ));
+        return Err(ToolError::os(ErrorCode::IoError, "cannot initialize module watcher", &io::Error::last_os_error()));
     }
     let mut events = unsafe { fs::File::from_raw_fd(descriptor) };
     if unsafe { libc::inotify_add_watch(descriptor, directory.as_ptr(), MASK) } < 0 {
@@ -888,9 +771,8 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> 
         }
         Ok(())
     };
-    update_watches(descriptor).map_err(|error| {
-        ToolError::os(ErrorCode::IoError, "cannot watch module files", &error)
-    })?;
+    update_watches(descriptor)
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot watch module files", &error))?;
     thread::Builder::new()
         .name("daemon-module-watch".to_owned())
         .spawn(move || {
@@ -912,9 +794,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> 
                 recycle.request();
             }
         })
-        .map_err(|error| {
-            ToolError::os(ErrorCode::IoError, "cannot start module watcher", &error)
-        })?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot start module watcher", &error))?;
     Ok(())
 }
 
@@ -922,12 +802,7 @@ fn watch_modules(module: &Path, recycle: Arc<Recycle>) -> Result<(), ToolError> 
 struct IdlePeriod(Option<(u64, Duration)>);
 
 impl IdlePeriod {
-    fn observe(
-        &mut self,
-        now: Duration,
-        revision: Option<u64>,
-        grace: Duration,
-    ) -> Option<u64> {
+    fn observe(&mut self, now: Duration, revision: Option<u64>, grace: Duration) -> Option<u64> {
         let Some(revision) = revision else {
             self.0 = None;
             return None;
@@ -944,25 +819,17 @@ impl IdlePeriod {
     }
 
     fn remaining(&self, now: Duration, grace: Duration) -> Option<Duration> {
-        self.0
-            .map(|(_, since)| grace.saturating_sub(now.saturating_sub(since)))
+        self.0.map(|(_, since)| grace.saturating_sub(now.saturating_sub(since)))
     }
 }
 
 fn browser_search(frontend: &ReverseFrontend, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
-    let _activity = frontend.reserve_activity().ok_or_else(|| {
-        ToolError::new(
-            ErrorCode::CapabilityUnavailable,
-            "daemon is ending its idle instance",
-        )
-    })?;
+    let _activity = frontend
+        .reserve_activity()
+        .ok_or_else(|| ToolError::new(ErrorCode::CapabilityUnavailable, "daemon is ending its idle instance"))?;
     frontend
-        .request(WEB_SEARCH_OPERATION, input, FRONTEND_SEARCH_TIMEOUT, || {
-            Ok(true)
-        })?
-        .ok_or_else(|| {
-            ToolError::new(ErrorCode::InternalError, "browser search did not start")
-        })
+        .request(WEB_SEARCH_OPERATION, input, FRONTEND_SEARCH_TIMEOUT, || Ok(true))?
+        .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "browser search did not start"))
 }
 
 fn initialize_store(base: &Path) -> Result<(), ToolError> {
@@ -970,34 +837,21 @@ fn initialize_store(base: &Path) -> Result<(), ToolError> {
         .recursive(true)
         .mode(0o700)
         .create(base)
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot create the state directory",
-                &error,
-            )
-        })?;
-    fs::set_permissions(base, fs::Permissions::from_mode(0o700)).map_err(|error| {
-        ToolError::os(
-            ErrorCode::IoError,
-            "cannot protect the state directory",
-            &error,
-        )
-    })
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot create the state directory", &error))?;
+    fs::set_permissions(base, fs::Permissions::from_mode(0o700))
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot protect the state directory", &error))
 }
 
-fn decode_envelope(
-    value: &Value,
-    encoded: &[u8],
-) -> Result<PublicRequest<ToolInput>, Box<PublicResponse<Value>>> {
+fn decode_envelope(value: &Value, encoded: &[u8]) -> Result<PublicRequest<ToolInput>, Box<PublicResponse<Value>>> {
     let rejected = |id, error| Box::new(PublicResponse::error(id, error));
     if encoded.len() > tools::FRAME_LIMIT {
         return Err(rejected(None, PublicError::new(ErrorCode::ResourceLimit, "contract.request")));
     }
-    let request_id = value["request_id"]
-        .as_str()
-        .and_then(|id| RequestId::parse(id.to_owned()).ok());
-    if value["protocol_version"].as_u64().is_some_and(|version| version != u64::from(crate::host::envelope::PUBLIC_PROTOCOL_VERSION)) {
+    let request_id = value["request_id"].as_str().and_then(|id| RequestId::parse(id.to_owned()).ok());
+    if value["protocol_version"]
+        .as_u64()
+        .is_some_and(|version| version != u64::from(crate::host::envelope::PUBLIC_PROTOCOL_VERSION))
+    {
         return Err(rejected(request_id, PublicError::new(ErrorCode::ProtocolIncompatible, "contract.request")));
     }
     serde_json::from_slice(encoded).map_err(|error| {
@@ -1038,11 +892,7 @@ fn resolve_lifecycle_activity(
     reasons.extend(tools.into_iter().flatten());
     let working = !reasons.is_empty();
     let revision = (started && !working && !app_visible).then_some(frontend_revision);
-    let snapshot = LifecycleSnapshot {
-        state: if working { "working" } else { "standby" },
-        reasons,
-        app_visible,
-    };
+    let snapshot = LifecycleSnapshot { state: if working { "working" } else { "standby" }, reasons, app_visible };
     (revision, snapshot)
 }
 
@@ -1056,16 +906,11 @@ mod idle_tests {
         fs::create_dir(&directory).unwrap();
         let recycle = Arc::new(Recycle::default());
         let on_app = Arc::clone(&recycle);
-        let wake =
-            ActiveWakeSocket::bind(&directory, Arc::clone(&recycle), move |_| on_app.changed())
-                .unwrap();
+        let wake = ActiveWakeSocket::bind(&directory, Arc::clone(&recycle), move |_| on_app.changed()).unwrap();
         assert!(ActiveWakeSocket::bind(&directory, Arc::clone(&recycle), |_| {}).is_err());
         UnixDatagram::unbound()
             .unwrap()
-            .send_to(
-                &[DAEMON_APP_WAKE],
-                directory.join(ACTIVE_DAEMON_WAKE_SOCKET),
-            )
+            .send_to(&[DAEMON_APP_WAKE], directory.join(ACTIVE_DAEMON_WAKE_SOCKET))
             .unwrap();
         let (finished, done) = std::sync::mpsc::sync_channel(1);
         let waiter = Arc::clone(&recycle);
@@ -1087,9 +932,7 @@ mod idle_tests {
     #[test]
     fn idle_requires_sixty_seconds_without_new_frontend_or_runtime_activity() {
         let mut idle = IdlePeriod::default();
-        let mut observe = |seconds, revision| {
-            idle.observe(Duration::from_secs(seconds), revision, APP_IDLE_PERIOD)
-        };
+        let mut observe = |seconds, revision| idle.observe(Duration::from_secs(seconds), revision, APP_IDLE_PERIOD);
         assert_eq!(observe(10, Some(0)), None);
         assert_eq!(observe(69, Some(0)), None);
         assert_eq!(observe(70, Some(1)), None);
@@ -1114,24 +957,18 @@ mod idle_tests {
 
     #[test]
     fn visibility_prevents_exit_without_requiring_a_wake_lock() {
-        let (revision, snapshot) =
-            resolve_lifecycle_activity(true, 7, Vec::new(), Some(Vec::new()));
+        let (revision, snapshot) = resolve_lifecycle_activity(true, 7, Vec::new(), Some(Vec::new()));
         assert_eq!(revision, None);
         assert_eq!(snapshot.state, "standby");
         assert!(snapshot.reasons.is_empty());
 
-        let (revision, snapshot) = resolve_lifecycle_activity(
-            true,
-            7,
-            vec!["frontend_request"],
-            Some(vec!["runtime_tasks"]),
-        );
+        let (revision, snapshot) =
+            resolve_lifecycle_activity(true, 7, vec!["frontend_request"], Some(vec!["runtime_tasks"]));
         assert_eq!(revision, None);
         assert_eq!(snapshot.state, "working");
         assert_eq!(snapshot.reasons, vec!["frontend_request", "runtime_tasks"]);
 
-        let (revision, snapshot) =
-            resolve_lifecycle_activity(false, 7, Vec::new(), Some(Vec::new()));
+        let (revision, snapshot) = resolve_lifecycle_activity(false, 7, Vec::new(), Some(Vec::new()));
         assert_eq!(revision, Some(7));
         assert_eq!(snapshot.state, "standby");
     }
@@ -1140,28 +977,13 @@ mod idle_tests {
     fn background_grace_and_screenshot_wake_rounding() {
         let mut idle = IdlePeriod::default();
         let revision = Some(1);
-        assert_eq!(
-            idle.observe(Duration::from_secs(100), revision, BACKGROUND_IDLE_PERIOD),
-            None
-        );
-        assert_eq!(
-            idle.observe(Duration::from_secs(104), revision, BACKGROUND_IDLE_PERIOD),
-            None
-        );
-        assert_eq!(
-            idle.observe(Duration::from_secs(105), revision, BACKGROUND_IDLE_PERIOD),
-            revision
-        );
+        assert_eq!(idle.observe(Duration::from_secs(100), revision, BACKGROUND_IDLE_PERIOD), None);
+        assert_eq!(idle.observe(Duration::from_secs(104), revision, BACKGROUND_IDLE_PERIOD), None);
+        assert_eq!(idle.observe(Duration::from_secs(105), revision, BACKGROUND_IDLE_PERIOD), revision);
         let exact_hour = SystemTime::UNIX_EPOCH + SCREENSHOT_WAKE_INTERVAL;
+        assert_eq!(crate::timestamp_ms(exact_hour, SCREENSHOT_WAKE_INTERVAL), Some(3_600_000));
         assert_eq!(
-            crate::timestamp_ms(exact_hour, SCREENSHOT_WAKE_INTERVAL),
-            Some(3_600_000)
-        );
-        assert_eq!(
-            crate::timestamp_ms(
-                exact_hour + Duration::from_nanos(1),
-                SCREENSHOT_WAKE_INTERVAL
-            ),
+            crate::timestamp_ms(exact_hour + Duration::from_nanos(1), SCREENSHOT_WAKE_INTERVAL),
             Some(7_200_000)
         );
     }

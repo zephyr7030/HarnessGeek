@@ -30,9 +30,7 @@ pub fn after(path: &Path, before: Before) -> FileChange {
     };
     match read_text(path) {
         Ok(new) => text_change(&old, &new, &path.display().to_string()),
-        Err(Unreadable::Missing) => FileChange::NotGenerated {
-            reason: "the file is gone after the write".into(),
-        },
+        Err(Unreadable::Missing) => FileChange::NotGenerated { reason: "the file is gone after the write".into() },
         Err(Unreadable::Reason(reason)) => FileChange::NotGenerated { reason },
     }
 }
@@ -48,15 +46,7 @@ pub fn text_change(old: &str, new: &str, name: &str) -> FileChange {
             ChangeTag::Equal => {}
         }
     }
-    FileChange::Text {
-        diff: diff
-            .unified_diff()
-            .context_radius(3)
-            .header(name, name)
-            .to_string(),
-        added,
-        removed,
-    }
+    FileChange::Text { diff: diff.unified_diff().context_radius(3).header(name, name).to_string(), added, removed }
 }
 
 enum Unreadable {
@@ -78,8 +68,7 @@ fn read_text(path: &Path) -> Result<String, Unreadable> {
     if metadata.len() > LIMIT_BYTES {
         return Err(Unreadable::Reason("larger than 1 MB".into()));
     }
-    let bytes = std::fs::read(path)
-        .map_err(|error| Unreadable::Reason(format!("cannot read the file: {error}")))?;
+    let bytes = std::fs::read(path).map_err(|error| Unreadable::Reason(format!("cannot read the file: {error}")))?;
     String::from_utf8(bytes).map_err(|_| Unreadable::Reason("not UTF-8 text".into()))
 }
 
@@ -89,26 +78,14 @@ mod tests {
 
     #[test]
     fn a_write_yields_a_unified_diff_with_counts() {
-        let path = std::env::temp_dir().join(format!(
-            "harnessgeek-diff-{}.sh",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = std::env::temp_dir().join(format!("harnessgeek-diff-{}.sh", uuid::Uuid::new_v4().simple()));
         let created = before(&path);
         std::fs::write(&path, "a\nb\nc\n").unwrap();
-        let FileChange::Text { added, removed, .. } = after(&path, created) else {
-            panic!()
-        };
+        let FileChange::Text { added, removed, .. } = after(&path, created) else { panic!() };
         assert_eq!((added, removed), (3, 0));
         let edited = before(&path);
         std::fs::write(&path, "a\nB\nc\nd\n").unwrap();
-        let FileChange::Text {
-            diff,
-            added,
-            removed,
-        } = after(&path, edited)
-        else {
-            panic!()
-        };
+        let FileChange::Text { diff, added, removed } = after(&path, edited) else { panic!() };
         assert_eq!((added, removed), (2, 1));
         assert!(diff.contains("-b\n+B\n"), "{diff}");
         std::fs::write(&path, [0xff, 0xfe]).unwrap();

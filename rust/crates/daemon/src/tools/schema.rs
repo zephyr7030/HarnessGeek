@@ -1,4 +1,7 @@
-use crate::{id::UuidV4, tools::{error::PublicError, payload::PublicPayload}};
+use crate::{
+    id::UuidV4,
+    tools::{error::PublicError, payload::PublicPayload},
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
@@ -27,9 +30,7 @@ struct Schemas {
 
 fn schemas() -> &'static Schemas {
     static SCHEMAS: OnceLock<Schemas> = OnceLock::new();
-    SCHEMAS.get_or_init(|| {
-        serde_json::from_str(include_str!("schema.json")).expect("tool schema data must be valid")
-    })
+    SCHEMAS.get_or_init(|| serde_json::from_str(include_str!("schema.json")).expect("tool schema data must be valid"))
 }
 
 pub fn model_tools() -> &'static [ModelTool] {
@@ -52,13 +53,9 @@ pub fn actions(schema: &Value) -> impl Iterator<Item = &str> {
 }
 
 fn action_branches(schema: &Value) -> impl Iterator<Item = (&str, &Value)> {
-    schema["oneOf"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|branch| {
-            Some((branch["properties"]["action"]["const"].as_str()?, branch.pointer("/properties/input")?))
-        })
+    schema["oneOf"].as_array().into_iter().flatten().filter_map(|branch| {
+        Some((branch["properties"]["action"]["const"].as_str()?, branch.pointer("/properties/input")?))
+    })
 }
 
 pub fn action_input<'a>(schema: &'a Value, action: &str) -> Option<&'a Value> {
@@ -112,8 +109,7 @@ pub fn decode_tool_call(tool: &str, action: &str, input: Value) -> Result<Public
     ]));
     PublicPayload::decode(tool, &call).map_err(|error| {
         call["tool"] = Value::String(tool.to_owned());
-        let (field, reason) =
-            diagnose(&call, &definitions()["PublicPayload"], "payload", &error.to_string());
+        let (field, reason) = diagnose(&call, &definitions()["PublicPayload"], "payload", &error.to_string());
         PublicError::invalid_argument(tool_operation(tool, action), field, reason)
     })
 }
@@ -128,23 +124,14 @@ pub fn tool_operation(tool: &str, action: &str) -> String {
 
 /// Diagnose why an agent tool argument value (`{action, input}`) failed to deserialize, returning
 /// `(field_path, reason)`.
-pub fn diagnose_agent_tool_error(
-    tool: &str,
-    value: &Value,
-    serde_error: &str,
-) -> (String, String) {
+pub fn diagnose_agent_tool_error(tool: &str, value: &Value, serde_error: &str) -> (String, String) {
     match agent_tool(tool) {
         Some(schema) => diagnose(value, schema, "$", serde_error),
         None => ("$".to_owned(), serde_error.to_owned()),
     }
 }
 
-fn diagnose(
-    value: &Value,
-    root_schema: &Value,
-    root_path: &str,
-    serde_error: &str,
-) -> (String, String) {
+fn diagnose(value: &Value, root_schema: &Value, root_path: &str, serde_error: &str) -> (String, String) {
     match validate_node(value, root_schema, definitions(), root_path, &BTreeSet::new(), 0) {
         Ok(()) => (root_path.to_owned(), serde_error.to_owned()),
         Err(failure) => (failure.path, failure.reason),
@@ -152,11 +139,7 @@ fn diagnose(
 }
 
 fn join_path(base: &str, key: &str) -> String {
-    if base.is_empty() || base == "$" {
-        key.to_owned()
-    } else {
-        format!("{base}.{key}")
-    }
+    if base.is_empty() || base == "$" { key.to_owned() } else { format!("{base}.{key}") }
 }
 
 fn resolve_ref<'a>(
@@ -197,17 +180,9 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
-fn validate_special_def(
-    def_name: Option<&str>,
-    value: &Value,
-    path: &str,
-) -> Result<(), SchemaFailure> {
+fn validate_special_def(def_name: Option<&str>, value: &Value, path: &str) -> Result<(), SchemaFailure> {
     match def_name {
-        Some("UuidV4")
-            if value
-                .as_str()
-                .is_some_and(|text| UuidV4::parse(text).is_err()) =>
-        {
+        Some("UuidV4") if value.as_str().is_some_and(|text| UuidV4::parse(text).is_err()) => {
             return Err(SchemaFailure::at(path, "must be a lowercase UUID v4"));
         }
         Some("ProtocolVersion1") if value.as_u64() != Some(1) => {
@@ -241,10 +216,7 @@ fn check_type(schema: &Value, value: &Value, path: &str) -> Result<(), SchemaFai
     match ty {
         Value::String(expected) => {
             if !type_matches(expected, value) {
-                return Err(SchemaFailure::at(
-                    path,
-                    format!("expected {expected}, got {}", json_kind(value)),
-                ));
+                return Err(SchemaFailure::at(path, format!("expected {expected}, got {}", json_kind(value))));
             }
         }
         Value::Array(allowed) => {
@@ -265,36 +237,24 @@ fn check_scalars(schema: &Value, value: &Value, path: &str) -> Result<(), Schema
     if let Some(expected) = schema.get("const")
         && value != expected
     {
-        return Err(SchemaFailure::at(
-            path,
-            format!("expected {expected}, got {value}"),
-        ));
+        return Err(SchemaFailure::at(path, format!("expected {expected}, got {value}")));
     }
     if let Some(Value::Array(allowed)) = schema.get("enum")
         && !allowed.contains(value)
     {
         let rendered: Vec<String> = allowed.iter().map(Value::to_string).collect();
-        return Err(SchemaFailure::at(
-            path,
-            format!("invalid value {value}; expected one of {}", rendered.join(", ")),
-        ));
+        return Err(SchemaFailure::at(path, format!("invalid value {value}; expected one of {}", rendered.join(", "))));
     }
     if let Some(text) = value.as_str() {
         if let Some(min) = schema.get("minLength").and_then(Value::as_u64)
             && (text.chars().count() as u64) < min
         {
-            return Err(SchemaFailure::at(
-                path,
-                format!("length must be at least {min}"),
-            ));
+            return Err(SchemaFailure::at(path, format!("length must be at least {min}")));
         }
         if let Some(max) = schema.get("maxLength").and_then(Value::as_u64)
             && (text.chars().count() as u64) > max
         {
-            return Err(SchemaFailure::at(
-                path,
-                format!("length must be at most {max}"),
-            ));
+            return Err(SchemaFailure::at(path, format!("length must be at most {max}")));
         }
     }
     if let Some(num) = value.as_f64() {
@@ -330,20 +290,8 @@ fn validate_node(
     validate_special_def(def_name.as_deref(), value, path)?;
     check_scalars(schema, value, path)?;
 
-    if let Some(branches) = schema
-        .get("oneOf")
-        .or_else(|| schema.get("anyOf"))
-        .and_then(Value::as_array)
-    {
-        return validate_with_union(
-            value,
-            schema,
-            branches,
-            defs,
-            path,
-            &visited,
-            depth + 1,
-        );
+    if let Some(branches) = schema.get("oneOf").or_else(|| schema.get("anyOf")).and_then(Value::as_array) {
+        return validate_with_union(value, schema, branches, defs, path, &visited, depth + 1);
     }
 
     if let Some(obj) = value.as_object() {
@@ -353,10 +301,7 @@ fn validate_node(
             || schema.get("unevaluatedProperties") == Some(&Value::Bool(false))
         {
             if let Some(unknown) = obj.keys().find(|key| !allowed.contains(key.as_str())) {
-                return Err(SchemaFailure::at(
-                    join_path(path, unknown),
-                    format!("unknown field `{unknown}`"),
-                ));
+                return Err(SchemaFailure::at(join_path(path, unknown), format!("unknown field `{unknown}`")));
             }
         } else if let Some(addl) = schema.get("additionalProperties").filter(|s| s.is_object()) {
             let fresh = BTreeSet::new();
@@ -372,30 +317,17 @@ fn validate_node(
         if let Some(min) = schema.get("minItems").and_then(Value::as_u64)
             && (items.len() as u64) < min
         {
-            return Err(SchemaFailure::at(
-                path,
-                format!("must have at least {min} item(s)"),
-            ));
+            return Err(SchemaFailure::at(path, format!("must have at least {min} item(s)")));
         }
         if let Some(max) = schema.get("maxItems").and_then(Value::as_u64)
             && (items.len() as u64) > max
         {
-            return Err(SchemaFailure::at(
-                path,
-                format!("must have at most {max} item(s)"),
-            ));
+            return Err(SchemaFailure::at(path, format!("must have at most {max} item(s)")));
         }
         if let Some(item_schema) = schema.get("items") {
             let fresh = BTreeSet::new();
             for (index, item) in items.iter().enumerate() {
-                validate_node(
-                    item,
-                    item_schema,
-                    defs,
-                    &format!("{path}[{index}]"),
-                    &fresh,
-                    depth + 1,
-                )?;
+                validate_node(item, item_schema, defs, &format!("{path}[{index}]"), &fresh, depth + 1)?;
             }
         }
     }
@@ -418,10 +350,7 @@ fn validate_object_members(
         if let Some(required) = schema.get("required").and_then(Value::as_array) {
             for req in required.iter().filter_map(Value::as_str) {
                 if !obj.contains_key(req) {
-                    return Err(SchemaFailure::at(
-                        join_path(path, req),
-                        format!("missing required field `{req}`"),
-                    ));
+                    return Err(SchemaFailure::at(join_path(path, req), format!("missing required field `{req}`")));
                 }
             }
         }
@@ -434,10 +363,7 @@ fn validate_object_members(
     } else if let Some(required) = schema.get("required").and_then(Value::as_array) {
         for req in required.iter().filter_map(Value::as_str) {
             if !obj.contains_key(req) {
-                return Err(SchemaFailure::at(
-                    join_path(path, req),
-                    format!("missing required field `{req}`"),
-                ));
+                return Err(SchemaFailure::at(join_path(path, req), format!("missing required field `{req}`")));
             }
         }
     }
@@ -489,9 +415,7 @@ fn validate_with_union(
                 }
             }
         }
-        return Err(best.unwrap_or_else(|| {
-            SchemaFailure::at(path, format!("invalid value for `{path}`"))
-        }));
+        return Err(best.unwrap_or_else(|| SchemaFailure::at(path, format!("invalid value for `{path}`"))));
     };
 
     // First validate parent-level required/properties (e.g. `tool` in PublicPayload).
@@ -500,9 +424,7 @@ fn validate_with_union(
 
     // Check if branches share a discriminator property (`const` on `tool`, `action`, `operation`,
     // `type`, `action_type`, etc.).
-    if let Some(disc_failure_or_branch) =
-        select_discriminated_branch(obj, branches, defs, path, visited)
-    {
+    if let Some(disc_failure_or_branch) = select_discriminated_branch(obj, branches, defs, path, visited) {
         let branch = disc_failure_or_branch?;
         let mut branch_visited = visited.clone();
         let (def_name, branch_schema) = effective_node(branch, defs, &mut branch_visited);
@@ -511,10 +433,8 @@ fn validate_with_union(
         let mut allowed = parent_allowed.clone();
         validate_object_members(obj, branch_schema, defs, path, depth, &mut allowed)?;
 
-        if let Some(nested) = branch_schema
-            .get("oneOf")
-            .or_else(|| branch_schema.get("anyOf"))
-            .and_then(Value::as_array)
+        if let Some(nested) =
+            branch_schema.get("oneOf").or_else(|| branch_schema.get("anyOf")).and_then(Value::as_array)
         {
             return validate_with_union_allowed(
                 value,
@@ -564,14 +484,9 @@ fn validate_with_union(
         return Ok(());
     }
     if matched > 1 {
-        return Err(SchemaFailure::at(
-            path,
-            "ambiguous input: matched multiple alternatives".to_owned(),
-        ));
+        return Err(SchemaFailure::at(path, "ambiguous input: matched multiple alternatives".to_owned()));
     }
-    Err(best
-        .map(|(_, err)| err)
-        .unwrap_or_else(|| SchemaFailure::at(path, format!("invalid input at `{path}`"))))
+    Err(best.map(|(_, err)| err).unwrap_or_else(|| SchemaFailure::at(path, format!("invalid input at `{path}`"))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -593,12 +508,7 @@ fn validate_with_union_allowed(
         let (_, branch_schema) = effective_node(branch, defs, &mut branch_visited);
         let mut allowed = outer_allowed.clone();
         validate_object_members(obj, branch_schema, defs, path, depth, &mut allowed)?;
-        check_unknown_fields(
-            obj,
-            &[outer_parent, branch_parent, branch_schema],
-            &allowed,
-            path,
-        )?;
+        check_unknown_fields(obj, &[outer_parent, branch_parent, branch_schema], &allowed, path)?;
         return Ok(());
     }
     validate_with_union(value, branch_parent, branches, defs, path, visited, depth)
@@ -615,10 +525,7 @@ fn check_unknown_fields(
             || schema.get("unevaluatedProperties") == Some(&Value::Bool(false))
     });
     if closed && let Some(unknown) = obj.keys().find(|key| !allowed.contains(key.as_str())) {
-        return Err(SchemaFailure::at(
-            join_path(path, unknown),
-            format!("unknown field `{unknown}`"),
-        ));
+        return Err(SchemaFailure::at(join_path(path, unknown), format!("unknown field `{unknown}`")));
     }
     Ok(())
 }
@@ -648,44 +555,26 @@ fn select_discriminated_branch<'a>(
     path: &str,
     visited: &BTreeSet<String>,
 ) -> Option<Result<&'a Value, SchemaFailure>> {
-    let maps: Vec<BTreeMap<&str, &Value>> = branches
-        .iter()
-        .map(|b| branch_const_map(b, defs, visited))
-        .collect();
+    let maps: Vec<BTreeMap<&str, &Value>> = branches.iter().map(|b| branch_const_map(b, defs, visited)).collect();
     if maps.iter().any(|m| m.is_empty()) {
         return None;
     }
     // Find a common discriminator key shared by all branches (e.g. `tool`, `action`, `operation`, `type`).
     let first = &maps[0];
-    let disc_key = first
-        .keys()
-        .copied()
-        .find(|key| maps.iter().all(|m| m.contains_key(key)))?;
+    let disc_key = first.keys().copied().find(|key| maps.iter().all(|m| m.contains_key(key)))?;
 
     let Some(actual) = obj.get(disc_key) else {
-        return Some(Err(SchemaFailure::at(
-            join_path(path, disc_key),
-            format!("missing required field `{disc_key}`"),
-        )));
+        return Some(Err(SchemaFailure::at(join_path(path, disc_key), format!("missing required field `{disc_key}`"))));
     };
-    let matching: Vec<(usize, &Value)> = branches
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| maps[*i].get(disc_key) == Some(&actual))
-        .collect();
+    let matching: Vec<(usize, &Value)> =
+        branches.iter().enumerate().filter(|(i, _)| maps[*i].get(disc_key) == Some(&actual)).collect();
     match matching.as_slice() {
         [(_, only)] => Some(Ok(*only)),
         [] => {
-            let expected: Vec<String> = maps
-                .iter()
-                .filter_map(|m| m.get(disc_key).map(|v| v.to_string()))
-                .collect();
+            let expected: Vec<String> = maps.iter().filter_map(|m| m.get(disc_key).map(|v| v.to_string())).collect();
             Some(Err(SchemaFailure::at(
                 join_path(path, disc_key),
-                format!(
-                    "invalid `{disc_key}` value {actual}; expected one of {}",
-                    expected.join(", ")
-                ),
+                format!("invalid `{disc_key}` value {actual}; expected one of {}", expected.join(", ")),
             )))
         }
         many => {

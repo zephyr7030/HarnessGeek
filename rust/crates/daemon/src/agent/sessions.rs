@@ -1,14 +1,14 @@
 //! Session lifecycle, metadata, snapshots, storage usage, and screenshot expiry.
 
-use crate::agent::state::{Agent, DEFAULT_AGENT, Live, lock};
 use crate::agent::images::{is_upload, is_upload_name};
-use crate::agent::runner::{self, SessionState};
-use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
 use crate::agent::message::SESSION_BLOBS_CHANGED;
 use crate::agent::records::{self, TranscriptRecord, UserSource};
-use crate::id::UuidV4;
+use crate::agent::runner::{self, SessionState};
+use crate::agent::state::{Agent, DEFAULT_AGENT, Live, lock};
+use crate::agent::store::{SessionMeta, TitleOrigin, is_screenshot_blob};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -42,12 +42,9 @@ impl Agent {
                 None => (None, self.sessions.derived(&id, ListSummary::of)),
             };
             let (state, updated_ms, source, error) = match summary {
-                Ok(summary) => (
-                    list_state_name(active, &summary, meta.read_seq),
-                    summary.updated_ms,
-                    summary.source,
-                    None,
-                ),
+                Ok(summary) => {
+                    (list_state_name(active, &summary, meta.read_seq), summary.updated_ms, summary.source, None)
+                }
                 Err(error) => ("idle", None, None, Some(error.reason)),
             };
             let mut session = json!({
@@ -123,15 +120,9 @@ impl Agent {
         let live = self.open(id)?;
         let run = lock(&live.run);
         if run.is_none()
-            && matches!(
-                runner::session_state(lock(&live.transcript).records()),
-                SessionState::Waiting { .. }
-            )
+            && matches!(runner::session_state(lock(&live.transcript).records()), SessionState::Waiting { .. })
         {
-            return Err(ToolError::new(
-                ErrorCode::RevisionConflict,
-                "answer or stop the question before switching",
-            ));
+            return Err(ToolError::new(ErrorCode::RevisionConflict, "answer or stop the question before switching"));
         }
         self.update_meta(id, |meta| {
             if let Some(agent) = agent {
@@ -143,11 +134,7 @@ impl Agent {
         })
     }
 
-    fn update_meta(
-        &self,
-        id: &UuidV4,
-        change: impl FnOnce(&mut SessionMeta),
-    ) -> Result<Value, ToolError> {
+    fn update_meta(&self, id: &UuidV4, change: impl FnOnce(&mut SessionMeta)) -> Result<Value, ToolError> {
         self.sessions.change_meta(id, |meta| {
             change(meta);
             true
@@ -168,10 +155,7 @@ impl Agent {
         {
             let run = live.get(id.as_str()).map(|session| lock(&session.run));
             if run.as_ref().is_some_and(|run| run.is_some()) {
-                return Err(ToolError::new(
-                    ErrorCode::RevisionConflict,
-                    "stop the run before deleting the session",
-                ));
+                return Err(ToolError::new(ErrorCode::RevisionConflict, "stop the run before deleting the session"));
             }
             self.sessions.delete(id)?;
         }
@@ -243,8 +227,7 @@ impl Agent {
     }
 
     pub fn next_screenshot_expiry(&self) -> Result<Option<SystemTime>, ToolError> {
-        self.sessions
-            .next_screenshot_expiry(self.screenshot_retention()?)
+        self.sessions.next_screenshot_expiry(self.screenshot_retention()?)
     }
 
     fn screenshot_retention(&self) -> Result<Duration, ToolError> {
@@ -262,10 +245,7 @@ impl Agent {
         for (id, _) in self.sessions.list()? {
             if kind == "conversations" {
                 let directory = self.sessions.blobs(&id);
-                let size = directory
-                    .parent()
-                    .map_or(Usage::default(), tree_usage)
-                    .bytes;
+                let size = directory.parent().map_or(Usage::default(), tree_usage).bytes;
                 if self.delete(&id).is_ok() {
                     removed.add(size);
                 } else {
@@ -276,11 +256,7 @@ impl Agent {
             if !self.with_idle_session(&id, || {
                 let blobs = self.sessions.blobs(&id);
                 for (name, size) in files_in(&blobs) {
-                    let matches = if kind == "attachments" {
-                        is_upload_name(&name)
-                    } else {
-                        is_screenshot_blob(&name)
-                    };
+                    let matches = if kind == "attachments" { is_upload_name(&name) } else { is_screenshot_blob(&name) };
                     if matches && std::fs::remove_file(blobs.join(&name)).is_ok() {
                         removed.add(size);
                     }
@@ -303,9 +279,7 @@ impl Agent {
         // Pages hold the records that still count, so a page read later never brings back what
         // a rewind voided; rewinds arriving as events are applied by the App.
         let records = crate::agent::store::effective(transcript.records());
-        let end = before_seq.map_or(records.len(), |before| {
-            records.partition_point(|record| record.seq < before)
-        });
+        let end = before_seq.map_or(records.len(), |before| records.partition_point(|record| record.seq < before));
         // A page is bounded in bytes as well as records, so it always fits a link frame; a
         // record too large on its own comes cut, and session.record reads it whole.
         let mut page = Vec::new();
@@ -386,12 +360,7 @@ impl Agent {
         let mut room = LIMIT_BYTES.saturating_sub(answer.to_string().len());
         let before = before_seq.unwrap_or(u64::MAX);
         let mut chosen = Vec::new();
-        for record in records
-            .iter()
-            .filter(|record| record.seq < before)
-            .rev()
-            .take(RECORDS)
-        {
+        for record in records.iter().filter(|record| record.seq < before).rev().take(RECORDS) {
             let mut value = json!(record);
             let mut size = value.to_string().len() + 1;
             if size > room {
@@ -418,17 +387,12 @@ impl Agent {
             return Ok(Arc::clone(session));
         }
         if live.len() >= LIVE_CACHE {
-            live.retain(|_, session| {
-                Arc::strong_count(session) > 1 || lock(&session.run).is_some()
-            });
+            live.retain(|_, session| Arc::strong_count(session) > 1 || lock(&session.run).is_some());
         }
         let mut transcript = self.sessions.open_transcript(id)?;
         runner::recover(&mut transcript)?;
-        let session = Arc::new(Live {
-            transcript: Mutex::new(transcript),
-            run: Mutex::new(None),
-            running: Mutex::new(false),
-        });
+        let session =
+            Arc::new(Live { transcript: Mutex::new(transcript), run: Mutex::new(None), running: Mutex::new(false) });
         live.insert(id.as_str().to_owned(), Arc::clone(&session));
         Ok(session)
     }
@@ -473,24 +437,17 @@ impl ListSummary {
             updated_ms: records.last().map(|record| record.at_ms),
             source: first_source(records),
             waiting: matches!(runner::session_state(records), SessionState::Waiting { .. }),
-            last_end: crate::agent::store::effective(records)
-                .into_iter()
-                .rev()
-                .find_map(|record| match &record.body {
-                    records::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
-                    _ => None,
-                }),
+            last_end: crate::agent::store::effective(records).into_iter().rev().find_map(|record| match &record.body {
+                records::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
+                _ => None,
+            }),
         }
     }
 }
 
 /// Status shown for a session in `sessions.list` (architecture.md §6, ui.md §3).
 /// Legacy `meta.json` files without `read_seq` treat everything recorded so far as read.
-pub(crate) fn list_state_name(
-    active: Option<bool>,
-    summary: &ListSummary,
-    read_seq: Option<u64>,
-) -> &'static str {
+pub(crate) fn list_state_name(active: Option<bool>, summary: &ListSummary, read_seq: Option<u64>) -> &'static str {
     if let Some(running) = active {
         return if running { "running" } else { "queued" };
     }
@@ -618,17 +575,10 @@ impl Usage {
 
 /// The regular files directly in `directory`, with their sizes; none when it is missing.
 fn files_in(directory: &Path) -> impl Iterator<Item = (String, u64)> {
-    std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
-            Some((
-                entry.file_name().to_string_lossy().into_owned(),
-                metadata.len(),
-            ))
-        })
+    std::fs::read_dir(directory).into_iter().flatten().flatten().filter_map(|entry| {
+        let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+        Some((entry.file_name().to_string_lossy().into_owned(), metadata.len()))
+    })
 }
 
 /// Everything under `directory`, recursively.
@@ -679,21 +629,9 @@ mod tests {
 
     #[test]
     fn list_state_derives_five_statuses_and_clears_when_marked_read() {
-        let rec = |seq: u64, body: records::RecordBody| TranscriptRecord {
-            seq,
-            at_ms: 0,
-            model: None,
-            body,
-        };
+        let rec = |seq: u64, body: records::RecordBody| TranscriptRecord { seq, at_ms: 0, model: None, body };
         let end = |seq: u64, status: records::TurnEndStatus| {
-            rec(
-                seq,
-                records::RecordBody::TurnEnd {
-                    status,
-                    error: None,
-                    cause: None,
-                },
-            )
+            rec(seq, records::RecordBody::TurnEnd { status, error: None, cause: None })
         };
         let completed = vec![
             rec(1, runner::user_record("hi".into(), UserSource::Automation)),
@@ -734,18 +672,14 @@ mod tests {
         assert_eq!(list_state_name(None, &ListSummary::of(&waiting), None), "waiting");
 
         // Failed unread vs read.
-        let failed = vec![
-            rec(1, runner::user_record("hi".into(), UserSource::User)),
-            end(2, records::TurnEndStatus::Failed),
-        ];
+        let failed =
+            vec![rec(1, runner::user_record("hi".into(), UserSource::User)), end(2, records::TurnEndStatus::Failed)];
         assert_eq!(list_state_name(None, &ListSummary::of(&failed), Some(0)), "failed");
         assert_eq!(list_state_name(None, &ListSummary::of(&failed), Some(2)), "idle");
 
         // Stopped / interrupted are idle (no light).
-        let stopped = vec![
-            rec(1, runner::user_record("hi".into(), UserSource::User)),
-            end(2, records::TurnEndStatus::Stopped),
-        ];
+        let stopped =
+            vec![rec(1, runner::user_record("hi".into(), UserSource::User)), end(2, records::TurnEndStatus::Stopped)];
         assert_eq!(list_state_name(None, &ListSummary::of(&stopped), Some(0)), "idle");
     }
 }

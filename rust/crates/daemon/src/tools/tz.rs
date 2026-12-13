@@ -23,10 +23,7 @@ const TZIF_HEADER_SIZE: usize = 44;
 #[cfg(unix)]
 pub(crate) fn zone(name: &str) -> Result<Arc<Zone>, ToolError> {
     static DATA: OnceLock<Result<TzData, ToolError>> = OnceLock::new();
-    DATA.get_or_init(TzData::read)
-        .as_ref()
-        .map_err(Clone::clone)?
-        .zone(name)
+    DATA.get_or_init(TzData::read).as_ref().map_err(Clone::clone)?.zone(name)
 }
 
 struct TzData {
@@ -44,9 +41,7 @@ impl TzData {
                 io::ErrorKind::NotFound => fs::read(SYSTEM_TZDATA),
                 _ => Err(error),
             })
-            .map_err(|error| {
-                ToolError::os(ErrorCode::IoError, "cannot read Android tzdata", &error)
-            })?;
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read Android tzdata", &error))?;
         Self::parse(bytes).ok_or_else(corrupt)
     }
 
@@ -57,19 +52,10 @@ impl TzData {
         let index = unsigned(&bytes, 12)?;
         let data = unsigned(&bytes, 16)?;
         let end = unsigned(&bytes, 20)?;
-        if index < 24
-            || end > bytes.len()
-            || end < data
-            || !data.checked_sub(index)?.is_multiple_of(INDEX_ENTRY_SIZE)
-        {
+        if index < 24 || end > bytes.len() || end < data || !data.checked_sub(index)?.is_multiple_of(INDEX_ENTRY_SIZE) {
             return None;
         }
-        Some(Self {
-            bytes,
-            index: index..data,
-            data: data..end,
-            zones: Mutex::default(),
-        })
+        Some(Self { bytes, index: index..data, data: data..end, zones: Mutex::default() })
     }
 
     fn zone(&self, name: &str) -> Result<Arc<Zone>, ToolError> {
@@ -121,10 +107,7 @@ impl TzifBlock {
         let transitions = unsigned(header, 32)?;
         let types = unsigned(header, 36)?;
         let designations = unsigned(header, 40)?;
-        if !(1..=256).contains(&types)
-            || ![0, types].contains(&utc)
-            || ![0, types].contains(&standard)
-        {
+        if !(1..=256).contains(&types) || ![0, types].contains(&utc) || ![0, types].contains(&standard) {
             return None;
         }
         let data_size = transitions
@@ -133,12 +116,7 @@ impl TzifBlock {
             .checked_add(designations)?
             .checked_add(leaps.checked_mul(width + 4)?)?
             .checked_add(utc + standard)?;
-        Some(Self {
-            version: header[4],
-            transitions,
-            types,
-            data_size,
-        })
+        Some(Self { version: header[4], transitions, types, data_size })
     }
 }
 
@@ -189,42 +167,25 @@ impl Zone {
         let future = if width == 8 {
             let footer = std::str::from_utf8(&bytes[end..]).ok()?;
             let rule = footer.strip_prefix('\n')?.strip_suffix('\n')?;
-            if rule.is_empty() {
-                None
-            } else {
-                Some(PosixRule::parse(rule)?)
-            }
+            if rule.is_empty() { None } else { Some(PosixRule::parse(rule)?) }
         } else {
             None
         };
         if let Some(rule) = &future {
             offsets.extend(rule.offsets());
         }
-        Some(Self {
-            offsets,
-            transitions,
-            future,
-        })
+        Some(Self { offsets, transitions, future })
     }
 
     pub(crate) fn offset_at(&self, utc: DateTime<Utc>) -> FixedOffset {
         let timestamp = utc.timestamp();
         if let Some(rule) = &self.future
-            && self
-                .transitions
-                .last()
-                .is_none_or(|&(last, _)| timestamp >= last)
+            && self.transitions.last().is_none_or(|&(last, _)| timestamp >= last)
         {
             return rule.offset_at(utc);
         }
-        let next = self
-            .transitions
-            .partition_point(|&(time, _)| time <= timestamp);
-        if next == 0 {
-            self.offsets[0]
-        } else {
-            self.transitions[next - 1].1
-        }
+        let next = self.transitions.partition_point(|&(time, _)| time <= timestamp);
+        if next == 0 { self.offsets[0] } else { self.transitions[next - 1].1 }
     }
 
     pub(crate) fn local_to_utc(&self, local: NaiveDateTime) -> LocalResult<DateTime<Utc>> {
@@ -240,9 +201,7 @@ impl Zone {
                     LocalResult::Single(previous) if previous != utc => {
                         LocalResult::Ambiguous(previous.min(utc), previous.max(utc))
                     }
-                    LocalResult::Ambiguous(first, last) => {
-                        LocalResult::Ambiguous(first.min(utc), last.max(utc))
-                    }
+                    LocalResult::Ambiguous(first, last) => LocalResult::Ambiguous(first.min(utc), last.max(utc)),
                     same => same,
                 };
             }
@@ -256,11 +215,7 @@ impl Zone {
     pub(super) fn test_rule(footer: &str) -> Self {
         let future = PosixRule::parse(footer).expect("test TZ rule is valid");
         let offsets = future.offsets().collect();
-        Self {
-            offsets,
-            transitions: Vec::new(),
-            future: Some(future),
-        }
+        Self { offsets, transitions: Vec::new(), future: Some(future) }
     }
 }
 
@@ -316,41 +271,18 @@ mod tests {
         let data = database("Test/Zone", &tzif("<+07>-7", Some((timestamp, 7 * 3600))));
         let zone = data.zone("Test/Zone").unwrap();
         assert!(Arc::ptr_eq(&zone, &data.zone("Test/Zone").unwrap()));
-        assert_eq!(
-            zone.offset_at(DateTime::from_timestamp(timestamp - 1, 0).unwrap())
-                .local_minus_utc(),
-            0
-        );
-        assert_eq!(
-            zone.offset_at(DateTime::from_timestamp(timestamp, 0).unwrap())
-                .local_minus_utc(),
-            7 * 3600
-        );
-        assert_eq!(
-            data.zone("Unknown").err().unwrap().code,
-            ErrorCode::InvalidArgument
-        );
+        assert_eq!(zone.offset_at(DateTime::from_timestamp(timestamp - 1, 0).unwrap()).local_minus_utc(), 0);
+        assert_eq!(zone.offset_at(DateTime::from_timestamp(timestamp, 0).unwrap()).local_minus_utc(), 7 * 3600);
+        assert_eq!(data.zone("Unknown").err().unwrap().code, ErrorCode::InvalidArgument);
         assert!(TzData::parse(b"tzdata2025c\0".to_vec()).is_none());
     }
 
     #[test]
     fn daylight_rules_match_the_reference_on_both_sides_of_transitions() {
         for (reference, footer, months) in [
-            (
-                chrono_tz::America::New_York,
-                "EST5EDT,M3.2.0,M11.1.0",
-                [3, 11],
-            ),
-            (
-                chrono_tz::Europe::Berlin,
-                "CET-1CEST,M3.5.0,M10.5.0/3",
-                [3, 10],
-            ),
-            (
-                chrono_tz::Australia::Sydney,
-                "AEST-10AEDT,M10.1.0,M4.1.0/3",
-                [4, 10],
-            ),
+            (chrono_tz::America::New_York, "EST5EDT,M3.2.0,M11.1.0", [3, 11]),
+            (chrono_tz::Europe::Berlin, "CET-1CEST,M3.5.0,M10.5.0/3", [3, 10]),
+            (chrono_tz::Australia::Sydney, "AEST-10AEDT,M10.1.0,M4.1.0/3", [4, 10]),
         ] {
             let zone = Zone::parse(&tzif(footer, None)).unwrap();
             for year in [2024, 2026, 2040] {
@@ -360,16 +292,11 @@ mod tests {
                         let utc = start + TimeDelta::minutes(step * 60 + 30);
                         assert_eq!(
                             zone.offset_at(utc),
-                            utc.with_timezone(&reference)
-                                .fixed_offset()
-                                .offset()
-                                .to_owned(),
+                            utc.with_timezone(&reference).fixed_offset().offset().to_owned(),
                             "{reference} {utc}"
                         );
                         let local = utc.naive_utc();
-                        let expected = reference
-                            .from_local_datetime(&local)
-                            .map(|time| time.to_utc());
+                        let expected = reference.from_local_datetime(&local).map(|time| time.to_utc());
                         assert_eq!(zone.local_to_utc(local), expected, "{reference} {local}");
                     }
                 }

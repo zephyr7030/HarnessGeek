@@ -18,21 +18,11 @@ mod filesystem;
 mod network;
 #[cfg(unix)]
 pub(crate) mod tasks;
-#[cfg(unix)]
-pub(crate) mod visual;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(unix)]
+pub(crate) mod visual;
 
-pub mod error;
-pub mod payload;
-pub mod schema;
-#[cfg(any(unix, test))]
-mod rrule;
-#[cfg(any(unix, test))]
-pub(crate) mod tz;
-#[cfg(any(unix, test))]
-#[path = "visual/screen.rs"]
-pub(crate) mod screen;
 #[path = "android/types.rs"]
 pub mod android_types;
 #[path = "automation/types.rs"]
@@ -41,17 +31,25 @@ pub mod automation_types;
 pub mod command_types;
 #[path = "context/types.rs"]
 pub mod context_types;
+pub mod error;
 #[path = "filesystem/types.rs"]
 pub mod filesystem_types;
 #[path = "network/types.rs"]
 pub mod network_types;
+pub mod payload;
+#[cfg(any(unix, test))]
+mod rrule;
+pub mod schema;
+#[cfg(any(unix, test))]
+#[path = "visual/screen.rs"]
+pub(crate) mod screen;
 #[path = "tasks/types.rs"]
 pub mod task_types;
+#[cfg(any(unix, test))]
+pub(crate) mod tz;
 #[path = "visual/types.rs"]
 pub mod visual_types;
 
-#[cfg(unix)]
-use crate::platform::helper::FrameworkProvider;
 #[cfg(unix)]
 use self::{
     command_types::CommandCall,
@@ -67,11 +65,16 @@ use self::{
 #[cfg(unix)]
 use crate::error::{ErrorCode, ToolError};
 #[cfg(unix)]
+use crate::platform::helper::FrameworkProvider;
+#[cfg(unix)]
 use serde_json::Value;
 #[cfg(unix)]
 use std::{
     collections::BTreeMap,
-    sync::{RwLock, atomic::{AtomicBool, Ordering}},
+    sync::{
+        RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// Maximum bytes in one public tool request or result.
@@ -148,9 +151,7 @@ impl Tools {
     pub(crate) fn activity(&self) -> Vec<&'static str> {
         [
             self.tasks.running().then_some("runtime_tasks"),
-            self.automations
-                .run_requested()
-                .then_some("runtime_manual_automation"),
+            self.automations.run_requested().then_some("runtime_manual_automation"),
         ]
         .into_iter()
         .flatten()
@@ -186,18 +187,12 @@ impl Tools {
     fn dispatch(self: &std::sync::Arc<Self>, payload: PublicPayload) -> Result<Value, ToolError> {
         let task_not_found = || ToolError::new(ErrorCode::NotFound, "Task not found");
         match payload {
-            PublicPayload::Context {
-                call: ContextCall::Status(_),
-            } => Ok(serde_json::json!(self.status())),
+            PublicPayload::Context { call: ContextCall::Status(_) } => Ok(serde_json::json!(self.status())),
             PublicPayload::Android { call } => android::call(self, &call),
             PublicPayload::Automation { call } => self.automations.call(call),
-            PublicPayload::Command {
-                call: CommandCall::Run(input),
-            } => command::run(self, input),
+            PublicPayload::Command { call: CommandCall::Run(input) } => command::run(self, input),
             PublicPayload::TaskControl { call } => match call {
-                TaskControlCall::List(input) => {
-                    self.tasks.list(input.states.as_deref(), input.limit)
-                }
+                TaskControlCall::List(input) => self.tasks.list(input.states.as_deref(), input.limit),
                 TaskControlCall::Get(input) => self.tasks.get(input.task_id.as_str()).ok_or_else(task_not_found),
                 TaskControlCall::Cancel(input) => self.tasks.cancel(input.task_id.as_str()).ok_or_else(task_not_found),
             },
@@ -209,13 +204,9 @@ impl Tools {
                 FilesystemCall::Download(input) => filesystem::download(self, input),
             },
             PublicPayload::Network { call } => match call {
-                NetworkCall::Inspect(input) => {
-                    network::inspect(self, input.scope, input.max_entries)
-                }
+                NetworkCall::Inspect(input) => network::inspect(self, input.scope, input.max_entries),
                 NetworkCall::Diagnose(input) => network::diagnose(self, &input),
-                NetworkCall::Packet(NetworkPacketInput::Decode { source }) => {
-                    network::decode(self, &source)
-                }
+                NetworkCall::Packet(NetworkPacketInput::Decode { source }) => network::decode(self, &source),
                 NetworkCall::Capture(NetworkCaptureInput::Start {
                     interface,
                     filter,
@@ -227,11 +218,7 @@ impl Tools {
                     self,
                     interface,
                     filter,
-                    capture::Limits {
-                        max_packets,
-                        max_bytes,
-                        max_duration_ms,
-                    },
+                    capture::Limits { max_packets, max_bytes, max_duration_ms },
                     persist_to,
                 ),
                 NetworkCall::Capture(NetworkCaptureInput::Stop { capture_id }) => {
@@ -243,24 +230,12 @@ impl Tools {
                     max_packets,
                     include_payload,
                 }) => capture::read(&file, offset_packet, max_packets, include_payload),
-                NetworkCall::Packet(NetworkPacketInput::Build {
-                    ethernet,
-                    network,
-                    transport,
-                    payload_base64,
-                }) => network::build(
-                    self,
-                    ethernet.as_ref(),
-                    &network,
-                    &transport,
-                    payload_base64.as_deref(),
-                ),
-                NetworkCall::Packet(NetworkPacketInput::Inject {
-                    interface,
-                    packet,
-                    count,
-                    interval_ms,
-                }) => network::inject(self, &interface, &packet, count, interval_ms),
+                NetworkCall::Packet(NetworkPacketInput::Build { ethernet, network, transport, payload_base64 }) => {
+                    network::build(self, ethernet.as_ref(), &network, &transport, payload_base64.as_deref())
+                }
+                NetworkCall::Packet(NetworkPacketInput::Inject { interface, packet, count, interval_ms }) => {
+                    network::inject(self, &interface, &packet, count, interval_ms)
+                }
             },
             PublicPayload::Visual { call } => match call {
                 VisualCall::Observe(input) => visual::observe(self, &input),
@@ -294,12 +269,10 @@ impl Tools {
 #[cfg(unix)]
 fn read_state<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<Option<T>, ToolError> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| ToolError {
-                peer_reason: Some(format!("{}: {error}", path.display())),
-                ..ToolError::new(ErrorCode::IoError, STATE_CORRUPT)
-            }),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| ToolError {
+            peer_reason: Some(format!("{}: {error}", path.display())),
+            ..ToolError::new(ErrorCode::IoError, STATE_CORRUPT)
+        }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(ToolError::os(ErrorCode::IoError, "cannot read backend data", &error)),
     }
@@ -325,15 +298,9 @@ fn remove_absent(result: std::io::Result<()>) -> std::io::Result<()> {
 
 #[cfg(unix)]
 pub(crate) fn public_error(error: &ToolError, operation: &str) -> PublicError {
-    let mut details = BTreeMap::from([(
-        "reason".to_owned(),
-        ErrorDetailValue::String(error.reason.to_owned()),
-    )]);
+    let mut details = BTreeMap::from([("reason".to_owned(), ErrorDetailValue::String(error.reason.to_owned()))]);
     if let Some(peer_reason) = &error.peer_reason {
-        details.insert(
-            "peer_reason".to_owned(),
-            ErrorDetailValue::String(peer_reason.clone()),
-        );
+        details.insert("peer_reason".to_owned(), ErrorDetailValue::String(peer_reason.clone()));
     }
     if let Some(errno) = error.os_error {
         details.insert(
@@ -386,9 +353,8 @@ fn without_nulls(mut value: Value) -> Value {
 #[cfg(unix)]
 pub(crate) fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
     let failed = |error| ToolError::os(ErrorCode::IoError, "cannot write a daemon file", &error);
-    let directory = path.parent().ok_or_else(|| {
-        ToolError::new(ErrorCode::InternalError, "a daemon file has no directory")
-    })?;
+    let directory =
+        path.parent().ok_or_else(|| ToolError::new(ErrorCode::InternalError, "a daemon file has no directory"))?;
     std::fs::create_dir_all(directory).map_err(failed)?;
     common::atomic_write(path, bytes).map_err(failed)
 }

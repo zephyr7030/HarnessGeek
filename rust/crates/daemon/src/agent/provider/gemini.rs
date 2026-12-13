@@ -6,11 +6,11 @@
 //! naming that part.
 
 use super::{
-    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
-    StreamEvent, ToolCall, error::Failure,
+    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason, StreamEvent, ToolCall,
+    error::Failure,
 };
-use crate::agent::settings::{Endpoint, ThinkingStyle};
 use crate::agent::records::{ThinkingBlock, Usage};
+use crate::agent::settings::{Endpoint, ThinkingStyle};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -33,11 +33,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
     for message in request.messages {
         let (role, parts) = match message {
             Message::User(parts) => ("user", parts.iter().map(part).collect::<Vec<_>>()),
-            Message::Assistant {
-                thinking,
-                text,
-                tool_calls,
-            } => ("model", model_parts(thinking, text, tool_calls)),
+            Message::Assistant { thinking, text, tool_calls } => ("model", model_parts(thinking, text, tool_calls)),
             Message::ToolResults(results) => {
                 let mut parts = Vec::new();
                 let mut images = Vec::new();
@@ -60,13 +56,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
                         response["id"] = json!(result.call_id);
                     }
                     parts.push(json!({"functionResponse": response}));
-                    images.extend(
-                        result
-                            .content
-                            .iter()
-                            .filter(|part| matches!(part, Part::Image { .. }))
-                            .map(part),
-                    );
+                    images.extend(result.content.iter().filter(|part| matches!(part, Part::Image { .. })).map(part));
                 }
                 parts.extend(images);
                 ("user", parts)
@@ -78,10 +68,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
         // Tool results and an interjection after them form one user turn.
         match contents.last_mut() {
             Some(last) if last["role"] == role => {
-                last["parts"]
-                    .as_array_mut()
-                    .expect("parts is an array")
-                    .extend(parts);
+                last["parts"].as_array_mut().expect("parts is an array").extend(parts);
             }
             _ => contents.push(json!({"role": role, "parts": parts})),
         }
@@ -90,8 +77,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
     let mut generation = json!({"maxOutputTokens": model.max_output});
     match (model.thinking, request.thinking) {
         (ThinkingStyle::ThinkingLevel, true) => {
-            generation["thinkingConfig"] =
-                json!({"thinkingLevel": "HIGH", "includeThoughts": true});
+            generation["thinkingConfig"] = json!({"thinkingLevel": "HIGH", "includeThoughts": true});
         }
         // Gemini 3 models cannot turn thinking off; LOW is the least every one of them takes.
         (ThinkingStyle::ThinkingLevel, false) => {
@@ -135,22 +121,13 @@ fn model_parts(thinking: &[ThinkingBlock], text: &str, tool_calls: &[ToolCall]) 
     let mut call_signatures = HashMap::new();
     for block in thinking {
         match block {
-            ThinkingBlock::Thinking {
-                text,
-                signature: Some(signature),
-            } => parts.push(json!({"text": text, "thought": true, "thoughtSignature": signature})),
-            ThinkingBlock::Signature {
-                signature,
-                call_id: Some(call_id),
-                ..
-            } => {
+            ThinkingBlock::Thinking { text, signature: Some(signature) } => {
+                parts.push(json!({"text": text, "thought": true, "thoughtSignature": signature}))
+            }
+            ThinkingBlock::Signature { signature, call_id: Some(call_id), .. } => {
                 call_signatures.insert(call_id.as_str(), signature);
             }
-            ThinkingBlock::Signature {
-                signature,
-                call_id: None,
-                text_end,
-            } => text_parts.push((signature, *text_end)),
+            ThinkingBlock::Signature { signature, call_id: None, text_end } => text_parts.push((signature, *text_end)),
             ThinkingBlock::Thinking { .. } | ThinkingBlock::Redacted { .. } => {}
         }
     }
@@ -158,10 +135,7 @@ fn model_parts(thinking: &[ThinkingBlock], text: &str, tool_calls: &[ToolCall]) 
     // the last one is a part of its own.
     let mut start = 0;
     for (signature, end) in text_parts {
-        let mut end = end
-            .and_then(|end| usize::try_from(end).ok())
-            .unwrap_or(text.len())
-            .clamp(start, text.len());
+        let mut end = end.and_then(|end| usize::try_from(end).ok()).unwrap_or(text.len()).clamp(start, text.len());
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -192,10 +166,7 @@ fn model_parts(thinking: &[ThinkingBlock], text: &str, tool_calls: &[ToolCall]) 
 fn part(part: &Part) -> Value {
     match part {
         Part::Text(text) => json!({"text": text}),
-        Part::Image {
-            media_type,
-            data_base64,
-        } => json!({"inlineData": {"mimeType": media_type, "data": data_base64}}),
+        Part::Image { media_type, data_base64 } => json!({"inlineData": {"mimeType": media_type, "data": data_base64}}),
     }
 }
 
@@ -220,9 +191,7 @@ impl Stream {
                 "STOP" if called => StopReason::ToolUse,
                 "STOP" => StopReason::EndTurn,
                 "MAX_TOKENS" => StopReason::MaxTokens,
-                "SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "RECITATION" => {
-                    StopReason::Refusal
-                }
+                "SAFETY" | "PROHIBITED_CONTENT" | "BLOCKLIST" | "SPII" | "RECITATION" => StopReason::Refusal,
                 other => StopReason::Other(other.to_owned()),
             }),
             thinking_ms,
@@ -231,22 +200,12 @@ impl Stream {
 
     fn thought(&mut self, text: &str, signature: Option<&str>) {
         match self.thinking.last_mut() {
-            Some(ThinkingBlock::Thinking {
-                text: buffer,
-                signature: None,
-            }) => buffer.push_str(text),
-            _ => self.thinking.push(ThinkingBlock::Thinking {
-                text: text.to_owned(),
-                signature: None,
-            }),
+            Some(ThinkingBlock::Thinking { text: buffer, signature: None }) => buffer.push_str(text),
+            _ => self.thinking.push(ThinkingBlock::Thinking { text: text.to_owned(), signature: None }),
         }
         // A signature closes the thought it arrived on.
-        if let (
-            Some(signature),
-            Some(ThinkingBlock::Thinking {
-                signature: slot, ..
-            }),
-        ) = (signature, self.thinking.last_mut())
+        if let (Some(signature), Some(ThinkingBlock::Thinking { signature: slot, .. })) =
+            (signature, self.thinking.last_mut())
         {
             *slot = Some(signature.to_owned());
         }
@@ -254,32 +213,19 @@ impl Stream {
 }
 
 impl ProtocolStream for Stream {
-    fn accept(
-        &mut self,
-        data: &str,
-        sink: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<Flow, ProviderError> {
-        let chunk: Value = serde_json::from_str(data)
-            .map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
+    fn accept(&mut self, data: &str, sink: &mut dyn FnMut(StreamEvent<'_>)) -> Result<Flow, ProviderError> {
+        let chunk: Value =
+            serde_json::from_str(data).map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
         if let Some(error) = chunk.get("error") {
             let message = error["message"].as_str().unwrap_or_default();
             let code = error["status"].as_str().unwrap_or_default();
             return Err(ProviderError::new(
-                super::error::classify(
-                    error["code"]
-                        .as_u64()
-                        .and_then(|code| u16::try_from(code).ok()),
-                    code,
-                    message,
-                ),
+                super::error::classify(error["code"].as_u64().and_then(|code| u16::try_from(code).ok()), code, message),
                 format!("model stream error: {message}"),
                 Completion::default(),
             ));
         }
-        if let Some(reason) = chunk
-            .pointer("/promptFeedback/blockReason")
-            .and_then(Value::as_str)
-        {
+        if let Some(reason) = chunk.pointer("/promptFeedback/blockReason").and_then(Value::as_str) {
             return Err(ProviderError::new(
                 Failure::ContentFilter,
                 format!("the prompt was blocked: {reason}"),
@@ -295,11 +241,7 @@ impl ProtocolStream for Stream {
             });
         }
         let candidate = &chunk["candidates"][0];
-        for part in candidate["content"]["parts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        for part in candidate["content"]["parts"].as_array().into_iter().flatten() {
             let signature = part["thoughtSignature"].as_str();
             if part["thought"] == true {
                 let text = part["text"].as_str().unwrap_or_default();
@@ -310,18 +252,12 @@ impl ProtocolStream for Stream {
             } else if let Some(call) = part.get("functionCall") {
                 let name = call["name"].as_str().unwrap_or_default().to_owned();
                 if name.is_empty() {
-                    return Err(ProviderError::fatal(
-                        "the model sent a function call without a name",
-                    ));
+                    return Err(ProviderError::fatal("the model sent a function call without a name"));
                 }
-                let id = call["id"].as_str().map_or_else(
-                    || format!("{LOCAL_CALL_PREFIX}{}", uuid::Uuid::new_v4().simple()),
-                    str::to_owned,
-                );
-                sink(StreamEvent::ToolCall {
-                    id: &id,
-                    name: &name,
-                });
+                let id = call["id"]
+                    .as_str()
+                    .map_or_else(|| format!("{LOCAL_CALL_PREFIX}{}", uuid::Uuid::new_v4().simple()), str::to_owned);
+                sink(StreamEvent::ToolCall { id: &id, name: &name });
                 if let Some(signature) = signature {
                     self.thinking.push(ThinkingBlock::Signature {
                         signature: signature.to_owned(),
@@ -333,11 +269,7 @@ impl ProtocolStream for Stream {
                     Value::Object(args) => Value::Object(args.clone()),
                     _ => Value::Object(Map::new()),
                 };
-                self.calls.push(ToolCall {
-                    id,
-                    name,
-                    arguments,
-                });
+                self.calls.push(ToolCall { id, name, arguments });
             } else if let Some(text) = part["text"].as_str() {
                 if !text.is_empty() {
                     sink(StreamEvent::Text(text));
@@ -441,15 +373,8 @@ mod tests {
             ]
         );
         // A signature stored before parts were told apart still covers the whole text.
-        let old = [ThinkingBlock::Signature {
-            signature: "T".into(),
-            call_id: None,
-            text_end: None,
-        }];
-        assert_eq!(
-            model_parts(&old, "all", &[]),
-            [json!({"text": "all", "thoughtSignature": "T"})]
-        );
+        let old = [ThinkingBlock::Signature { signature: "T".into(), call_id: None, text_end: None }];
+        assert_eq!(model_parts(&old, "all", &[]), [json!({"text": "all", "thoughtSignature": "T"})]);
     }
 
     #[test]
@@ -478,32 +403,13 @@ mod tests {
                 tool_calls: completion.tool_calls.clone(),
             },
             Message::ToolResults(vec![
-                ToolResult {
-                    call_id: local.clone(),
-                    content: vec![Part::Text("a".into())],
-                    is_error: false,
-                },
-                ToolResult {
-                    call_id: "c2".into(),
-                    content: vec![Part::Text("no".into())],
-                    is_error: true,
-                },
+                ToolResult { call_id: local.clone(), content: vec![Part::Text("a".into())], is_error: false },
+                ToolResult { call_id: "c2".into(), content: vec![Part::Text("no".into())], is_error: true },
             ]),
         ];
         let model = spec(ThinkingStyle::ThinkingLevel);
-        let endpoint = Endpoint {
-            protocol: Protocol::Gemini,
-            base_url: "",
-            api_key: "",
-            model: &model,
-        };
-        let request = ChatRequest {
-            session_id: "s",
-            system: "sys",
-            messages: &messages,
-            tools: &[],
-            thinking: true,
-        };
+        let endpoint = Endpoint { protocol: Protocol::Gemini, base_url: "", api_key: "", model: &model };
+        let request = ChatRequest { session_id: "s", system: "sys", messages: &messages, tools: &[], thinking: true };
         let body = body(&endpoint, &request);
         let reply = &body["contents"][1];
         assert_eq!(reply["role"], "model");
@@ -517,47 +423,27 @@ mod tests {
             json!({"functionCall": {"id": "c2", "name": "command", "args": {"command": "df"}}})
         );
         let results = &body["contents"][2]["parts"];
-        assert_eq!(
-            results[0],
-            json!({"functionResponse": {"name": "command", "response": {"output": "a"}}})
-        );
+        assert_eq!(results[0], json!({"functionResponse": {"name": "command", "response": {"output": "a"}}}));
         assert_eq!(
             results[1],
             json!({"functionResponse": {"id": "c2", "name": "command", "response": {"error": "no"}}})
         );
-        assert_eq!(
-            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-            "HIGH"
-        );
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "HIGH");
         assert_eq!(body["systemInstruction"]["parts"][0]["text"], "sys");
     }
 
     #[test]
     fn a_blocked_prompt_and_a_cut_reply_are_told_apart() {
         let mut stream = Stream::default();
-        let error = stream
-            .accept(
-                r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
-                &mut |_| {},
-            )
-            .err()
-            .unwrap();
+        let error = stream.accept(r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#, &mut |_| {}).err().unwrap();
         assert_eq!(error.failure, Failure::ContentFilter);
         let mut stream = Stream::default();
-        feed(
-            &mut stream,
-            &[
-                r#"{"candidates":[{"content":{"parts":[{"text":"half"}]},"finishReason":"MAX_TOKENS"}]}"#,
-            ],
-        );
+        feed(&mut stream, &[r#"{"candidates":[{"content":{"parts":[{"text":"half"}]},"finishReason":"MAX_TOKENS"}]}"#]);
         let completion = stream.finish(None).unwrap();
         assert_eq!(completion.stop, Some(StopReason::MaxTokens));
         assert_eq!(completion.text, "half");
         let mut stream = Stream::default();
-        feed(
-            &mut stream,
-            &[r#"{"candidates":[{"content":{"parts":[{"text":"par"}]}}]}"#],
-        );
+        feed(&mut stream, &[r#"{"candidates":[{"content":{"parts":[{"text":"par"}]}}]}"#]);
         let error = stream.finish(None).unwrap_err();
         assert!(error.retryable);
         assert_eq!(error.partial.text, "par");
@@ -566,22 +452,8 @@ mod tests {
     #[test]
     fn thinking_budget_turns_thinking_off_with_zero() {
         let model = spec(ThinkingStyle::ThinkingBudget);
-        let endpoint = Endpoint {
-            protocol: Protocol::Gemini,
-            base_url: "",
-            api_key: "",
-            model: &model,
-        };
-        let request = ChatRequest {
-            session_id: "s",
-            system: "",
-            messages: &[],
-            tools: &[],
-            thinking: false,
-        };
-        assert_eq!(
-            body(&endpoint, &request)["generationConfig"]["thinkingConfig"],
-            json!({"thinkingBudget": 0})
-        );
+        let endpoint = Endpoint { protocol: Protocol::Gemini, base_url: "", api_key: "", model: &model };
+        let request = ChatRequest { session_id: "s", system: "", messages: &[], tools: &[], thinking: false };
+        assert_eq!(body(&endpoint, &request)["generationConfig"]["thinkingConfig"], json!({"thinkingBudget": 0}));
     }
 }

@@ -7,8 +7,7 @@ use crate::agent::catalog_edit::CatalogWrites;
 use crate::agent::files::list_directory;
 use crate::agent::images::upload_name;
 use crate::agent::message::{
-    FileListCursor, SESSION_IMAGE, SessionImageRequest, SessionNotification,
-    SessionNotificationKind,
+    FileListCursor, SESSION_IMAGE, SessionImageRequest, SessionNotification, SessionNotificationKind,
 };
 use crate::agent::records::{RecordBody, TranscriptRecord, TurnEndStatus};
 use crate::agent::runner::{self, Control, HttpModel, SessionState};
@@ -111,16 +110,9 @@ impl Agent {
             .thread_name("harnessgeek-agent")
             .enable_all()
             .build()
-            .map_err(|error| {
-                ToolError::os(
-                    ErrorCode::InternalError,
-                    "cannot start the agent reactor",
-                    &error,
-                )
-            })?;
-        let http = crate::agent::provider::http_client().map_err(|_| {
-            ToolError::new(ErrorCode::InternalError, "cannot build the HTTP client")
-        })?;
+            .map_err(|error| ToolError::os(ErrorCode::InternalError, "cannot start the agent reactor", &error))?;
+        let http = crate::agent::provider::http_client()
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot build the HTTP client"))?;
         Ok(Arc::new(Self {
             base: base.to_path_buf(),
             module_root: module_root.to_path_buf(),
@@ -143,9 +135,7 @@ impl Agent {
 
     /// Whether a turn is queued or running. A persisted question has no live run.
     pub fn busy(&self) -> bool {
-        lock(&self.live)
-            .values()
-            .any(|live| lock(&live.run).is_some())
+        lock(&self.live).values().any(|live| lock(&live.run).is_some())
     }
 
     /// Includes detached title generation, which must finish before idle exit.
@@ -173,11 +163,9 @@ impl Agent {
         if notice.kind == SessionNotificationKind::Question {
             let run = lock(&live.run);
             let transcript = lock(&live.transcript);
-            return Ok(run.is_none()
-                && matches!(
-                    runner::session_state(transcript.records()),
-                    SessionState::Waiting { .. }
-                ));
+            return Ok(
+                run.is_none() && matches!(runner::session_state(transcript.records()), SessionState::Waiting { .. })
+            );
         }
         Ok(true)
     }
@@ -225,8 +213,8 @@ impl Agent {
                 provider["api_key"] = json!(key.unwrap_or_default());
             }
         }
-        let providers: Providers = serde_json::from_value(incoming)
-            .map_err(|_| ToolError::invalid("providers are invalid"))?;
+        let providers: Providers =
+            serde_json::from_value(incoming).map_err(|_| ToolError::invalid("providers are invalid"))?;
         self.config.save_providers(&providers)?;
         self.repair_model_references(&providers, &renames)?;
         Ok(json!({"saved": true}))
@@ -276,9 +264,8 @@ impl Agent {
     /// The models a provider offers, read from its list endpoint with the key given, or else the
     /// one stored for the provider `name`. A failure is answered with its class and message.
     pub(crate) fn list_models(&self, payload: &Value) -> Result<Value, ToolError> {
-        let protocol: crate::agent::settings::Protocol =
-            serde_json::from_value(payload["protocol"].clone())
-                .map_err(|_| ToolError::invalid("protocol is invalid"))?;
+        let protocol: crate::agent::settings::Protocol = serde_json::from_value(payload["protocol"].clone())
+            .map_err(|_| ToolError::invalid("protocol is invalid"))?;
         let base_url = payload["base_url"]
             .as_str()
             .filter(|url| !url.trim().is_empty())
@@ -300,12 +287,7 @@ impl Agent {
         let listed = self.reactor.block_on(async {
             tokio::time::timeout(
                 MODEL_LIST_TIMEOUT,
-                crate::agent::provider::models::list(
-                    &self.http,
-                    protocol,
-                    base_url.trim(),
-                    &api_key,
-                ),
+                crate::agent::provider::models::list(&self.http, protocol, base_url.trim(), &api_key),
             )
             .await
         });
@@ -315,11 +297,7 @@ impl Agent {
                     .ok()
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 if let Some(catalog) = catalog {
-                    crate::agent::provider::models::fill_from_catalog(
-                        &mut models,
-                        protocol,
-                        &catalog,
-                    );
+                    crate::agent::provider::models::fill_from_catalog(&mut models, protocol, &catalog);
                 }
                 for model in &mut models {
                     if let (Some(context), Some(output)) = (model.context_window, model.max_output)
@@ -340,8 +318,7 @@ impl Agent {
     }
 
     pub(crate) fn agents_view(&self) -> Value {
-        let (agents, problems) =
-            catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
+        let (agents, problems) = catalog::agents(&self.module_root.join("agents"), &self.base.join("agents"));
         json!({
             "agents": agents.values().map(|agent| json!({
                 "name": agent.name, "description": agent.description, "model": agent.model,
@@ -370,20 +347,11 @@ impl Agent {
     pub(crate) fn emit_record(&self, id: &UuidV4, record: &TranscriptRecord) {
         (self.events.emit)(Some(id), record.seq, "record", app_view(record));
         let kind = match record.body {
-            RecordBody::TurnEnd {
-                status: TurnEndStatus::Completed,
-                ..
-            } => SessionNotificationKind::Completed,
-            RecordBody::TurnEnd {
-                status: TurnEndStatus::Failed,
-                ..
-            } => SessionNotificationKind::Failed,
+            RecordBody::TurnEnd { status: TurnEndStatus::Completed, .. } => SessionNotificationKind::Completed,
+            RecordBody::TurnEnd { status: TurnEndStatus::Failed, .. } => SessionNotificationKind::Failed,
             _ => return,
         };
-        (self.events.notify)(SessionNotification {
-            session_id: id.clone(),
-            kind,
-        });
+        (self.events.notify)(SessionNotification { session_id: id.clone(), kind });
     }
 
     pub(crate) fn sessions_changed(&self) {
@@ -407,10 +375,12 @@ fn masked(providers: &Providers) -> Value {
 }
 
 fn problem_view(problems: &[catalog::Problem]) -> Value {
-    json!(problems
-        .iter()
-        .map(|problem| json!({"path": problem.path.display().to_string(), "reason": problem.reason}))
-        .collect::<Vec<_>>())
+    json!(
+        problems
+            .iter()
+            .map(|problem| json!({"path": problem.path.display().to_string(), "reason": problem.reason}))
+            .collect::<Vec<_>>()
+    )
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -419,18 +389,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Agent {
     /// One App request. Unknown operations are `None`, for the daemon's own handler.
-    pub fn handle(
-        self: &Arc<Self>,
-        operation: &str,
-        payload: &Value,
-    ) -> Option<Result<Value, ToolError>> {
+    pub fn handle(self: &Arc<Self>, operation: &str, payload: &Value) -> Option<Result<Value, ToolError>> {
         let text = |key: &str| payload[key].as_str().map(str::to_owned);
         let id = || session_id(payload);
         Some(match operation {
             "sessions.list" => self.list(),
-            "sessions.create" => self
-                .create(text("agent"), text("model"), text("title"))
-                .map(|id| json!({"id": id})),
+            "sessions.create" => self.create(text("agent"), text("model"), text("title")).map(|id| json!({"id": id})),
             "sessions.rename" => id().and_then(|id| {
                 let title = text("title").ok_or_else(|| ToolError::invalid("title is missing"))?;
                 self.rename(&id, title)
@@ -442,19 +406,13 @@ impl Agent {
                 self.configure(&id, payload["agent"].as_str(), model)
             }),
             "sessions.delete" => id().and_then(|id| self.delete(&id)),
-            "session.snapshot" => {
-                id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64()))
-            }
+            "session.snapshot" => id().and_then(|id| self.snapshot(&id, payload["before_seq"].as_u64())),
             "session.mark_read" => id().and_then(|id| {
-                let seq = payload["seq"]
-                    .as_u64()
-                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                let seq = payload["seq"].as_u64().ok_or_else(|| ToolError::invalid("seq is missing"))?;
                 self.mark_read(&id, seq)
             }),
             "session.record" => id().and_then(|id| {
-                let seq = payload["seq"]
-                    .as_u64()
-                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                let seq = payload["seq"].as_u64().ok_or_else(|| ToolError::invalid("seq is missing"))?;
                 self.record_for_app(&id, seq)
             }),
             SESSION_IMAGE => serde_json::from_value::<SessionImageRequest>(payload.clone())
@@ -483,15 +441,10 @@ impl Agent {
             }),
             "attachments.append" => id().and_then(|id| {
                 let upload = upload_name(payload)?;
-                let offset = payload["offset"]
-                    .as_u64()
-                    .ok_or_else(|| ToolError::invalid("offset is missing"))?;
+                let offset = payload["offset"].as_u64().ok_or_else(|| ToolError::invalid("offset is missing"))?;
                 let data = payload["data"]
                     .as_str()
-                    .and_then(|data| {
-                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
-                            .ok()
-                    })
+                    .and_then(|data| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).ok())
                     .ok_or_else(|| ToolError::invalid("data is not base64"))?;
                 self.append_upload(&id, &upload, offset, &data)
             }),
@@ -514,17 +467,14 @@ impl Agent {
                 self.edit(&id, seq, message)
             }),
             "chat.regenerate" => id().and_then(|id| {
-                let seq = payload["seq"]
-                    .as_u64()
-                    .ok_or_else(|| ToolError::invalid("seq is missing"))?;
+                let seq = payload["seq"].as_u64().ok_or_else(|| ToolError::invalid("seq is missing"))?;
                 self.regenerate(&id, seq, text("model"))
             }),
             "sessions.compact" => id().and_then(|id| self.compact(&id)),
             // The defaults come along so the App can show them without defining its own.
             "settings.get" => self.config.settings().map(|settings| {
                 let mut defaults = json!(Settings::default());
-                defaults["model_thinking_enabled"] =
-                    json!(crate::agent::settings::DEFAULT_THINKING_ENABLED);
+                defaults["model_thinking_enabled"] = json!(crate::agent::settings::DEFAULT_THINKING_ENABLED);
                 json!({"settings": settings, "defaults": defaults})
             }),
             "settings.set" => serde_json::from_value::<Settings>(payload["settings"].clone())
@@ -541,21 +491,13 @@ impl Agent {
                 .ok_or_else(|| ToolError::invalid("kind is required"))
                 .and_then(|kind| self.storage_clear(kind)),
             "skills.list" => self.skills_view(),
-            "files.list" => text("path")
-                .ok_or_else(|| ToolError::invalid("path is missing"))
-                .and_then(|path| {
-                    let after =
-                        serde_json::from_value::<Option<FileListCursor>>(payload["after"].clone())
-                            .map_err(|_| ToolError::invalid("invalid file list cursor"))?;
-                    list_directory(Path::new(&path), after)
-                }),
+            "files.list" => text("path").ok_or_else(|| ToolError::invalid("path is missing")).and_then(|path| {
+                let after = serde_json::from_value::<Option<FileListCursor>>(payload["after"].clone())
+                    .map_err(|_| ToolError::invalid("invalid file list cursor"))?;
+                list_directory(Path::new(&path), after)
+            }),
             _ => {
-                return lock(&self.catalog_writes).handle(
-                    &self.base,
-                    &self.module_root,
-                    operation,
-                    payload,
-                );
+                return lock(&self.catalog_writes).handle(&self.base, &self.module_root, operation, payload);
             }
         })
     }

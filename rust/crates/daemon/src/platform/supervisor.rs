@@ -1,9 +1,9 @@
 //! The daemon projects automation deadlines onto the supervisor's one wake alarm.
 
 use crate::error::ErrorCode;
-use std::io::{self, Write};
-use common::DAEMON_ACTIVE_DUE_PREFIX;
 use crate::error::ToolError;
+use common::DAEMON_ACTIVE_DUE_PREFIX;
+use std::io::{self, Write};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI64, Ordering},
@@ -19,12 +19,7 @@ pub(crate) struct AlarmDelivery {
 
 impl AlarmDelivery {
     pub(crate) fn new(changed: Box<dyn Fn() + Send + Sync>) -> Self {
-        Self {
-            fired: Notify::new(),
-            pending: AtomicBool::new(false),
-            processed: AtomicBool::new(false),
-            changed,
-        }
+        Self { fired: Notify::new(), pending: AtomicBool::new(false), processed: AtomicBool::new(false), changed }
     }
 
     pub(crate) fn wake(&self) {
@@ -51,11 +46,7 @@ pub(crate) struct SupervisorAlarmWake {
 
 impl SupervisorAlarmWake {
     pub(crate) fn new(delivery: Arc<AlarmDelivery>, last_armed: Arc<AtomicI64>) -> Self {
-        Self {
-            delivery,
-            acknowledge: AtomicBool::new(false),
-            last_armed,
-        }
+        Self { delivery, acknowledge: AtomicBool::new(false), last_armed }
     }
 
     pub(crate) fn project(&self, due: Option<i64>) -> Result<(), ToolError> {
@@ -64,8 +55,7 @@ impl SupervisorAlarmWake {
         } else {
             write_startup_line(DAEMON_ACTIVE_DUE_PREFIX)?;
         }
-        self.last_armed
-            .store(due.unwrap_or_default(), Ordering::Release);
+        self.last_armed.store(due.unwrap_or_default(), Ordering::Release);
         if self.acknowledge.swap(false, Ordering::AcqRel) {
             self.delivery.processed.store(true, Ordering::Release);
             (self.delivery.changed)();
@@ -85,11 +75,5 @@ pub(crate) fn write_startup_line(line: &str) -> Result<(), ToolError> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{line}")
         .and_then(|()| stdout.flush())
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot report daemon lifecycle to supervisor",
-                &error,
-            )
-        })
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot report daemon lifecycle to supervisor", &error))
 }

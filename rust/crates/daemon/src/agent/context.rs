@@ -2,8 +2,8 @@
 //! a model receives.
 
 use crate::agent::provider::{Message, Part, ToolCall, ToolResult};
-use crate::agent::store::effective;
 use crate::agent::records::{RecordBody, ToolOutcome, TranscriptRecord, UserSource};
+use crate::agent::store::effective;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
 use serde_json::Value;
@@ -31,101 +31,60 @@ pub fn messages(
         .rev()
         .find(|record| matches!(&record.body, RecordBody::ToolResult { images, .. } if !images.is_empty()))
         .map_or(0, |record| record.seq);
-    let mut calls: std::collections::HashMap<&str, (&str, &Value)> =
-        std::collections::HashMap::new();
+    let mut calls: std::collections::HashMap<&str, (&str, &Value)> = std::collections::HashMap::new();
     let summary = records.iter().rev().find_map(|record| match &record.body {
         RecordBody::Summary { text, last_seq, .. } => Some((text, *last_seq)),
         _ => None,
     });
     let mut builder = Builder::default();
     if let Some((text, _)) = summary {
-        builder.output.push(Message::User(vec![Part::Text(format!(
-            "{SUMMARY_PREFIX}{text}"
-        ))]));
+        builder.output.push(Message::User(vec![Part::Text(format!("{SUMMARY_PREFIX}{text}"))]));
     }
     let replaced_through = summary.map_or(0, |(_, last_seq)| last_seq);
-    for record in records
-        .into_iter()
-        .filter(|record| record.seq > replaced_through)
-    {
+    for record in records.into_iter().filter(|record| record.seq > replaced_through) {
         match &record.body {
-            RecordBody::User {
-                source: UserSource::Answer,
-                answers_call,
-                text,
-                attachments,
-                ..
-            } => {
-                let call_id = answers_call.clone().ok_or_else(|| {
-                    ToolError::new(ErrorCode::InternalError, "an answer names no call")
-                })?;
+            RecordBody::User { source: UserSource::Answer, answers_call, text, attachments, .. } => {
+                let call_id = answers_call
+                    .clone()
+                    .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "an answer names no call"))?;
                 let mut content: Vec<Part> = attachments.iter().map(|name| resolve(name)).collect();
                 content.push(Part::Text(text.clone()));
-                builder.results.push(ToolResult {
-                    call_id,
-                    content,
-                    is_error: false,
-                });
+                builder.results.push(ToolResult { call_id, content, is_error: false });
             }
-            RecordBody::User {
-                text, attachments, ..
-            } => {
+            RecordBody::User { text, attachments, .. } => {
                 builder.flush()?;
                 let mut parts: Vec<Part> = attachments.iter().map(|name| resolve(name)).collect();
                 parts.push(Part::Text(text.clone()));
                 builder.output.push(Message::User(parts));
             }
-            RecordBody::Assistant {
-                complete: false, ..
-            } => {}
+            RecordBody::Assistant { complete: false, .. } => {}
             RecordBody::Assistant { thinking, text, .. } => {
                 builder.flush()?;
-                builder.assistant = Some(Assistant {
-                    thinking: thinking.clone(),
-                    text: text.clone(),
-                    calls: Vec::new(),
-                });
+                builder.assistant =
+                    Some(Assistant { thinking: thinking.clone(), text: text.clone(), calls: Vec::new() });
             }
-            RecordBody::ToolCall {
-                call_id,
-                tool,
-                arguments,
-            } => {
+            RecordBody::ToolCall { call_id, tool, arguments } => {
                 calls.insert(call_id, (tool, arguments));
-                let assistant = builder.assistant.as_mut().ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::InternalError,
-                        "a tool call has no assistant record",
-                    )
-                })?;
+                let assistant = builder
+                    .assistant
+                    .as_mut()
+                    .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "a tool call has no assistant record"))?;
                 assistant.calls.push(ToolCall {
                     id: call_id.clone(),
                     name: tool.clone(),
                     arguments: arguments.clone(),
                 });
             }
-            RecordBody::ToolResult {
-                call_id,
-                outcome,
-                output,
-                images,
-            } => {
+            RecordBody::ToolResult { call_id, outcome, output, images } => {
                 let content = if record.seq <= cleared_through {
-                    let (tool, arguments) = calls
-                        .get(call_id.as_str())
-                        .copied()
-                        .unwrap_or(("a tool", &Value::Null));
-                    vec![Part::Text(folded(
-                        tool, arguments, *outcome, output, record.seq,
-                    ))]
+                    let (tool, arguments) = calls.get(call_id.as_str()).copied().unwrap_or(("a tool", &Value::Null));
+                    vec![Part::Text(folded(tool, arguments, *outcome, output, record.seq))]
                 } else {
                     let mut content = vec![Part::Text(output_text(output))];
                     if record.seq == newest_image {
                         content.extend(images.iter().map(|name| resolve(name)));
                     } else if !images.is_empty() {
-                        content.push(Part::Text(
-                            "[an earlier screenshot, no longer shown]".into(),
-                        ));
+                        content.push(Part::Text("[an earlier screenshot, no longer shown]".into()));
                     }
                     content
                 };
@@ -152,25 +111,12 @@ fn folded(tool: &str, arguments: &Value, outcome: ToolOutcome, output: &Value, s
     const HEAD_CHARS: usize = 120;
     let input = arguments.get("input").unwrap_or(arguments);
     let action = arguments["action"].as_str().unwrap_or_default();
-    let subject = [
-        "command",
-        "path",
-        "url",
-        "query",
-        "package_name",
-        "name",
-        "id",
-    ]
-    .iter()
-    .find_map(|key| input[key].as_str())
-    .or_else(|| input.pointer("/target/value").and_then(Value::as_str))
-    .unwrap_or_default();
-    let call = [tool, action, subject]
+    let subject = ["command", "path", "url", "query", "package_name", "name", "id"]
         .iter()
-        .filter(|part| !part.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
+        .find_map(|key| input[key].as_str())
+        .or_else(|| input.pointer("/target/value").and_then(Value::as_str))
+        .unwrap_or_default();
+    let call = [tool, action, subject].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" ");
     let call: String = call.chars().take(HEAD_CHARS).collect();
     let text = output_text(output);
     let text = output
@@ -187,9 +133,7 @@ fn folded(tool: &str, arguments: &Value, outcome: ToolOutcome, output: &Value, s
         ToolOutcome::Error => "error",
         ToolOutcome::Cancelled => "cancelled",
     };
-    format!(
-        "[folded: {call} -> {outcome}; began: {head}; whole output: session read with seq {seq}]"
-    )
+    format!("[folded: {call} -> {outcome}; began: {head}; whole output: session read with seq {seq}]")
 }
 
 pub fn output_text(output: &Value) -> String {
@@ -219,10 +163,7 @@ impl Builder {
             if self.results.is_empty() {
                 return Ok(());
             }
-            return Err(ToolError::new(
-                ErrorCode::InternalError,
-                "a tool result has no tool call",
-            ));
+            return Err(ToolError::new(ErrorCode::InternalError, "a tool result has no tool call"));
         };
         let mut results = std::mem::take(&mut self.results);
         let mut ordered = Vec::with_capacity(assistant.calls.len());
@@ -230,16 +171,11 @@ impl Builder {
             let index = results
                 .iter()
                 .position(|result| result.call_id == call.id)
-                .ok_or_else(|| {
-                    ToolError::new(ErrorCode::InternalError, "a tool call has no result")
-                })?;
+                .ok_or_else(|| ToolError::new(ErrorCode::InternalError, "a tool call has no result"))?;
             ordered.push(results.swap_remove(index));
         }
         if !results.is_empty() {
-            return Err(ToolError::new(
-                ErrorCode::InternalError,
-                "a tool result has no tool call",
-            ));
+            return Err(ToolError::new(ErrorCode::InternalError, "a tool result has no tool call"));
         }
         self.output.push(Message::Assistant {
             thinking: assistant.thinking,
@@ -263,31 +199,17 @@ mod tests {
         bodies
             .into_iter()
             .enumerate()
-            .map(|(index, body)| TranscriptRecord {
-                seq: index as u64 + 1,
-                at_ms: 0,
-                model: None,
-                body,
-            })
+            .map(|(index, body)| TranscriptRecord { seq: index as u64 + 1, at_ms: 0, model: None, body })
             .collect()
     }
 
     fn user(text: &str, source: UserSource) -> RecordBody {
-        RecordBody::User {
-            text: text.into(),
-            attachments: vec![],
-            source,
-            answers_call: None,
-            config: None,
-        }
+        RecordBody::User { text: text.into(), attachments: vec![], source, answers_call: None, config: None }
     }
 
     fn assistant(text: &str, complete: bool) -> RecordBody {
         RecordBody::Assistant {
-            thinking: vec![ThinkingBlock::Thinking {
-                text: "t".into(),
-                signature: None,
-            }],
+            thinking: vec![ThinkingBlock::Thinking { text: "t".into(), signature: None }],
             text: text.into(),
             complete,
             thinking_ms: None,
@@ -296,11 +218,7 @@ mod tests {
     }
 
     fn call(id: &str, tool: &str) -> RecordBody {
-        RecordBody::ToolCall {
-            call_id: id.into(),
-            tool: tool.into(),
-            arguments: json!({}),
-        }
+        RecordBody::ToolCall { call_id: id.into(), tool: tool.into(), arguments: json!({}) }
     }
 
     fn result(id: &str, outcome: ToolOutcome, images: &[&str]) -> RecordBody {
@@ -333,35 +251,18 @@ mod tests {
             },
             user("also check logs", UserSource::Interjection),
             assistant("done", true),
-            RecordBody::TurnEnd {
-                status: TurnEndStatus::Completed,
-                error: None,
-                cause: None,
-            },
+            RecordBody::TurnEnd { status: TurnEndStatus::Completed, error: None, cause: None },
         ]);
         let messages = messages(&records, &resolve, 0).unwrap();
         assert_eq!(messages.len(), 5);
-        let Message::ToolResults(results) = &messages[2] else {
-            panic!("{:?}", messages[2])
-        };
+        let Message::ToolResults(results) = &messages[2] else { panic!("{:?}", messages[2]) };
         assert_eq!(results[0].call_id, "a");
         assert!(results[0].is_error);
-        assert_eq!(
-            results[0].content,
-            [
-                Part::Text("{\"ok\":\"a\"}".into()),
-                Part::Text("[shot.png]".into())
-            ]
-        );
+        assert_eq!(results[0].content, [Part::Text("{\"ok\":\"a\"}".into()), Part::Text("[shot.png]".into())]);
         assert_eq!(results[1].call_id, "b");
         assert_eq!(results[1].content, [Part::Text("yes".into())]);
-        assert_eq!(
-            messages[3],
-            Message::User(vec![Part::Text("also check logs".into())])
-        );
-        let Message::Assistant { text, thinking, .. } = &messages[4] else {
-            panic!()
-        };
+        assert_eq!(messages[3], Message::User(vec![Part::Text("also check logs".into())]));
+        let Message::Assistant { text, thinking, .. } = &messages[4] else { panic!() };
         assert_eq!(text, "done");
         assert_eq!(thinking.len(), 1);
     }
@@ -372,11 +273,7 @@ mod tests {
             user("old", UserSource::User),
             assistant("old answer", true),
             user("kept", UserSource::User),
-            RecordBody::Summary {
-                text: "they asked old".into(),
-                first_seq: 1,
-                last_seq: 2,
-            },
+            RecordBody::Summary { text: "they asked old".into(), first_seq: 1, last_seq: 2 },
             assistant("half", false),
             assistant("full", true),
             user("mistake", UserSource::User),
@@ -396,17 +293,11 @@ mod tests {
                 Message::User(vec![Part::Text(format!("{SUMMARY_PREFIX}they asked old"))]),
                 Message::User(vec![Part::Text("kept".into())]),
                 Message::Assistant {
-                    thinking: vec![ThinkingBlock::Thinking {
-                        text: "t".into(),
-                        signature: None
-                    }],
+                    thinking: vec![ThinkingBlock::Thinking { text: "t".into(), signature: None }],
                     text: "full".into(),
                     tool_calls: vec![]
                 },
-                Message::User(vec![
-                    Part::Text("[a.txt]".into()),
-                    Part::Text("with file".into())
-                ]),
+                Message::User(vec![Part::Text("[a.txt]".into()), Part::Text("with file".into())]),
             ]
         );
     }
@@ -419,10 +310,7 @@ mod tests {
             call("a", "command"),
             user("next", UserSource::User),
         ]);
-        assert_eq!(
-            messages(&records, &resolve, 0).unwrap_err().reason,
-            "a tool call has no result"
-        );
+        assert_eq!(messages(&records, &resolve, 0).unwrap_err().reason, "a tool call has no result");
     }
 }
 
@@ -437,12 +325,7 @@ mod compaction_tests {
         let mut seq = 0;
         let mut record = |body| {
             seq += 1;
-            TranscriptRecord {
-                seq,
-                at_ms: 0,
-                model: None,
-                body,
-            }
+            TranscriptRecord { seq, at_ms: 0, model: None, body }
         };
         let call = |id: &str, tool: &str| RecordBody::ToolCall {
             call_id: id.into(),
@@ -482,9 +365,7 @@ mod compaction_tests {
             record(result("c", &["new.jpg"])),
         ];
         let messages = messages(&records, &|name| Part::Text(format!("<{name}>")), 6).unwrap();
-        let Message::ToolResults(results) = &messages[2] else {
-            panic!()
-        };
+        let Message::ToolResults(results) = &messages[2] else { panic!() };
         assert_eq!(
             results[0].content,
             [Part::Text(
@@ -493,14 +374,8 @@ mod compaction_tests {
         );
         assert_eq!(
             results[1].content,
-            [
-                Part::Text("out b".into()),
-                Part::Text("[an earlier screenshot, no longer shown]".into())
-            ]
+            [Part::Text("out b".into()), Part::Text("[an earlier screenshot, no longer shown]".into())]
         );
-        assert_eq!(
-            results[2].content,
-            [Part::Text("out c".into()), Part::Text("<new.jpg>".into())]
-        );
+        assert_eq!(results[2].content, [Part::Text("out c".into()), Part::Text("<new.jpg>".into())]);
     }
 }

@@ -2,11 +2,14 @@
 //! notifications through the framework helper.
 
 use super::Tools;
-use crate::platform::subprocess::run;
 use crate::HelperFamily;
-use crate::tools::android_types::{AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, AndroidNotificationInput, AndroidPackageInput, IntentExtraValue};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::platform::subprocess::run;
+use crate::tools::android_types::{
+    AndroidCall, AndroidClipboardInput, AndroidIntentInput, AndroidLaunchInput, AndroidNotificationInput,
+    AndroidPackageInput, IntentExtraValue,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -48,16 +51,10 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
             let package = inventory(true)?
                 .into_iter()
                 .find(|package| package["package_name"] == package_name.as_str())
-                .ok_or_else(|| {
-                    ToolError::new(ErrorCode::NotFound, "package is absent for user 0")
-                })?;
+                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "package is absent for user 0"))?;
             Ok(json!({"operation": "inspect", "package": package}))
         }
-        AndroidPackageInput::List {
-            include_system,
-            after_package,
-            limit,
-        } => {
+        AndroidPackageInput::List { include_system, after_package, limit } => {
             if !(1..=200).contains(limit) {
                 return Err(ToolError::invalid("package list limit is out of range"));
             }
@@ -67,30 +64,24 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
             let mut remaining = inventory(*include_system)?
                 .into_iter()
                 .filter(|package| {
-                    after_package.as_deref().is_none_or(|after| {
-                        package["package_name"]
-                            .as_str()
-                            .is_some_and(|name| name > after)
-                    })
+                    after_package
+                        .as_deref()
+                        .is_none_or(|after| package["package_name"].as_str().is_some_and(|name| name > after))
                 })
                 .collect::<Vec<_>>();
             let truncated = remaining.len() > *limit as usize;
             remaining.truncate(*limit as usize);
-            let mut result =
-                json!({"operation": "list", "packages": remaining, "truncated": truncated});
+            let mut result = json!({"operation": "list", "packages": remaining, "truncated": truncated});
             if truncated {
-                result["next_after_package"] = remaining
-                    .last()
-                    .map_or(Value::Null, |last| last["package_name"].clone());
+                result["next_after_package"] =
+                    remaining.last().map_or(Value::Null, |last| last["package_name"].clone());
             }
             Ok(result)
         }
         AndroidPackageInput::ForceStop { package_name } => {
             package_name_valid(package_name)?;
             if package_name == crate::build_identity().frontend_package {
-                return Err(ToolError::invalid(
-                    "force-stop cannot target the running HarnessGeek package",
-                ));
+                return Err(ToolError::invalid("force-stop cannot target the running HarnessGeek package"));
             }
             run(
                 "/system/bin/am",
@@ -106,40 +97,23 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
 /// The user-0 packages as `{package_name, version_code, system}`, sorted by name.
 fn inventory(include_system: bool) -> Result<Vec<Value>, ToolError> {
     let mut packages = BTreeMap::new();
-    let selectors: &[(&str, bool)] = if include_system {
-        &[("-3", false), ("-s", true)]
-    } else {
-        &[("-3", false)]
-    };
+    let selectors: &[(&str, bool)] = if include_system { &[("-3", false), ("-s", true)] } else { &[("-3", false)] };
     for (selector, system) in selectors {
         let output = run(
             "/system/bin/cmd",
-            &[
-                "package",
-                "list",
-                "packages",
-                selector,
-                "--show-versioncode",
-                "--user",
-                "0",
-            ],
+            &["package", "list", "packages", selector, "--show-versioncode", "--user", "0"],
             PACKAGE_TIMEOUT,
             PACKAGE_LIST_MAX_BYTES,
         )?;
         let malformed = || ToolError::new(ErrorCode::IoError, "the package list is malformed");
-        for line in std::str::from_utf8(&output)
-            .map_err(|_| malformed())?
-            .lines()
-        {
+        for line in std::str::from_utf8(&output).map_err(|_| malformed())?.lines() {
             let (name, version) = line
                 .strip_prefix("package:")
                 .and_then(|rest| rest.split_once(" versionCode:"))
                 .ok_or_else(malformed)?;
             let version_code = version.parse::<u64>().map_err(|_| malformed())?;
-            packages.insert(
-                name.to_owned(),
-                json!({"package_name": name, "version_code": version_code, "system": system}),
-            );
+            packages
+                .insert(name.to_owned(), json!({"package_name": name, "version_code": version_code, "system": system}));
         }
     }
     Ok(packages.into_values().collect())
@@ -158,10 +132,7 @@ fn launch(tools: &Tools, input: &AndroidLaunchInput) -> Result<Value, ToolError>
                 ),
             )
         }
-        AndroidLaunchInput::Component {
-            package_name,
-            class_name,
-        } => {
+        AndroidLaunchInput::Component { package_name, class_name } => {
             package_name_valid(package_name)?;
             class_name_valid(class_name)?;
             let component = json!({"package_name": package_name, "class_name": class_name});
@@ -186,14 +157,10 @@ fn launch(tools: &Tools, input: &AndroidLaunchInput) -> Result<Value, ToolError>
 }
 
 fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, ToolError> {
-    let mut request = serde_json::to_value(input).map_err(|_| {
-        ToolError::new(ErrorCode::InternalError, "intent request encoding failed")
-    })?;
+    let mut request = serde_json::to_value(input)
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "intent request encoding failed"))?;
     let result = match input {
-        AndroidIntentInput::View {
-            data_uri,
-            package_name,
-        } => {
+        AndroidIntentInput::View { data_uri, package_name } => {
             uri_valid(data_uri)?;
             if let Some(package_name) = package_name {
                 package_name_valid(package_name)?;
@@ -205,13 +172,7 @@ fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, ToolError>
             }
             result
         }
-        AndroidIntentInput::ExplicitActivity {
-            package_name,
-            class_name,
-            data_uri,
-            extras,
-            ..
-        } => {
+        AndroidIntentInput::ExplicitActivity { package_name, class_name, data_uri, extras, .. } => {
             package_name_valid(package_name)?;
             class_name_valid(class_name)?;
             if let Some(data_uri) = data_uri {
@@ -225,8 +186,7 @@ fn intent(tools: &Tools, input: &AndroidIntentInput) -> Result<Value, ToolError>
                 if key.is_empty() || key.len() > EXTRA_KEY_MAX_BYTES {
                     return Err(ToolError::invalid("intent extra key is out of bounds"));
                 }
-                if matches!(value, IntentExtraValue::String(text) if text.len() > EXTRA_STRING_MAX_BYTES)
-                {
+                if matches!(value, IntentExtraValue::String(text) if text.len() > EXTRA_STRING_MAX_BYTES) {
                     return Err(ToolError::invalid("intent extra string is out of bounds"));
                 }
             }
@@ -253,13 +213,11 @@ fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, Tool
                 text: Option<String>,
             }
             let read: Read =
-                serde_json::from_value(tools.helper.clipboard("read", &json!({}))?)
-                    .map_err(|_| invalid_response())?;
+                serde_json::from_value(tools.helper.clipboard("read", &json!({}))?).map_err(|_| invalid_response())?;
             match read.text.filter(|text| !text.is_empty()) {
-                Some(text) if text.len() > CLIPBOARD_MAX_BYTES => Err(ToolError::new(
-                    ErrorCode::ResourceLimit,
-                    "clipboard text exceeds its bound",
-                )),
+                Some(text) if text.len() > CLIPBOARD_MAX_BYTES => {
+                    Err(ToolError::new(ErrorCode::ResourceLimit, "clipboard text exceeds its bound"))
+                }
                 Some(text) => Ok(json!({"operation": "read", "has_text": true, "text": text})),
                 None => Ok(json!({"operation": "read", "has_text": false})),
             }
@@ -268,11 +226,7 @@ fn clipboard(tools: &Tools, input: &AndroidClipboardInput) -> Result<Value, Tool
             if text.len() > CLIPBOARD_MAX_BYTES {
                 return Err(ToolError::invalid("clipboard text exceeds its bound"));
             }
-            completed(
-                tools
-                    .helper
-                    .clipboard("write", &json!({"text": text})),
-            )?;
+            completed(tools.helper.clipboard("write", &json!({"text": text})))?;
             Ok(json!({"operation": "write", "written": true}))
         }
         AndroidClipboardInput::Clear {} => {
@@ -342,9 +296,7 @@ impl Notifications {
         let gone = lock(&self.live)
             .iter()
             .filter(|(_, named)| {
-                !posted
-                    .iter()
-                    .any(|entry| entry.key == named.key && entry.generation == named.generation)
+                !posted.iter().any(|entry| entry.key == named.key && entry.generation == named.generation)
             })
             .map(|(reference, _)| reference.clone())
             .collect::<Vec<_>>();
@@ -354,31 +306,21 @@ impl Notifications {
     /// The reference for `entry`, reusing a live one; the oldest are dropped past `REF_LIMIT`.
     fn name(&self, entry: &Posted, now: u64) -> (String, u64) {
         let mut live = lock(&self.live);
-        if let Some((reference, named)) = live
-            .iter()
-            .find(|(_, named)| named.key == entry.key && named.generation == entry.generation)
+        if let Some((reference, named)) =
+            live.iter().find(|(_, named)| named.key == entry.key && named.generation == entry.generation)
         {
             return (reference.clone(), named.created_ms);
         }
         while live.len() >= REF_LIMIT {
-            let Some(oldest) = live
-                .iter()
-                .min_by_key(|(_, named)| named.created_ms)
-                .map(|(reference, _)| reference.clone())
+            let Some(oldest) =
+                live.iter().min_by_key(|(_, named)| named.created_ms).map(|(reference, _)| reference.clone())
             else {
                 break;
             };
             live.remove(&oldest);
         }
         let reference = uuid::Uuid::new_v4().hyphenated().to_string();
-        live.insert(
-            reference.clone(),
-            Named {
-                key: entry.key.clone(),
-                generation: entry.generation,
-                created_ms: now,
-            },
-        );
+        live.insert(reference.clone(), Named { key: entry.key.clone(), generation: entry.generation, created_ms: now });
         (reference, now)
     }
 
@@ -391,10 +333,7 @@ impl Notifications {
         Err(if lock(&self.stale).contains_key(reference) {
             stale_reference()
         } else {
-            ToolError::new(
-                ErrorCode::NotFound,
-                "notification reference is unknown or expired",
-            )
+            ToolError::new(ErrorCode::NotFound, "notification reference is unknown or expired")
         })
     }
 }
@@ -405,16 +344,11 @@ fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value
     match input {
         AndroidNotificationInput::List { limit } => {
             if !(1..=100).contains(limit) {
-                return Err(ToolError::invalid(
-                    "notification list limit is out of range",
-                ));
+                return Err(ToolError::invalid("notification list limit is out of range"));
             }
             let mut posted = snapshot(tools)?;
             posted.sort_by(|left, right| {
-                right
-                    .posted_at_ms
-                    .cmp(&left.posted_at_ms)
-                    .then_with(|| left.key.cmp(&right.key))
+                right.posted_at_ms.cmp(&left.posted_at_ms).then_with(|| left.key.cmp(&right.key))
             });
             references.observe(&posted, now);
             let notifications = posted
@@ -462,18 +396,11 @@ fn notification(tools: &Tools, input: &AndroidNotificationInput) -> Result<Value
                 notification_ref,
                 json!({"operation": "notification_dismiss", "key": key, "generation": generation}),
             )?;
-            Ok(
-                json!({"operation": "dismiss", "notification_ref": notification_ref, "dismissed": true}),
-            )
+            Ok(json!({"operation": "dismiss", "notification_ref": notification_ref, "dismissed": true}))
         }
-        AndroidNotificationInput::InvokeAction {
-            notification_ref,
-            action_index,
-        } => {
+        AndroidNotificationInput::InvokeAction { notification_ref, action_index } => {
             if *action_index > 31 {
-                return Err(ToolError::invalid(
-                    "notification action index is out of range",
-                ));
+                return Err(ToolError::invalid("notification action index is out of range"));
             }
             let (key, generation, _) = references.resolve(notification_ref, now)?;
             act(
@@ -511,16 +438,12 @@ fn snapshot(tools: &Tools) -> Result<Vec<Posted>, ToolError> {
     struct Snapshot {
         notifications: Vec<Posted>,
     }
-    let snapshot: Snapshot = serde_json::from_value(tools.helper.request(
-        HelperFamily::Notifications,
-        json!({"operation": "notification_snapshot"}),
-    )?)
+    let snapshot: Snapshot = serde_json::from_value(
+        tools.helper.request(HelperFamily::Notifications, json!({"operation": "notification_snapshot"}))?,
+    )
     .map_err(|_| invalid_response())?;
     if snapshot.notifications.len() > REF_LIMIT {
-        return Err(ToolError::new(
-            ErrorCode::ResourceLimit,
-            "notification snapshot exceeds its bound",
-        ));
+        return Err(ToolError::new(ErrorCode::ResourceLimit, "notification snapshot exceeds its bound"));
     }
     Ok(snapshot.notifications)
 }
@@ -571,12 +494,8 @@ fn completed(result: Result<Value, ToolError>) -> Result<(), ToolError> {
 fn package_name_valid(value: &str) -> Result<(), ToolError> {
     let valid = !value.is_empty()
         && value.len() <= PACKAGE_NAME_MAX_BYTES
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
-    valid
-        .then_some(())
-        .ok_or_else(|| ToolError::invalid("package name is not a valid Android package name"))
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
+    valid.then_some(()).ok_or_else(|| ToolError::invalid("package name is not a valid Android package name"))
 }
 
 fn class_name_valid(value: &str) -> Result<(), ToolError> {
@@ -602,13 +521,9 @@ fn stale_reference() -> ToolError {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

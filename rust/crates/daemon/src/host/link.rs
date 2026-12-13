@@ -50,12 +50,7 @@ pub enum LinkFrame {
     Response { id: u64, payload: Value },
     /// daemon → App. `seq` orders one session's events (`session_id` null: the global stream);
     /// the App drops events whose `seq` is not above the snapshot it holds.
-    Event {
-        session_id: Option<UuidV4>,
-        seq: u64,
-        event: String,
-        payload: Value,
-    },
+    Event { session_id: Option<UuidV4>, seq: u64, event: String, payload: Value },
     /// daemon → App.
     ReverseRequest {
         id: u64,

@@ -44,28 +44,17 @@ impl Recycle {
         let recycle = Arc::clone(self);
         thread::spawn(move || {
             thread::sleep(SETTLE_WINDOW);
-            recycle
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .recycle = State::Due;
+            recycle.state.lock().unwrap_or_else(PoisonError::into_inner).recycle = State::Due;
             recycle.wake.notify_all();
         });
     }
 
     pub(crate) fn due(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .recycle
-            == State::Due
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).recycle == State::Due
     }
 
     pub(crate) fn changed(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .changed = true;
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).changed = true;
         self.wake.notify_one();
     }
 
@@ -74,8 +63,9 @@ impl Recycle {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let unchanged = |state: &mut LoopState| !state.changed && state.recycle != State::Due;
         let mut state = match timeout {
-            Some(timeout) => self.wake.wait_timeout_while(state, timeout, unchanged)
-                .unwrap_or_else(PoisonError::into_inner).0,
+            Some(timeout) => {
+                self.wake.wait_timeout_while(state, timeout, unchanged).unwrap_or_else(PoisonError::into_inner).0
+            }
             None => self.wake.wait_while(state, unchanged).unwrap_or_else(PoisonError::into_inner),
         };
         state.changed = false;

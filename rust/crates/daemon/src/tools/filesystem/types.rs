@@ -34,11 +34,7 @@ impl Serialize for True {
 }
 impl<'de> Deserialize<'de> for True {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        if bool::deserialize(deserializer)? {
-            Ok(Self)
-        } else {
-            Err(de::Error::custom("value must be true"))
-        }
+        if bool::deserialize(deserializer)? { Ok(Self) } else { Err(de::Error::custom("value must be true")) }
     }
 }
 
@@ -147,10 +143,7 @@ pub enum FilesystemWriteInput {
         encoding: DataEncoding,
     },
     #[serde(rename = "edit")]
-    Edit {
-        target: FileTarget,
-        replacements: Vec<Replacement>,
-    },
+    Edit { target: FileTarget, replacements: Vec<Replacement> },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -114,11 +114,7 @@ impl Updater {
             module_root: module_root.to_path_buf(),
             dir,
             state: Mutex::new(State {
-                phase: if failure.is_some() {
-                    Phase::Failed
-                } else {
-                    Phase::Idle
-                },
+                phase: if failure.is_some() { Phase::Failed } else { Phase::Idle },
                 latest: None,
                 checked_at: None,
                 received: 0,
@@ -153,10 +149,7 @@ impl Updater {
 
     /// Work the daemon must stay up and awake for.
     pub(crate) fn busy(&self) -> bool {
-        matches!(
-            self.state().phase,
-            Phase::Checking | Phase::Downloading | Phase::Ready | Phase::Installing
-        )
+        matches!(self.state().phase, Phase::Checking | Phase::Downloading | Phase::Ready | Phase::Installing)
     }
 
     /// Reads the release manifest unless it was read within the hour; `force` reads it anyway.
@@ -166,13 +159,9 @@ impl Updater {
         };
         {
             let mut state = self.state();
-            let recent = state
-                .checked_at
-                .is_some_and(|at| at.elapsed() < CHECK_INTERVAL);
-            if matches!(
-                state.phase,
-                Phase::Checking | Phase::Downloading | Phase::Ready | Phase::Installing
-            ) || (recent && !force)
+            let recent = state.checked_at.is_some_and(|at| at.elapsed() < CHECK_INTERVAL);
+            if matches!(state.phase, Phase::Checking | Phase::Downloading | Phase::Ready | Phase::Installing)
+                || (recent && !force)
             {
                 return;
             }
@@ -209,10 +198,7 @@ impl Updater {
     pub(crate) fn install(self: &Arc<Self>, now: bool) -> Result<(), ToolError> {
         let release = {
             let mut state = self.state();
-            let release = state
-                .latest
-                .clone()
-                .ok_or(ToolError::invalid("there is no update to install"))?;
+            let release = state.latest.clone().ok_or(ToolError::invalid("there is no update to install"))?;
             state.now |= now;
             match state.phase {
                 Phase::Available | Phase::Failed => {
@@ -232,8 +218,7 @@ impl Updater {
         if let Some(release) = release {
             let updater = Arc::clone(self);
             thread::spawn(move || {
-                let fetched =
-                    block_on(updater.download(&release)).and_then(|()| updater.verify(&release));
+                let fetched = block_on(updater.download(&release)).and_then(|()| updater.verify(&release));
                 let mut state = updater.state();
                 match fetched {
                     Ok(()) => state.phase = Phase::Ready,
@@ -267,11 +252,8 @@ impl Updater {
     }
 
     fn spawn_script(self: &Arc<Self>, relaunch: bool) -> Result<(), String> {
-        let log = File::create(self.dir.join(LOG))
-            .map_err(|error| format!("cannot write the update log: {error}"))?;
-        let errors = log
-            .try_clone()
-            .map_err(|error| format!("cannot write the update log: {error}"))?;
+        let log = File::create(self.dir.join(LOG)).map_err(|error| format!("cannot write the update log: {error}"))?;
+        let errors = log.try_clone().map_err(|error| format!("cannot write the update log: {error}"))?;
         let mut command = Command::new("/system/bin/sh");
         command
             .arg(self.module_root.join("update.sh"))
@@ -290,9 +272,7 @@ impl Updater {
                 Ok(())
             });
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("cannot start the update: {error}"))?;
+        let mut child = command.spawn().map_err(|error| format!("cannot start the update: {error}"))?;
         let updater = Arc::clone(self);
         thread::spawn(move || {
             // Success stops this daemon before the script ends; an end seen here is a failure.
@@ -336,83 +316,61 @@ impl Updater {
         }
         self.state().total = total;
         let part = self.dir.join(PART);
-        let mut file =
-            File::create(&part).map_err(|error| format!("cannot save the update: {error}"))?;
+        let mut file = File::create(&part).map_err(|error| format!("cannot save the update: {error}"))?;
         let mut hasher = Sha256::new();
         let mut received = 0u64;
         let mut reported = Instant::now();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("cannot download the update: {error}"))?
+        while let Some(chunk) =
+            response.chunk().await.map_err(|error| format!("cannot download the update: {error}"))?
         {
             received += chunk.len() as u64;
             if received > MAX_UPDATE_BYTES {
                 return Err("the update is too large".to_owned());
             }
             hasher.update(&chunk);
-            file.write_all(&chunk)
-                .map_err(|error| format!("cannot save the update: {error}"))?;
+            file.write_all(&chunk).map_err(|error| format!("cannot save the update: {error}"))?;
             if reported.elapsed() >= PROGRESS_STEP {
                 reported = Instant::now();
                 self.state().received = received;
                 self.notify();
             }
         }
-        file.sync_all()
-            .map_err(|error| format!("cannot save the update: {error}"))?;
+        file.sync_all().map_err(|error| format!("cannot save the update: {error}"))?;
         self.state().received = received;
         if hex(&hasher.finalize()) != release.sha256.to_ascii_lowercase() {
             let _ = fs::remove_file(&part);
             return Err("the download does not match the release's SHA-256".to_owned());
         }
-        fs::rename(&part, self.dir.join(ZIP))
-            .map_err(|error| format!("cannot save the update: {error}"))
+        fs::rename(&part, self.dir.join(ZIP)).map_err(|error| format!("cannot save the update: {error}"))
     }
 
     /// The zip is this module at the announced, newer version, and carries an App signed as the
     /// installed one.
     fn verify(&self, release: &Release) -> Result<(), String> {
-        let file = File::open(self.dir.join(ZIP))
-            .map_err(|error| format!("cannot open the update: {error}"))?;
-        let mut archive =
-            zip::ZipArchive::new(file).map_err(|_| "the update is not a ZIP archive".to_owned())?;
-        let property = io::read_to_string(
-            archive
-                .by_name("module.prop")
-                .map_err(|_| "the update has no module.prop".to_owned())?,
-        )
-        .map_err(|_| "the update's module.prop is unreadable".to_owned())?;
-        let field = |key: &str| {
-            property
-                .lines()
-                .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-                .map(str::trim)
-        };
+        let file = File::open(self.dir.join(ZIP)).map_err(|error| format!("cannot open the update: {error}"))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|_| "the update is not a ZIP archive".to_owned())?;
+        let property =
+            io::read_to_string(archive.by_name("module.prop").map_err(|_| "the update has no module.prop".to_owned())?)
+                .map_err(|_| "the update's module.prop is unreadable".to_owned())?;
+        let field =
+            |key: &str| property.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).map(str::trim);
         if field("id") != Some(self.module_id) {
             return Err("the update is for another module".to_owned());
         }
         let version_code = field("versionCode").and_then(|code| code.parse::<u64>().ok());
-        if version_code != Some(release.version_code) || release.version_code <= crate::VERSION_CODE
-        {
+        if version_code != Some(release.version_code) || release.version_code <= crate::VERSION_CODE {
             return Err("the update's version does not match the release".to_owned());
         }
         let apk = self.dir.join(APK);
         let extracted = (|| {
-            let mut entry = archive
-                .by_name("frontend.apk")
-                .map_err(|_| "the update carries no App".to_owned())?;
-            let mut out =
-                File::create(&apk).map_err(|error| format!("cannot unpack the App: {error}"))?;
-            io::copy(&mut entry, &mut out)
-                .map_err(|error| format!("cannot unpack the App: {error}"))?;
+            let mut entry = archive.by_name("frontend.apk").map_err(|_| "the update carries no App".to_owned())?;
+            let mut out = File::create(&apk).map_err(|error| format!("cannot unpack the App: {error}"))?;
+            io::copy(&mut entry, &mut out).map_err(|error| format!("cannot unpack the App: {error}"))?;
             apk_cert::signer_digest(&apk)
         })();
         let _ = fs::remove_file(&apk);
         if extracted? != apk_cert::signer_digest(&self.installed_apk()?)? {
-            return Err(
-                "the update's App is signed by another key than the installed one".to_owned(),
-            );
+            return Err("the update's App is signed by another key than the installed one".to_owned());
         }
         Ok(())
     }
@@ -455,20 +413,13 @@ fn update_source(property: &Path) -> Option<String> {
 
 /// Releases come over HTTPS; a debug build also takes a server on the phone itself, for testing.
 fn allowed_url(url: &str) -> bool {
-    url.starts_with("https://")
-        || (cfg!(feature = "debug-module") && url.starts_with("http://127.0.0.1:"))
+    url.starts_with("https://") || (cfg!(feature = "debug-module") && url.starts_with("http://127.0.0.1:"))
 }
 
 async fn fetch_release(source: &str) -> Result<Release, String> {
     let client = client()?;
     let body = tokio::time::timeout(REQUEST_TIMEOUT, async {
-        client
-            .get(source)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)?
-            .bytes()
-            .await
+        client.get(source).send().await.and_then(reqwest::Response::error_for_status)?.bytes().await
     })
     .await
     .map_err(|_| "checking for updates timed out".to_owned())?
@@ -476,8 +427,7 @@ async fn fetch_release(source: &str) -> Result<Release, String> {
     if body.len() > MAX_MANIFEST_BYTES {
         return Err("the update manifest is too large".to_owned());
     }
-    let release: Release =
-        serde_json::from_slice(&body).map_err(|_| "the update manifest is invalid".to_owned())?;
+    let release: Release = serde_json::from_slice(&body).map_err(|_| "the update manifest is invalid".to_owned())?;
     if !allowed_url(&release.zip_url)
         || release.sha256.len() != 64
         || !release.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())

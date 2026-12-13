@@ -17,9 +17,8 @@ impl RestartBackoff {
         if run_time >= CLEAN_RUN {
             self.failure_index = 0;
         }
-        let delay = Duration::from_secs(
-            RESTART_DELAYS_SECONDS[self.failure_index.min(RESTART_DELAYS_SECONDS.len() - 1)],
-        );
+        let delay =
+            Duration::from_secs(RESTART_DELAYS_SECONDS[self.failure_index.min(RESTART_DELAYS_SECONDS.len() - 1)]);
         self.failure_index = (self.failure_index + 1).min(RESTART_DELAYS_SECONDS.len() - 1);
         delay
     }
@@ -32,17 +31,14 @@ pub mod process {
         wake::{Signal, WakeSources, unblock_child_signal},
     };
     use common::{
-        ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ACTIVE_DUE_PREFIX, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE,
-        DAEMON_IDLE_EXIT, DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE,
-        DAEMON_WATCH_NETWORK_LINE, DaemonStart, ModuleIdentity, SUPERVISOR_ALARM_ENV,
+        ACTIVE_DAEMON_WAKE_SOCKET, DAEMON_ACTIVE_DUE_PREFIX, DAEMON_ALARM_WAKE, DAEMON_APP_WAKE, DAEMON_IDLE_EXIT,
+        DAEMON_MAINTENANCE_DUE_PREFIX, DAEMON_NEXT_DUE_PREFIX, DAEMON_READY_LINE, DAEMON_WATCH_NETWORK_LINE,
+        DaemonStart, ModuleIdentity, SUPERVISOR_ALARM_ENV,
     };
     use std::{
         fs,
         io::{self, Read, Write},
-        os::{
-            fd::AsRawFd,
-            unix::process::CommandExt,
-        },
+        os::{fd::AsRawFd, unix::process::CommandExt},
         path::Path,
         process::{Child, Command, ExitCode, ExitStatus, Stdio},
         thread,
@@ -58,26 +54,17 @@ pub mod process {
         match run() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!(
-                    "{} harnessgeek-supervisor: {}",
-                    stderr_log::utc_timestamp(),
-                    error
-                );
+                eprintln!("{} harnessgeek-supervisor: {}", stderr_log::utc_timestamp(), error);
                 ExitCode::from(1)
             }
         }
     }
 
     fn run() -> Result<(), &'static str> {
-        let executable = fs::canonicalize(
-            std::env::current_exe().map_err(|_| "cannot resolve supervisor executable")?,
-        )
-        .map_err(|_| "cannot canonicalize supervisor executable")?;
-        let module_root = executable
-            .parent()
-            .and_then(Path::parent)
-            .ok_or("supervisor is outside a module root")?
-            .to_path_buf();
+        let executable = fs::canonicalize(std::env::current_exe().map_err(|_| "cannot resolve supervisor executable")?)
+            .map_err(|_| "cannot canonicalize supervisor executable")?;
+        let module_root =
+            executable.parent().and_then(Path::parent).ok_or("supervisor is outside a module root")?.to_path_buf();
         if executable != module_root.join("bin/harnessgeek-supervisor") {
             return Err("supervisor executable is outside its module root");
         }
@@ -86,8 +73,8 @@ pub mod process {
             .and_then(|value| value.to_str())
             .and_then(ModuleIdentity::for_module_id)
             .ok_or("supervisor module identity is invalid")?;
-        let daemon = fs::canonicalize(module_root.join("bin/harnessgeekd"))
-            .map_err(|_| "cannot resolve daemon executable")?;
+        let daemon =
+            fs::canonicalize(module_root.join("bin/harnessgeekd")).map_err(|_| "cannot resolve daemon executable")?;
         if daemon != module_root.join("bin/harnessgeekd") {
             return Err("daemon executable escapes its module root");
         }
@@ -106,10 +93,7 @@ pub mod process {
             let started = Instant::now();
             if matches!(reason, DaemonStart::Boot | DaemonStart::Restart) {
                 let probe_due = now_ms().saturating_add(60_000);
-                alarm_available = match sources
-                    .arm(Some(probe_due))
-                    .and_then(|()| sources.arm(None))
-                {
+                alarm_available = match sources.arm(Some(probe_due)).and_then(|()| sources.arm(None)) {
                     Ok(()) => true,
                     Err(error) => {
                         log_error(&canonical_base, "cannot initialize wake alarm", &error);
@@ -121,28 +105,17 @@ pub mod process {
                 log_error(&canonical_base, "cannot listen for an App wake", &error);
             }
             if let Err(error) = sources.park_network() {
-                log_error(
-                    &canonical_base,
-                    "cannot suspend route notifications",
-                    &error,
-                );
+                log_error(&canonical_base, "cannot suspend route notifications", &error);
                 let _ = sources.watch_network(false);
             }
 
             let mut command = Command::new(&daemon);
             command
                 .arg(reason.argument())
-                .env(
-                    SUPERVISOR_ALARM_ENV,
-                    if alarm_available { "1" } else { "0" },
-                )
+                .env(SUPERVISOR_ALARM_ENV, if alarm_available { "1" } else { "0" })
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(if canonical_base.is_dir() {
-                    Stdio::piped()
-                } else {
-                    Stdio::null()
-                });
+                .stderr(if canonical_base.is_dir() { Stdio::piped() } else { Stdio::null() });
             unsafe {
                 command.pre_exec(|| {
                     unblock_child_signal()?;
@@ -234,11 +207,7 @@ pub mod process {
         }
     }
 
-    fn supervise_child(
-        sources: &mut WakeSources,
-        child: &mut Child,
-        base: &Path,
-    ) -> io::Result<(ExitStatus, Handoff)> {
+    fn supervise_child(sources: &mut WakeSources, child: &mut Child, base: &Path) -> io::Result<(ExitStatus, Handoff)> {
         let mut stdout = child.stdout.take();
         let mut stderr = child.stderr.take();
         let mut log = stderr_log::Stream::new(base.join("logs"));
@@ -254,10 +223,7 @@ pub mod process {
             if let Some(status) = child.try_wait()? {
                 let stdout_result = if let Some(pipe) = &mut stdout {
                     (|| -> io::Result<()> {
-                        while matches!(
-                            read_pipe(pipe, |bytes| handoff.push(bytes))?,
-                            PipeRead::Bytes
-                        ) {}
+                        while matches!(read_pipe(pipe, |bytes| handoff.push(bytes))?, PipeRead::Bytes) {}
                         Ok(())
                     })()
                 } else {
@@ -277,10 +243,7 @@ pub mod process {
             }
             let signal = if awaiting_ready {
                 // A second epoll_wait releases EPOLLWAKEUP even if the child still needs it.
-                sources.poll_child(
-                    stdout.as_ref().map(AsRawFd::as_raw_fd),
-                    stderr.as_ref().map(AsRawFd::as_raw_fd),
-                )
+                sources.poll_child(stdout.as_ref().map(AsRawFd::as_raw_fd), stderr.as_ref().map(AsRawFd::as_raw_fd))
             } else {
                 let needs_bind = match sources.bind_app() {
                     Ok(()) => false,
@@ -289,20 +252,13 @@ pub mod process {
                         true
                     }
                 };
-                let timeout = if needs_bind || handoff.rearm {
-                    SOURCE_RETRY_MILLIS
-                } else {
-                    -1
-                };
+                let timeout = if needs_bind || handoff.rearm { SOURCE_RETRY_MILLIS } else { -1 };
                 sources.wait(timeout)
             };
             match signal {
                 Ok(Signal::Stdout) => {
                     if let Some(pipe) = &mut stdout
-                        && matches!(
-                            read_pipe(pipe, |bytes| handoff.push(bytes))?,
-                            PipeRead::Closed
-                        )
+                        && matches!(read_pipe(pipe, |bytes| handoff.push(bytes))?, PipeRead::Closed)
                     {
                         stdout = None;
                     }
@@ -322,10 +278,7 @@ pub mod process {
                 }
                 Ok(Signal::App) => {
                     if let Err(error) = forward_wake(base, DAEMON_APP_WAKE) {
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                        ) {
+                        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) {
                             handoff.app_wake_pending = true;
                         } else if error.kind() != io::ErrorKind::WouldBlock {
                             log_error(base, "cannot forward App wake", &error);
@@ -340,9 +293,7 @@ pub mod process {
                         // The live socket can disappear during a normal idle exit or fill briefly.
                         if !matches!(
                             error.kind(),
-                            io::ErrorKind::NotFound
-                                | io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::WouldBlock
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
                         ) {
                             return Err(error);
                         }
@@ -360,13 +311,7 @@ pub mod process {
                 sources.watch_network(false)?;
             }
             if !awaiting_ready && handoff.rearm {
-                match sources.arm(
-                    handoff
-                        .active_due
-                        .into_iter()
-                        .chain(handoff.maintenance_due)
-                        .min(),
-                ) {
+                match sources.arm(handoff.active_due.into_iter().chain(handoff.maintenance_due).min()) {
                     Ok(()) => handoff.rearm = false,
                     Err(error) => log_error(base, "cannot project daemon alarm", &error),
                 }
@@ -388,10 +333,7 @@ pub mod process {
         Closed,
     }
 
-    fn read_pipe(
-        pipe: &mut impl Read,
-        mut push: impl FnMut(&[u8]) -> io::Result<()>,
-    ) -> io::Result<PipeRead> {
+    fn read_pipe(pipe: &mut impl Read, mut push: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<PipeRead> {
         let mut bytes = [0_u8; 8192];
         loop {
             match pipe.read(&mut bytes) {
@@ -425,10 +367,7 @@ pub mod process {
         fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
             for part in bytes.split_inclusive(|byte| *byte == b'\n') {
                 if self.line.len() + part.len() > 128 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "oversized daemon lifecycle line",
-                    ));
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "oversized daemon lifecycle line"));
                 }
                 self.line.extend_from_slice(part);
                 if self.line.last() != Some(&b'\n') {
@@ -486,11 +425,7 @@ pub mod process {
         if let Err(error) = released
             && !matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOENT))
         {
-            log_error(
-                base,
-                "cannot release the crashed daemon's wake lock",
-                &error,
-            );
+            log_error(base, "cannot release the crashed daemon's wake lock", &error);
         }
     }
 
@@ -514,9 +449,7 @@ pub mod process {
             fs::create_dir(&root).unwrap();
             let path = root.join(ACTIVE_DAEMON_WAKE_SOCKET);
             let socket = UnixDatagram::bind(&path).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             forward_wake(&root, DAEMON_APP_WAKE).unwrap();
             let result = socket.recv(&mut [0; 1]);
             drop(socket);
@@ -528,29 +461,20 @@ pub mod process {
         #[test]
         fn startup_and_idle_handoff_are_independent_signals() {
             let mut handoff = Handoff::default();
-            let first = format!(
-                "{DAEMON_READY_LINE}\n{DAEMON_ACTIVE_DUE_PREFIX}130000\n{DAEMON_NEXT_DUE_PREFIX}12"
-            );
+            let first = format!("{DAEMON_READY_LINE}\n{DAEMON_ACTIVE_DUE_PREFIX}130000\n{DAEMON_NEXT_DUE_PREFIX}12");
             handoff.push(first.as_bytes()).unwrap();
             assert!(handoff.ready);
             assert_eq!(handoff.active_due, Some(130_000));
             assert_eq!(handoff.next_due, None);
-            handoff
-                .push(format!("0000\n{DAEMON_WATCH_NETWORK_LINE}\n").as_bytes())
-                .unwrap();
+            handoff.push(format!("0000\n{DAEMON_WATCH_NETWORK_LINE}\n").as_bytes()).unwrap();
             assert_eq!(handoff.next_due, Some(120_000));
             assert!(handoff.watch_network);
         }
 
         #[test]
         fn a_ready_daemon_takes_over_an_app_wake_it_missed() {
-            let mut handoff = Handoff {
-                app_wake_pending: true,
-                ..Handoff::default()
-            };
-            handoff
-                .push(format!("{DAEMON_READY_LINE}\n").as_bytes())
-                .unwrap();
+            let mut handoff = Handoff { app_wake_pending: true, ..Handoff::default() };
+            handoff.push(format!("{DAEMON_READY_LINE}\n").as_bytes()).unwrap();
             assert!(handoff.ready);
             assert!(!handoff.app_wake_pending);
         }
@@ -559,10 +483,7 @@ pub mod process {
         fn malformed_due_is_not_treated_as_a_disarmed_alarm() {
             let mut protocol = Handoff::default();
             let handoff = format!("{DAEMON_NEXT_DUE_PREFIX}-1\n");
-            assert_eq!(
-                protocol.push(handoff.as_bytes()).unwrap_err().kind(),
-                io::ErrorKind::InvalidData
-            );
+            assert_eq!(protocol.push(handoff.as_bytes()).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
     }
 }

@@ -9,14 +9,17 @@
 //! a full queue ends the connection, and the App takes a new snapshot when it reconnects
 //! (architecture.md §6), so a slow App never holds up a run.
 
+use crate::error::ErrorCode;
+use crate::error::ToolError;
+use crate::host::link::{
+    DAEMON_ROLE, DaemonHello, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello, FrontendVisibility,
+    LINK_PROTOCOL_VERSION, LinkFrame,
+};
+use crate::id::UuidV4;
 use crate::{
     ModuleIdentity,
     platform::socket::{peer_uid, receive_json, send_json},
 };
-use crate::host::link::{DAEMON_ROLE, DaemonHello, FRONTEND_ROLE, FRONTEND_VISIBILITY, FrontendHello, FrontendVisibility, LINK_PROTOCOL_VERSION, LinkFrame};
-use crate::id::UuidV4;
-use crate::error::ErrorCode;
-use crate::error::ToolError;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -105,27 +108,19 @@ impl Pusher {
     }
 
     pub(crate) fn connected(&self) -> bool {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
     pub(crate) fn wait_for_connection(&self, deadline: Instant) -> Result<(), ToolError> {
         let queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         let (queue, _) = self
             .connected
-            .wait_timeout_while(
-                queue,
-                deadline.saturating_duration_since(Instant::now()),
-                |connection| connection.is_none(),
-            )
+            .wait_timeout_while(queue, deadline.saturating_duration_since(Instant::now()), |connection| {
+                connection.is_none()
+            })
             .unwrap_or_else(PoisonError::into_inner);
         if queue.is_none() {
-            return Err(ToolError::new(
-                ErrorCode::Timeout,
-                "frontend did not connect for a reverse request",
-            ));
+            return Err(ToolError::new(ErrorCode::Timeout, "frontend did not connect for a reverse request"));
         }
         Ok(())
     }
@@ -139,69 +134,42 @@ impl Pusher {
         deadline: Instant,
     ) -> Result<Value, ToolError> {
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        let connection = queue.as_ref().ok_or_else(|| {
-            ToolError::new(
-                ErrorCode::IoError,
-                "frontend disconnected before a reverse request",
-            )
-        })?;
+        let connection = queue
+            .as_ref()
+            .ok_or_else(|| ToolError::new(ErrorCode::IoError, "frontend disconnected before a reverse request"))?;
         if Instant::now() >= deadline {
-            return Err(ToolError::new(
-                ErrorCode::Timeout,
-                "reverse request deadline elapsed",
-            ));
+            return Err(ToolError::new(ErrorCode::Timeout, "reverse request deadline elapsed"));
         }
         let waiters = Arc::clone(&connection.waiters);
         let (reply, answer) = mpsc::sync_channel(1);
-        let id = self
-            .reverse_ids
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
+        let id = self.reverse_ids.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         {
             let mut pending = waiters.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.len() >= MAX_REVERSE_REQUESTS {
-                return Err(ToolError::new(
-                    ErrorCode::ResourceLimit,
-                    "reverse request slots are full",
-                ));
+                return Err(ToolError::new(ErrorCode::ResourceLimit, "reverse request slots are full"));
             }
             pending.insert(id, reply);
         }
         if connection
             .sender
-            .try_send(LinkFrame::ReverseRequest {
-                id,
-                operation: operation.to_owned(),
-                payload,
-            })
+            .try_send(LinkFrame::ReverseRequest { id, operation: operation.to_owned(), payload })
             .is_err()
         {
-            waiters
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&id);
+            waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             *queue = None;
-            return Err(ToolError::new(
-                ErrorCode::IoError,
-                "frontend cannot receive a reverse request",
-            ));
+            return Err(ToolError::new(ErrorCode::IoError, "frontend cannot receive a reverse request"));
         }
         drop(queue);
         let result = answer.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&id);
+        waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
         match result {
             Ok(value) => Ok(value),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(ToolError::new(
-                ErrorCode::Timeout,
-                "frontend did not answer a reverse request",
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ToolError::new(
-                ErrorCode::IoError,
-                "frontend disconnected during a reverse request",
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(ToolError::new(ErrorCode::Timeout, "frontend did not answer a reverse request"))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(ToolError::new(ErrorCode::IoError, "frontend disconnected during a reverse request"))
+            }
         }
     }
 
@@ -212,12 +180,7 @@ impl Pusher {
         let Some(connection) = queue.as_ref() else {
             return;
         };
-        let frame = LinkFrame::Event {
-            session_id: session_id.cloned(),
-            seq,
-            event: event.to_owned(),
-            payload,
-        };
+        let frame = LinkFrame::Event { session_id: session_id.cloned(), seq, event: event.to_owned(), payload };
         if connection.sender.try_send(frame).is_err() {
             // Full or closed: dropping the sender ends the writer, which ends the connection.
             *queue = None;
@@ -332,41 +295,19 @@ pub(crate) fn serve(
     // Any App can bind the abstract name while the frontend is not running, so the peer is
     // authenticated before this daemon tells it anything.
     let expected_uid = fs::metadata(identity.frontend_data())
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::NotFound,
-                "frontend package data directory is missing",
-                &error,
-            )
-        })?
+        .map_err(|error| ToolError::os(ErrorCode::NotFound, "frontend package data directory is missing", &error))?
         .uid();
-    let peer = peer_uid(&stream).map_err(|error| {
-        ToolError::os(
-            ErrorCode::IoError,
-            "cannot authenticate frontend socket",
-            &error,
-        )
-    })?;
+    let peer = peer_uid(&stream)
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot authenticate frontend socket", &error))?;
     if peer != expected_uid {
-        return Err(ToolError::new(
-            ErrorCode::PermissionDenied,
-            "frontend socket peer is not the frontend package",
-        ));
+        return Err(ToolError::new(ErrorCode::PermissionDenied, "frontend socket peer is not the frontend package"));
     }
     stream
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot bound frontend handshake",
-                &error,
-            )
-        })?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot bound frontend handshake", &error))?;
     stream
         .set_write_timeout(Some(WRITE_TIMEOUT))
-        .map_err(|error| {
-            ToolError::os(ErrorCode::IoError, "cannot bound frontend writes", &error)
-        })?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot bound frontend writes", &error))?;
     send_json(
         &mut stream,
         &DaemonHello {
@@ -382,31 +323,24 @@ pub(crate) fn serve(
         || hello.role != FRONTEND_ROLE
         || hello.package != identity.frontend_package
     {
-        return Err(ToolError::new(
-            ErrorCode::ProtocolIncompatible,
-            "frontend hello does not match this module",
-        ));
+        return Err(ToolError::new(ErrorCode::ProtocolIncompatible, "frontend hello does not match this module"));
     }
-    stream.set_read_timeout(None).map_err(|error| {
-        ToolError::os(
-            ErrorCode::IoError,
-            "cannot clear frontend handshake timeout",
-            &error,
-        )
-    })?;
-    let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|error| {
-        ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
-    })?));
+    stream
+        .set_read_timeout(None)
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot clear frontend handshake timeout", &error))?;
+    let writer = Arc::new(Mutex::new(
+        stream
+            .try_clone()
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error))?,
+    ));
     let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
     let event_writer = Arc::clone(&writer);
-    let shutdown = stream.try_clone().map_err(|error| {
-        ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error)
-    })?;
+    let shutdown = stream
+        .try_clone()
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error))?;
     let waiters = Arc::new(ReverseWaiters::default());
-    *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = Some(Outgoing {
-        sender,
-        waiters: Arc::clone(&waiters),
-    });
+    *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(Outgoing { sender, waiters: Arc::clone(&waiters) });
     pusher.connected.notify_all();
     thread::spawn(move || {
         for frame in events {
@@ -421,10 +355,7 @@ pub(crate) fn serve(
     let served = serve_requests(&mut stream, &writer, handler, &pusher.activity, &waiters);
     activity(&pusher.activity).set_visible(false);
     *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    waiters
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    waiters.lock().unwrap_or_else(PoisonError::into_inner).clear();
     served
 }
 
@@ -438,26 +369,15 @@ fn serve_requests(
     let in_flight = Arc::new(AtomicUsize::new(0));
     loop {
         let (id, operation, payload) = match receive_json(stream)? {
-            LinkFrame::Request {
-                id,
-                operation,
-                payload,
-            } => (id, operation, payload),
+            LinkFrame::Request { id, operation, payload } => (id, operation, payload),
             LinkFrame::ReverseResponse { id, payload } => {
-                if let Some(reply) = waiters
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&id)
-                {
+                if let Some(reply) = waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
                     let _ = reply.try_send(payload);
                 }
                 continue;
             }
             _ => {
-                return Err(ToolError::new(
-                    ErrorCode::ProtocolIncompatible,
-                    "unexpected frame from frontend",
-                ));
+                return Err(ToolError::new(ErrorCode::ProtocolIncompatible, "unexpected frame from frontend"));
             }
         };
         if operation == FRONTEND_VISIBILITY {
@@ -485,10 +405,7 @@ fn serve_requests(
             respond(
                 writer,
                 id,
-                error_payload(&ToolError::new(
-                    ErrorCode::ResourceLimit,
-                    "frontend request slots are full",
-                )),
+                error_payload(&ToolError::new(ErrorCode::ResourceLimit, "frontend request slots are full")),
             );
             continue;
         }
@@ -511,10 +428,7 @@ fn serve_requests(
 }
 
 fn idle_shutdown_error() -> Value {
-    error_payload(&ToolError::new(
-        ErrorCode::CapabilityUnavailable,
-        "daemon is ending its idle instance",
-    ))
+    error_payload(&ToolError::new(ErrorCode::CapabilityUnavailable, "daemon is ending its idle instance"))
 }
 
 /// A response that cannot be written belongs to a connection that has ended; the read loop
@@ -525,10 +439,8 @@ fn respond(writer: &Mutex<UnixStream>, id: u64, payload: Value) {
     if let Err(error) = send_json(&mut stream, &LinkFrame::Response { id, payload })
         && error.code == ErrorCode::ResourceLimit
     {
-        let payload = error_payload(&ToolError::new(
-            ErrorCode::ResourceLimit,
-            "the answer is larger than a link frame",
-        ));
+        let payload =
+            error_payload(&ToolError::new(ErrorCode::ResourceLimit, "the answer is larger than a link frame"));
         let _ = send_json(&mut stream, &LinkFrame::Response { id, payload });
     }
 }
@@ -545,29 +457,13 @@ mod tests {
         let reader = thread::spawn(move || {
             let writer = Arc::new(Mutex::new(daemon.try_clone().unwrap()));
             let unused_handler = Arc::new(|_: &str, _: &Value| -> Value { unreachable!() });
-            let _ = serve_requests(
-                &mut daemon,
-                &writer,
-                unused_handler,
-                &frontend.activity,
-                &ReverseWaiters::default(),
-            );
+            let _ =
+                serve_requests(&mut daemon, &writer, unused_handler, &frontend.activity, &ReverseWaiters::default());
         });
         let mut report = |id, payload| {
-            send_json(
-                &mut app,
-                &LinkFrame::Request {
-                    id,
-                    operation: FRONTEND_VISIBILITY.to_owned(),
-                    payload,
-                },
-            )
-            .unwrap();
-            let LinkFrame::Response {
-                id: answered,
-                payload,
-            } = receive_json(&mut app).unwrap()
-            else {
+            send_json(&mut app, &LinkFrame::Request { id, operation: FRONTEND_VISIBILITY.to_owned(), payload })
+                .unwrap();
+            let LinkFrame::Response { id: answered, payload } = receive_json(&mut app).unwrap() else {
                 panic!("visibility requires a response");
             };
             assert_eq!(answered, id);
@@ -576,10 +472,7 @@ mod tests {
         assert!(!pusher.frontend_visible());
         assert_eq!(report(1, json!({"visible": true})), json!({}));
         assert!(pusher.frontend_visible());
-        assert_eq!(
-            report(2, json!({"visible": "false"}))["error"]["code"],
-            "INVALID_ARGUMENT"
-        );
+        assert_eq!(report(2, json!({"visible": "false"}))["error"]["code"], "INVALID_ARGUMENT");
         assert!(pusher.frontend_visible());
         assert_eq!(report(3, json!({"visible": false})), json!({}));
         assert!(!pusher.frontend_visible());
@@ -605,10 +498,7 @@ mod tests {
         let pusher = Arc::new(Pusher::default());
         let waiters = Arc::new(ReverseWaiters::default());
         let (sender, frames) = mpsc::sync_channel(4);
-        *pusher.queue.lock().unwrap() = Some(Outgoing {
-            sender,
-            waiters: Arc::clone(&waiters),
-        });
+        *pusher.queue.lock().unwrap() = Some(Outgoing { sender, waiters: Arc::clone(&waiters) });
         let frontend = Arc::clone(&pusher);
         let replies = Arc::clone(&waiters);
         let reader = thread::spawn(move || {
@@ -618,42 +508,16 @@ mod tests {
         });
         let call = thread::spawn(move || {
             let _activity = pusher.reserve_activity().unwrap();
-            pusher.reverse_request(
-                "test",
-                json!({"request":true}),
-                Instant::now() + Duration::from_secs(2),
-            )
+            pusher.reverse_request("test", json!({"request":true}), Instant::now() + Duration::from_secs(2))
         });
-        let LinkFrame::ReverseRequest { id, .. } =
-            frames.recv_timeout(Duration::from_secs(2)).unwrap()
-        else {
+        let LinkFrame::ReverseRequest { id, .. } = frames.recv_timeout(Duration::from_secs(2)).unwrap() else {
             panic!("expected reverse request");
         };
-        send_json(
-            &mut app,
-            &LinkFrame::Request {
-                id,
-                operation: "echo".into(),
-                payload: json!({"normal":true}),
-            },
-        )
-        .unwrap();
+        send_json(&mut app, &LinkFrame::Request { id, operation: "echo".into(), payload: json!({"normal":true}) })
+            .unwrap();
         let normal: LinkFrame = receive_json(&mut app).unwrap();
-        assert_eq!(
-            normal,
-            LinkFrame::Response {
-                id,
-                payload: json!({"normal":true})
-            }
-        );
-        send_json(
-            &mut app,
-            &LinkFrame::ReverseResponse {
-                id,
-                payload: json!({"posted":true}),
-            },
-        )
-        .unwrap();
+        assert_eq!(normal, LinkFrame::Response { id, payload: json!({"normal":true}) });
+        send_json(&mut app, &LinkFrame::ReverseResponse { id, payload: json!({"posted":true}) }).unwrap();
         assert_eq!(call.join().unwrap().unwrap(), json!({"posted":true}));
         assert!(waiters.lock().unwrap().is_empty());
         drop(app);

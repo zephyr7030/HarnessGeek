@@ -34,9 +34,7 @@ impl Fixture {
     }
 
     fn call(&self, tool: &str, action: &str, input: Value) -> Value {
-        self.tools
-            .call(tool, action, input)
-            .unwrap_or_else(|error| panic!("{tool}.{action}: {error:?}"))
+        self.tools.call(tool, action, input).unwrap_or_else(|error| panic!("{tool}.{action}: {error:?}"))
     }
 
     fn fails(&self, tool: &str, action: &str, input: Value) -> ErrorCode {

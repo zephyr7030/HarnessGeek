@@ -1,6 +1,4 @@
-use daemon::agent::provider::{
-    ChatRequest, Failure, Message, Part, StopReason, StreamEvent, complete, http_client,
-};
+use daemon::agent::provider::{ChatRequest, Failure, Message, Part, StopReason, StreamEvent, complete, http_client};
 use daemon::agent::settings::{Endpoint, ModelSpec, Protocol, ThinkingStyle};
 use std::time::Duration;
 use tokio::{
@@ -42,10 +40,7 @@ async fn serve_once(response: String) -> (String, tokio::task::JoinHandle<String
 }
 
 fn sse_response(events: &[&str]) -> String {
-    let body: String = events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect();
+    let body: String = events.iter().map(|event| format!("data: {event}\n\n")).collect();
     format!(
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -67,28 +62,14 @@ async fn run(
     base: &str,
     protocol: Protocol,
     model: &ModelSpec,
-) -> (
-    Vec<String>,
-    Result<daemon::agent::provider::Completion, daemon::agent::provider::ProviderError>,
-) {
+) -> (Vec<String>, Result<daemon::agent::provider::Completion, daemon::agent::provider::ProviderError>) {
     let client = http_client().unwrap();
     let messages = [Message::User(vec![Part::Text("hi".into())])];
     let mut seen = Vec::new();
     let result = complete(
         &client,
-        &Endpoint {
-            protocol,
-            base_url: base,
-            api_key: "secret-key",
-            model,
-        },
-        &ChatRequest {
-            session_id: "sess-1",
-            system: "sys",
-            messages: &messages,
-            tools: &[],
-            thinking: true,
-        },
+        &Endpoint { protocol, base_url: base, api_key: "secret-key", model },
+        &ChatRequest { session_id: "sess-1", system: "sys", messages: &messages, tools: &[], thinking: true },
         &mut |event: StreamEvent<'_>| seen.push(format!("{event:?}")),
     )
     .await;
@@ -113,11 +94,7 @@ async fn openai_stream_completes_over_http() {
     assert!(completion.thinking_ms.is_some());
     let request = server.await.unwrap();
     assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
-    assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("authorization: bearer secret-key")
-    );
+    assert!(request.to_ascii_lowercase().contains("authorization: bearer secret-key"));
     assert!(request.contains(r#""thinking":{"type":"enabled"}"#));
     let lower = request.to_ascii_lowercase();
     assert!(lower.contains("x-opencode-session: sess-1"));
@@ -158,11 +135,7 @@ async fn gemini_request_uses_its_path_and_key_header() {
     assert_eq!(completion.stop, Some(StopReason::EndTurn));
     let request = server.await.unwrap();
     assert!(request.starts_with("POST /v1beta/models/m:streamGenerateContent?alt=sse HTTP/1.1"));
-    assert!(
-        request
-            .to_ascii_lowercase()
-            .contains("x-goog-api-key: secret-key")
-    );
+    assert!(request.to_ascii_lowercase().contains("x-goog-api-key: secret-key"));
     assert!(request.contains(r#""thinkingConfig":{"includeThoughts":true,"thinkingBudget":-1}"#));
 }
 
@@ -201,10 +174,7 @@ async fn bad_request_is_fatal() {
 
 #[tokio::test]
 async fn a_stream_cut_midway_keeps_the_partial_text() {
-    let (base, _server) = serve_once(sse_response(&[
-        r#"{"choices":[{"index":0,"delta":{"content":"half"}}]}"#,
-    ]))
-    .await;
+    let (base, _server) = serve_once(sse_response(&[r#"{"choices":[{"index":0,"delta":{"content":"half"}}]}"#])).await;
     let model = model(ThinkingStyle::None);
     let (_, result) = run(&base, Protocol::Openai, &model).await;
     let error = result.unwrap_err();

@@ -1,3 +1,7 @@
+use crate::error::ErrorCode;
+use crate::error::ToolError;
+use crate::id::UuidV4;
+use crate::tools::context_types::ContextStatus;
 use crate::{
     ModuleIdentity, ModuleObservation, framework_jar,
     host::recycle::Recycle,
@@ -7,14 +11,13 @@ use crate::{
     },
 };
 use common::SUPERVISOR_ALARM_ENV;
-use crate::id::UuidV4;
-use crate::tools::context_types::ContextStatus;
-use crate::error::ErrorCode;
-use crate::error::ToolError;
 use std::{
     fs,
     path::Path,
-    sync::{Arc, atomic::{AtomicI64, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -45,8 +48,7 @@ impl MagiskHost {
         services: HostServices,
     ) -> Result<Self, ToolError> {
         let instance_id = new_uuid()?;
-        let wake_alarm_ready =
-            std::env::var_os(SUPERVISOR_ALARM_ENV).is_some_and(|value| value == "1");
+        let wake_alarm_ready = std::env::var_os(SUPERVISOR_ALARM_ENV).is_some_and(|value| value == "1");
         let framework_configured = framework_jar(module_root, sdk_int).is_file();
         let helper = Arc::new(FrameworkProvider::new(module_root, sdk_int, framework_configured, {
             let recycle = Arc::clone(&services.recycle);
@@ -73,9 +75,7 @@ impl MagiskHost {
         // Startup work is admitted before the daemon releases the supervisor's wake source.
         let mut scheduler = crate::tools::automation::Scheduler::new(
             Arc::clone(&tools),
-            wake_alarm_ready.then(|| {
-                SupervisorAlarmWake::new(Arc::clone(&services.alarm), Arc::clone(&next_due))
-            }),
+            wake_alarm_ready.then(|| SupervisorAlarmWake::new(Arc::clone(&services.alarm), Arc::clone(&next_due))),
             Arc::clone(&helper),
         );
         scheduler.pass();
@@ -142,15 +142,11 @@ impl MagiskHost {
 
     pub(crate) fn refresh_runtime_facts(&mut self, module_ready: bool) {
         self.module_ready = module_ready;
-        self.helper
-            .maintain(self.framework_configured && module_ready);
+        self.helper.maintain(self.framework_configured && module_ready);
     }
 }
 
-pub(crate) fn observe_module(
-    module_root: &Path,
-    identity: &ModuleIdentity,
-) -> Result<ModuleObservation, ToolError> {
+pub(crate) fn observe_module(module_root: &Path, identity: &ModuleIdentity) -> Result<ModuleObservation, ToolError> {
     let stable = Path::new("/data/adb/modules/harnessgeek");
     let debug = Path::new("/data/adb/modules/harnessgeek_debug");
     let property = parse_module_property(&module_root.join("module.prop"), identity)?;
@@ -176,14 +172,9 @@ fn parse_module_property(path: &Path, identity: &ModuleIdentity) -> Result<u64, 
         }
     }
     if id != Some(identity.module_id) {
-        return Err(ToolError::new(
-            ErrorCode::ProtocolIncompatible,
-            "module id does not match daemon build",
-        ));
+        return Err(ToolError::new(ErrorCode::ProtocolIncompatible, "module id does not match daemon build"));
     }
-    version_code.ok_or_else(|| {
-        ToolError::new(ErrorCode::ProtocolIncompatible, "module version is missing")
-    })
+    version_code.ok_or_else(|| ToolError::new(ErrorCode::ProtocolIncompatible, "module version is missing"))
 }
 
 /// Starts an automation's agent step on the agent host.
@@ -191,12 +182,7 @@ fn start_agent(agent: std::sync::Weak<crate::agent::Agent>) -> Box<crate::tools:
     Box::new(move |name, prompt| {
         agent
             .upgrade()
-            .ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "the agent host is unavailable",
-                )
-            })?
+            .ok_or_else(|| ToolError::new(ErrorCode::CapabilityUnavailable, "the agent host is unavailable"))?
             .start_automation(name, prompt)
             .map(|_| ())
     })

@@ -18,11 +18,7 @@ fn waiting(f: &Fixture) -> String {
 }
 
 fn finished(f: &Fixture) -> String {
-    let id = f
-        .tools
-        .tasks
-        .start(MotherTool::Command, "run", |_, _, _| Ok(json!({"done": true})))
-        .unwrap();
+    let id = f.tools.tasks.start(MotherTool::Command, "run", |_, _, _| Ok(json!({"done": true}))).unwrap();
     f.settled(&id);
     id
 }

@@ -73,15 +73,10 @@ impl<'de> Deserialize<'de> for VisualViewInput {
             (None, Some(content_uri), None) => VisualSource::ContentUri { content_uri },
             (None, None, Some(image_ref)) => VisualSource::ImageRef { image_ref },
             _ => {
-                return Err(de::Error::custom(
-                    "visual.view requires exactly one of path, content_uri, or image_ref",
-                ));
+                return Err(de::Error::custom("visual.view requires exactly one of path, content_uri, or image_ref"));
             }
         };
-        Ok(Self {
-            source,
-            region: wire.region,
-        })
+        Ok(Self { source, region: wire.region })
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

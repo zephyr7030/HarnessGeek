@@ -1,5 +1,5 @@
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 fn d100() -> u32 {
     100
@@ -46,10 +46,7 @@ pub enum AndroidLaunchInput {
     #[serde(rename = "package")]
     Package { package_name: String },
     #[serde(rename = "component")]
-    Component {
-        package_name: String,
-        class_name: String,
-    },
+    Component { package_name: String, class_name: String },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
@@ -102,8 +99,5 @@ pub enum AndroidNotificationInput {
     #[serde(rename = "dismiss")]
     Dismiss { notification_ref: String },
     #[serde(rename = "invoke_action")]
-    InvokeAction {
-        notification_ref: String,
-        action_index: u8,
-    },
+    InvokeAction { notification_ref: String, action_index: u8 },
 }

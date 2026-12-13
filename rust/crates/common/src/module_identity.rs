@@ -26,9 +26,7 @@ impl ModuleIdentity {
     }
 
     pub fn for_module_id(id: &str) -> Option<Self> {
-        [Self::stable(), Self::debug()]
-            .into_iter()
-            .find(|identity| identity.module_id == id)
+        [Self::stable(), Self::debug()].into_iter().find(|identity| identity.module_id == id)
     }
 
     /// The daemon's root-only state, outside the module directory that updates replace.

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use crate::id::UuidV4;
 use crate::tools::android_types::{AndroidClipboardInput, AndroidLaunchInput};
 use crate::tools::command_types::CommandRunInput;
@@ -6,6 +5,7 @@ use crate::tools::filesystem_types::{FilesystemDownloadInput, FilesystemManageIn
 use crate::tools::network_types::NetworkDiagnoseInput;
 use crate::tools::visual_types::VisualInteractInput;
 use serde::{Deserialize, Deserializer, Serialize, de};
+use std::collections::BTreeMap;
 
 string_enum!(AutomationExecutionState { Queued=>"queued", Running=>"running", Completed=>"completed", Failed=>"failed", Cancelled=>"cancelled", Interrupted=>"interrupted" });
 
@@ -34,9 +34,7 @@ pub enum AutomationTrigger {
     #[serde(rename = "at")]
     At { at: String },
     #[serde(rename = "interval")]
-    Interval {
-        every_ms: u64,
-    },
+    Interval { every_ms: u64 },
     #[serde(rename = "rrule")]
     Rrule { rrule: String, timezone: String },
     #[serde(rename = "event")]
@@ -200,14 +198,9 @@ pub enum AutomationAction {
         on_failure: AutomationStepFailure,
     },
     #[serde(rename = "agent")]
-    Agent {
-        agent: String,
-        prompt: String,
-    },
+    Agent { agent: String, prompt: String },
     #[serde(rename = "sequence")]
-    Sequence {
-        children: Vec<AutomationAction>,
-    },
+    Sequence { children: Vec<AutomationAction> },
     #[serde(rename = "conditional")]
     Conditional {
         condition: AutomationCondition,
@@ -223,9 +216,7 @@ pub enum AutomationAction {
         delay_ms: u64,
     },
     #[serde(rename = "delay")]
-    Delay {
-        duration_ms: u64,
-    },
+    Delay { duration_ms: u64 },
     #[serde(rename = "set_state")]
     SetState { key: String, value: ScalarValue },
     /// Returned for stored definitions only. Replace the old node targets before saving or running.
@@ -275,29 +266,13 @@ impl From<AutomationActionWire> for AutomationAction {
             AutomationActionWire::Call { call, on_failure } => Self::Call { call, on_failure },
             AutomationActionWire::Agent { agent, prompt } => Self::Agent { agent, prompt },
             AutomationActionWire::Sequence { children } => Self::Sequence { children },
-            AutomationActionWire::Conditional {
-                condition,
-                then,
-                else_action,
-            } => Self::Conditional {
-                condition,
-                then,
-                else_action,
-            },
-            AutomationActionWire::Repeat {
-                count,
-                action,
-                delay_ms,
-            } => Self::Repeat {
-                count,
-                action,
-                delay_ms,
-            },
+            AutomationActionWire::Conditional { condition, then, else_action } => {
+                Self::Conditional { condition, then, else_action }
+            }
+            AutomationActionWire::Repeat { count, action, delay_ms } => Self::Repeat { count, action, delay_ms },
             AutomationActionWire::Delay { duration_ms } => Self::Delay { duration_ms },
             AutomationActionWire::SetState { key, value } => Self::SetState { key, value },
-            AutomationActionWire::LegacyVisual { original_action } => {
-                Self::LegacyVisual { original_action }
-            }
+            AutomationActionWire::LegacyVisual { original_action } => Self::LegacyVisual { original_action },
         }
     }
 }
@@ -305,9 +280,7 @@ impl From<AutomationActionWire> for AutomationAction {
 impl<'de> Deserialize<'de> for AutomationAction {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| de::Error::custom("Automation action must be an object"))?;
+        let object = value.as_object().ok_or_else(|| de::Error::custom("Automation action must be an object"))?;
         let action_type = object
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -326,9 +299,7 @@ impl<'de> Deserialize<'de> for AutomationAction {
         if object.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err(de::Error::custom("unknown Automation action field"));
         }
-        serde_json::from_value::<AutomationActionWire>(value)
-            .map(Into::into)
-            .map_err(de::Error::custom)
+        serde_json::from_value::<AutomationActionWire>(value).map(Into::into).map_err(de::Error::custom)
     }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

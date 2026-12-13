@@ -1,6 +1,10 @@
 use crate::error::ToolError;
 use crate::tools::android_types::{AndroidClipboardInput, AndroidLaunchInput};
-use crate::tools::automation_types::{Automation, AutomationAction, AutomationAndroidCall, AutomationCommandCall, AutomationCompatibleCall, AutomationElementInput, AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger, AutomationVisualCall, ConditionOperator, ElementOperation, ScalarValue};
+use crate::tools::automation_types::{
+    Automation, AutomationAction, AutomationAndroidCall, AutomationCommandCall, AutomationCompatibleCall,
+    AutomationElementInput, AutomationFilesystemCall, AutomationNetworkCall, AutomationTrigger, AutomationVisualCall,
+    ConditionOperator, ElementOperation, ScalarValue,
+};
 use crate::tools::command_types::{CommandRunInput, RunAs};
 use crate::tools::filesystem_types::{FileTarget, FilesystemDownloadInput, FilesystemManageInput};
 use crate::tools::network_types::NetworkDiagnoseInput;
@@ -61,18 +65,11 @@ fn class(value: &str) -> Result<(), ToolError> {
 
 fn validate_manage(input: &FilesystemManageInput) -> Result<(), ToolError> {
     match input {
-        FilesystemManageInput::Mkdir { target: value, .. }
-        | FilesystemManageInput::Delete { target: value, .. } => target(value),
-        FilesystemManageInput::Copy {
-            source,
-            destination,
-            ..
+        FilesystemManageInput::Mkdir { target: value, .. } | FilesystemManageInput::Delete { target: value, .. } => {
+            target(value)
         }
-        | FilesystemManageInput::Move {
-            source,
-            destination,
-            ..
-        } => {
+        FilesystemManageInput::Copy { source, destination, .. }
+        | FilesystemManageInput::Move { source, destination, .. } => {
             target(source)?;
             target(destination)
         }
@@ -96,11 +93,7 @@ fn validate_command(input: &CommandRunInput) -> Result<(), ToolError> {
             return Err(ToolError::invalid("cwd must be absolute"));
         }
     }
-    if input
-        .stdin
-        .as_ref()
-        .is_some_and(|value| value.len() > 65_536)
-    {
+    if input.stdin.as_ref().is_some_and(|value| value.len() > 65_536) {
         return Err(ToolError::invalid("stdin is out of bounds"));
     }
     let maximum_timeout = match input.run_as {
@@ -111,9 +104,7 @@ fn validate_command(input: &CommandRunInput) -> Result<(), ToolError> {
         return Err(ToolError::invalid("command timeout is out of bounds"));
     }
     if !(1024..=1_048_576).contains(&input.max_output_bytes) {
-        return Err(ToolError::invalid(
-            "command output limit is out of bounds",
-        ));
+        return Err(ToolError::invalid("command output limit is out of bounds"));
     }
     Ok(())
 }
@@ -121,26 +112,15 @@ fn validate_command(input: &CommandRunInput) -> Result<(), ToolError> {
 fn validate_network(input: &NetworkDiagnoseInput) -> Result<(), ToolError> {
     match input {
         NetworkDiagnoseInput::Connectivity {} => Ok(()),
-        NetworkDiagnoseInput::Dns { name, .. } => {
-            bounded(name, 1, 4096, "DNS name is out of bounds")
-        }
-        NetworkDiagnoseInput::Tcp {
-            host,
-            port,
-            timeout_ms,
-        } => {
+        NetworkDiagnoseInput::Dns { name, .. } => bounded(name, 1, 4096, "DNS name is out of bounds"),
+        NetworkDiagnoseInput::Tcp { host, port, timeout_ms } => {
             bounded(host, 1, 4096, "TCP host is out of bounds")?;
             if *port == 0 || !(100..=60_000).contains(timeout_ms) {
                 return Err(ToolError::invalid("TCP parameters are out of bounds"));
             }
             Ok(())
         }
-        NetworkDiagnoseInput::Tls {
-            host,
-            port,
-            server_name,
-            timeout_ms,
-        } => {
+        NetworkDiagnoseInput::Tls { host, port, server_name, timeout_ms } => {
             bounded(host, 1, 4096, "TLS host is out of bounds")?;
             if let Some(server_name) = server_name {
                 bounded(server_name, 1, 4096, "TLS server_name is out of bounds")?;
@@ -165,9 +145,7 @@ fn validate_visual(input: &VisualInteractInput) -> Result<(), ToolError> {
             }
             Ok(())
         }
-        VisualInteractInput::Text { text, .. } => {
-            bounded(text, 0, 65_536, "visual text is out of bounds")
-        }
+        VisualInteractInput::Text { text, .. } => bounded(text, 0, 65_536, "visual text is out of bounds"),
         VisualInteractInput::Key { .. } => Ok(()),
     }
 }
@@ -176,12 +154,7 @@ fn validate_visual(input: &VisualInteractInput) -> Result<(), ToolError> {
 pub const MAX_ELEMENT_WAIT_MS: u64 = 60_000;
 
 fn validate_element(input: &AutomationElementInput) -> Result<(), ToolError> {
-    bounded(
-        &input.value,
-        1,
-        1024,
-        "element match value is out of bounds",
-    )?;
+    bounded(&input.value, 1, 1024, "element match value is out of bounds")?;
     match (input.operation, &input.text) {
         (ElementOperation::Text, Some(text)) => {
             bounded(text, 0, 65_536, "element text is out of bounds")?;
@@ -190,9 +163,7 @@ fn validate_element(input: &AutomationElementInput) -> Result<(), ToolError> {
             return Err(ToolError::invalid("element text operation requires text"));
         }
         (_, Some(_)) => {
-            return Err(ToolError::invalid(
-                "element text is accepted only for the text operation",
-            ));
+            return Err(ToolError::invalid("element text is accepted only for the text operation"));
         }
         (_, None) => {}
     }
@@ -205,10 +176,7 @@ fn validate_element(input: &AutomationElementInput) -> Result<(), ToolError> {
 fn validate_launch(input: &AndroidLaunchInput) -> Result<(), ToolError> {
     match input {
         AndroidLaunchInput::Package { package_name } => package(package_name),
-        AndroidLaunchInput::Component {
-            package_name,
-            class_name,
-        } => {
+        AndroidLaunchInput::Component { package_name, class_name } => {
             package(package_name)?;
             class(class_name)
         }
@@ -226,71 +194,44 @@ fn validate_clipboard(input: &AndroidClipboardInput) -> Result<(), ToolError> {
 
 fn validate_call(call: &AutomationCompatibleCall) -> Result<(), ToolError> {
     match call {
-        AutomationCompatibleCall::Filesystem {
-            call: AutomationFilesystemCall::Manage(input),
-        } => validate_manage(input),
-        AutomationCompatibleCall::Filesystem {
-            call: AutomationFilesystemCall::Download(input),
-        } => validate_download(input),
-        AutomationCompatibleCall::Command {
-            call: AutomationCommandCall::Run(input),
-        } => validate_command(input),
-        AutomationCompatibleCall::Network {
-            call: AutomationNetworkCall::Diagnose(input),
-        } => validate_network(input),
-        AutomationCompatibleCall::Visual {
-            call: AutomationVisualCall::Interact(input),
-        } => validate_visual(input),
-        AutomationCompatibleCall::Visual {
-            call: AutomationVisualCall::Element(input),
-        } => validate_element(input),
-        AutomationCompatibleCall::Android {
-            call: AutomationAndroidCall::Launch(input),
-        } => validate_launch(input),
-        AutomationCompatibleCall::Android {
-            call: AutomationAndroidCall::Clipboard(input),
-        } => validate_clipboard(input),
+        AutomationCompatibleCall::Filesystem { call: AutomationFilesystemCall::Manage(input) } => {
+            validate_manage(input)
+        }
+        AutomationCompatibleCall::Filesystem { call: AutomationFilesystemCall::Download(input) } => {
+            validate_download(input)
+        }
+        AutomationCompatibleCall::Command { call: AutomationCommandCall::Run(input) } => validate_command(input),
+        AutomationCompatibleCall::Network { call: AutomationNetworkCall::Diagnose(input) } => validate_network(input),
+        AutomationCompatibleCall::Visual { call: AutomationVisualCall::Interact(input) } => validate_visual(input),
+        AutomationCompatibleCall::Visual { call: AutomationVisualCall::Element(input) } => validate_element(input),
+        AutomationCompatibleCall::Android { call: AutomationAndroidCall::Launch(input) } => validate_launch(input),
+        AutomationCompatibleCall::Android { call: AutomationAndroidCall::Clipboard(input) } => {
+            validate_clipboard(input)
+        }
     }
 }
 
 fn validate_condition(condition: &crate::tools::automation_types::AutomationCondition) -> Result<(), ToolError> {
-    bounded(
-        &condition.key,
-        1,
-        64,
-        "Automation condition key is out of bounds",
-    )?;
+    bounded(&condition.key, 1, 64, "Automation condition key is out of bounds")?;
     match (condition.operator, &condition.value) {
         (ConditionOperator::Exists, None) => Ok(()),
-        (ConditionOperator::Exists, Some(_)) => {
-            Err(ToolError::invalid("exists condition must omit its value"))
-        }
+        (ConditionOperator::Exists, Some(_)) => Err(ToolError::invalid("exists condition must omit its value")),
         (_, Some(value)) => scalar(value),
-        (_, None) => Err(ToolError::invalid(
-            "non-exists condition requires a value",
-        )),
+        (_, None) => Err(ToolError::invalid("non-exists condition requires a value")),
     }
 }
 
-const LEGACY_VISUAL_AUTOMATION_REASON: &str =
-    "replace legacy visual node targets before running this Automation";
+const LEGACY_VISUAL_AUTOMATION_REASON: &str = "replace legacy visual node targets before running this Automation";
 
 pub fn require_runnable_automation_action(action: &AutomationAction) -> Result<(), ToolError> {
     if matches!(action, AutomationAction::LegacyVisual { .. }) {
-        return Err(ToolError::new(
-            crate::error::ErrorCode::Unsupported,
-            LEGACY_VISUAL_AUTOMATION_REASON,
-        ));
+        return Err(ToolError::new(crate::error::ErrorCode::Unsupported, LEGACY_VISUAL_AUTOMATION_REASON));
     }
     Ok(())
 }
 
 fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
-    let leaf = || AutomationMetrics {
-        depth: 1,
-        nodes: 1,
-        expanded_visits: 1,
-    };
+    let leaf = || AutomationMetrics { depth: 1, nodes: 1, expanded_visits: 1 };
     let metrics = match action {
         AutomationAction::LegacyVisual { .. } => {
             return Err(ToolError::invalid(LEGACY_VISUAL_AUTOMATION_REASON));
@@ -301,9 +242,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
         }
         AutomationAction::Agent { agent, prompt } => {
             if agent.trim().is_empty() || prompt.trim().is_empty() {
-                return Err(ToolError::invalid(
-                    "an automation agent step needs an agent and prompt",
-                ));
+                return Err(ToolError::invalid("an automation agent step needs an agent and prompt"));
             }
             leaf()
         }
@@ -320,17 +259,17 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
         }
         AutomationAction::Sequence { children } => {
             if !(1..=64).contains(&children.len()) {
-                return Err(ToolError::invalid(
-                    "Automation sequence child count is out of bounds",
-                ));
+                return Err(ToolError::invalid("Automation sequence child count is out of bounds"));
             }
             let mut result = leaf();
             for child in children {
                 let child = walk(child)?;
-                result.depth =
-                    result.depth.max(child.depth.checked_add(1).ok_or_else(|| {
-                        ToolError::invalid("Automation depth arithmetic overflow")
-                    })?);
+                result.depth = result.depth.max(
+                    child
+                        .depth
+                        .checked_add(1)
+                        .ok_or_else(|| ToolError::invalid("Automation depth arithmetic overflow"))?,
+                );
                 result.nodes = result
                     .nodes
                     .checked_add(child.nodes)
@@ -342,31 +281,17 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
             }
             result
         }
-        AutomationAction::Conditional {
-            condition,
-            then,
-            else_action,
-        } => {
+        AutomationAction::Conditional { condition, then, else_action } => {
             validate_condition(condition)?;
             let then_metrics = walk(then)?;
-            let else_metrics = else_action
-                .as_deref()
-                .map(walk)
-                .transpose()?
-                .unwrap_or(leaf());
+            let else_metrics = else_action.as_deref().map(walk).transpose()?.unwrap_or(leaf());
             AutomationMetrics {
                 depth: 1_u32
                     .checked_add(then_metrics.depth.max(else_metrics.depth))
                     .ok_or_else(|| ToolError::invalid("Automation depth arithmetic overflow"))?,
                 nodes: 1_u32
                     .checked_add(then_metrics.nodes)
-                    .and_then(|value| {
-                        value.checked_add(if else_action.is_some() {
-                            else_metrics.nodes
-                        } else {
-                            0
-                        })
-                    })
+                    .and_then(|value| value.checked_add(if else_action.is_some() { else_metrics.nodes } else { 0 }))
                     .ok_or_else(|| ToolError::invalid("Automation node arithmetic overflow"))?,
                 expanded_visits: 1_u64
                     .checked_add(then_metrics.expanded_visits.max(if else_action.is_some() {
@@ -377,11 +302,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
                     .ok_or_else(|| ToolError::invalid("Automation visit arithmetic overflow"))?,
             }
         }
-        AutomationAction::Repeat {
-            count,
-            action,
-            delay_ms,
-        } => {
+        AutomationAction::Repeat { count, action, delay_ms } => {
             if !(1..=1000).contains(count) || *delay_ms > 86_400_000 {
                 return Err(ToolError::invalid("Automation repeat is out of bounds"));
             }
@@ -407,9 +328,7 @@ fn walk(action: &AutomationAction) -> Result<AutomationMetrics, ToolError> {
         || metrics.nodes > MAX_AUTOMATION_NODES
         || metrics.expanded_visits > MAX_EXPANDED_VISITS
     {
-        return Err(ToolError::invalid(
-            "Automation action tree exceeds structural bounds",
-        ));
+        return Err(ToolError::invalid("Automation action tree exceeds structural bounds"));
     }
     Ok(metrics)
 }
@@ -439,9 +358,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
             }
             if let Some(values) = r#match {
                 if values.len() > 32 {
-                    return Err(ToolError::invalid(
-                        "Automation event match contains more than 32 fields",
-                    ));
+                    return Err(ToolError::invalid("Automation event match contains more than 32 fields"));
                 }
                 for (key, value) in values {
                     bounded(key, 1, 64, "Automation event key is out of bounds")?;
@@ -457,11 +374,7 @@ pub fn validate_automation(automation: &Automation) -> Result<AutomationMetrics,
         if !original_action.is_object() {
             return Err(ToolError::invalid("legacy Automation action must be an object"));
         }
-        return Ok(AutomationMetrics {
-            depth: 1,
-            nodes: 1,
-            expanded_visits: 0,
-        });
+        return Ok(AutomationMetrics { depth: 1, nodes: 1, expanded_visits: 0 });
     }
     walk(&automation.action)
 }
@@ -473,22 +386,18 @@ pub fn evaluate_condition(
     let observed = values.get(&condition.key);
     match condition.operator {
         ConditionOperator::Exists => observed.is_some(),
-        ConditionOperator::Equals => observed
-            .zip(condition.value.as_ref())
-            .is_some_and(|(observed, expected)| observed == expected),
-        ConditionOperator::NotEquals => observed
-            .zip(condition.value.as_ref())
-            .is_some_and(|(observed, expected)| observed != expected),
+        ConditionOperator::Equals => {
+            observed.zip(condition.value.as_ref()).is_some_and(|(observed, expected)| observed == expected)
+        }
+        ConditionOperator::NotEquals => {
+            observed.zip(condition.value.as_ref()).is_some_and(|(observed, expected)| observed != expected)
+        }
         ConditionOperator::GreaterThan => match (observed, condition.value.as_ref()) {
-            (Some(ScalarValue::Integer(observed)), Some(ScalarValue::Integer(expected))) => {
-                observed > expected
-            }
+            (Some(ScalarValue::Integer(observed)), Some(ScalarValue::Integer(expected))) => observed > expected,
             _ => false,
         },
         ConditionOperator::LessThan => match (observed, condition.value.as_ref()) {
-            (Some(ScalarValue::Integer(observed)), Some(ScalarValue::Integer(expected))) => {
-                observed < expected
-            }
+            (Some(ScalarValue::Integer(observed)), Some(ScalarValue::Integer(expected))) => observed < expected,
             _ => false,
         },
     }

@@ -38,14 +38,7 @@ pub struct PublicError {
 
 impl PublicError {
     pub fn new(code: ErrorCode, operation: impl Into<String>) -> Self {
-        Self {
-            code,
-            operation: operation.into(),
-            retryable: false,
-            message: None,
-            capability: None,
-            details: None,
-        }
+        Self { code, operation: operation.into(), retryable: false, message: None, capability: None, details: None }
     }
 
     pub fn invalid_argument(operation: String, field: String, reason: String) -> Self {

@@ -1,4 +1,7 @@
-use daemon::agent::records::{FileChange, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, TurnRunConfig, Usage, UserSource};
+use daemon::agent::records::{
+    FileChange, RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, TurnRunConfig, Usage,
+    UserSource,
+};
 use daemon::agent::tool_inputs::{WEB_SEARCH_OPERATION, WebSearchInput, WebSearchResult};
 use daemon::host::link::LinkFrame;
 use daemon::id::UuidV4;
@@ -15,18 +18,11 @@ where
 #[test]
 fn link_frames_are_tagged_by_kind() {
     round_trip(
-        &LinkFrame::Request {
-            id: 7,
-            operation: "status".into(),
-            payload: json!({}),
-        },
+        &LinkFrame::Request { id: 7, operation: "status".into(), payload: json!({}) },
         json!({"kind": "request", "id": 7, "operation": "status", "payload": {}}),
     );
     round_trip(
-        &LinkFrame::Response {
-            id: 7,
-            payload: json!({"ok": true}),
-        },
+        &LinkFrame::Response { id: 7, payload: json!({"ok": true}) },
         json!({"kind": "response", "id": 7, "payload": {"ok": true}}),
     );
     let session = UuidV4::parse("0b8a1c52-4c55-4a4b-9a3e-3f4d2c1b0a99").unwrap();
@@ -41,12 +37,7 @@ fn link_frames_are_tagged_by_kind() {
                "event": "text_delta", "payload": {"text": "hi"}}),
     );
     round_trip(
-        &LinkFrame::Event {
-            session_id: None,
-            seq: 1,
-            event: "sessions_changed".into(),
-            payload: json!({}),
-        },
+        &LinkFrame::Event { session_id: None, seq: 1, event: "sessions_changed".into(), payload: json!({}) },
         json!({"kind": "event", "session_id": null, "seq": 1, "event": "sessions_changed", "payload": {}}),
     );
     round_trip(
@@ -58,10 +49,7 @@ fn link_frames_are_tagged_by_kind() {
         json!({"kind": "reverse_request", "id": 1, "operation": "web_search", "payload": {"query": "x"}}),
     );
     round_trip(
-        &LinkFrame::ReverseResponse {
-            id: 1,
-            payload: json!([]),
-        },
+        &LinkFrame::ReverseResponse { id: 1, payload: json!([]) },
         json!({"kind": "reverse_response", "id": 1, "payload": []}),
     );
 }
@@ -89,23 +77,11 @@ fn link_frames_reject_unknown_kinds_and_fields() {
     }
     let defaulted: LinkFrame =
         serde_json::from_value(json!({"kind": "request", "id": 2, "operation": "status"})).unwrap();
-    assert_eq!(
-        defaulted,
-        LinkFrame::Request {
-            id: 2,
-            operation: "status".into(),
-            payload: Value::Null
-        }
-    );
+    assert_eq!(defaulted, LinkFrame::Request { id: 2, operation: "status".into(), payload: Value::Null });
 }
 
 fn record(seq: u64, model: Option<&str>, body: RecordBody) -> TranscriptRecord {
-    TranscriptRecord {
-        seq,
-        at_ms: 1_764_000_000_000,
-        model: model.map(str::to_owned),
-        body,
-    }
+    TranscriptRecord { seq, at_ms: 1_764_000_000_000, model: model.map(str::to_owned), body }
 }
 
 #[test]
@@ -136,22 +112,13 @@ fn transcript_records_keep_their_wire_shape() {
             Some("anthropic/claude-sonnet-5-5"),
             RecordBody::Assistant {
                 thinking: vec![
-                    ThinkingBlock::Thinking {
-                        text: "plan".into(),
-                        signature: Some("sig".into()),
-                    },
-                    ThinkingBlock::Redacted {
-                        data: "opaque".into(),
-                    },
+                    ThinkingBlock::Thinking { text: "plan".into(), signature: Some("sig".into()) },
+                    ThinkingBlock::Redacted { data: "opaque".into() },
                 ],
                 text: "done".into(),
                 complete: true,
                 thinking_ms: Some(1200),
-                usage: Some(Usage {
-                    input_tokens: 10,
-                    output_tokens: 5,
-                    cache_read_tokens: 0,
-                }),
+                usage: Some(Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0 }),
             },
         ),
         json!({"seq": 2, "at_ms": 1_764_000_000_000_i64, "model": "anthropic/claude-sonnet-5-5",
@@ -197,11 +164,7 @@ fn transcript_records_keep_their_wire_shape() {
             RecordBody::Diff {
                 call_id: "call_3".into(),
                 path: "/sdcard/a.sh".into(),
-                change: FileChange::Text {
-                    diff: "@@".into(),
-                    added: 6,
-                    removed: 2,
-                },
+                change: FileChange::Text { diff: "@@".into(), added: 6, removed: 2 },
             },
         ),
         json!({"seq": 5, "at_ms": 1_764_000_000_000_i64,
@@ -209,15 +172,7 @@ fn transcript_records_keep_their_wire_shape() {
                         "change": {"type": "text", "diff": "@@", "added": 6, "removed": 2}}}),
     );
     round_trip(
-        &record(
-            6,
-            None,
-            RecordBody::TurnEnd {
-                status: TurnEndStatus::Completed,
-                error: None,
-                cause: None,
-            },
-        ),
+        &record(6, None, RecordBody::TurnEnd { status: TurnEndStatus::Completed, error: None, cause: None }),
         json!({"seq": 6, "at_ms": 1_764_000_000_000_i64, "body": {"kind": "turn_end", "status": "completed"}}),
     );
     round_trip(

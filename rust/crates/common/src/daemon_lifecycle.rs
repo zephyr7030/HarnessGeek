@@ -15,10 +15,7 @@ pub const DAEMON_ALARM_WAKE: u8 = 2;
 pub const ROUTE_NOTIFICATION_GROUPS: [u32; 5] = [1, 7, 8, 11, 19];
 
 pub fn route_notification_mask() -> u32 {
-    ROUTE_NOTIFICATION_GROUPS
-        .into_iter()
-        .map(|group| 1 << (group - 1))
-        .fold(0, |mask, group| mask | group)
+    ROUTE_NOTIFICATION_GROUPS.into_iter().map(|group| 1 << (group - 1)).fold(0, |mask, group| mask | group)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,14 +39,8 @@ impl DaemonStart {
     }
 
     pub fn from_argument(reason: &str) -> Option<Self> {
-        [
-            Self::Boot,
-            Self::Wake,
-            Self::Alarm,
-            Self::Network,
-            Self::Restart,
-        ]
-        .into_iter()
-        .find(|start| start.argument() == reason)
+        [Self::Boot, Self::Wake, Self::Alarm, Self::Network, Self::Restart]
+            .into_iter()
+            .find(|start| start.argument() == reason)
     }
 }

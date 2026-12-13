@@ -7,9 +7,7 @@ use super::tz;
 use super::tz::Zone;
 #[cfg(unix)]
 use crate::error::ToolError;
-use chrono::{
-    DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc, Weekday,
-};
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc, Weekday};
 
 const RRULE_SEARCH_LIMIT: u32 = 1_000_000;
 const EMPTY_PERIOD_LIMIT: u32 = 100_000;
@@ -56,13 +54,7 @@ pub(super) fn occurrence_after(
     let start = start.strip_prefix("DTSTART:").ok_or_else(invalid)?;
     let rule = rule.strip_prefix("RRULE:").ok_or_else(invalid)?;
     if start.len() != 15
-        || !start.bytes().enumerate().all(|(i, b)| {
-            if i == 8 {
-                b == b'T'
-            } else {
-                b.is_ascii_digit()
-            }
-        })
+        || !start.bytes().enumerate().all(|(i, b)| if i == 8 { b == b'T' } else { b.is_ascii_digit() })
         || rule.is_empty()
         || rule.contains(['\n', '\r'])
     {
@@ -73,9 +65,7 @@ pub(super) fn occurrence_after(
         chrono::LocalResult::Single(utc) => utc,
         chrono::LocalResult::Ambiguous(_, _) => return Err(invalid()),
         chrono::LocalResult::None => {
-            return Err(ToolError::invalid(
-                "Automation RRULE DTSTART does not exist in its timezone",
-            ));
+            return Err(ToolError::invalid("Automation RRULE DTSTART does not exist in its timezone"));
         }
     };
     let rule = Rule::parse(rule, start, utc).ok_or_else(invalid)?;
@@ -133,11 +123,7 @@ impl Rule {
                     .positions
                     .iter()
                     .filter_map(|&position| {
-                        let index = if position < 0 {
-                            len + position
-                        } else {
-                            position - 1
-                        };
+                        let index = if position < 0 { len + position } else { position - 1 };
                         let index = usize::try_from(index).ok()?;
                         to_utc(*dates.get(index / times.len())?, times[index % times.len()])
                     })
@@ -157,14 +143,10 @@ impl Rule {
 
     fn dates(&self, cursor: NaiveDate) -> Vec<NaiveDate> {
         let (first, len) = match self.frequency {
-            Frequency::Year => (
-                NaiveDate::from_yo_opt(cursor.year(), 1).expect("cursor year"),
-                year_days(cursor.year()),
-            ),
-            Frequency::Month => (
-                cursor.with_day(1).expect("first of month"),
-                month_days(cursor),
-            ),
+            Frequency::Year => {
+                (NaiveDate::from_yo_opt(cursor.year(), 1).expect("cursor year"), year_days(cursor.year()))
+            }
+            Frequency::Month => (cursor.with_day(1).expect("first of month"), month_days(cursor)),
             Frequency::Week => (cursor, 7 - days_from(cursor.weekday(), self.week_start)),
             _ => (cursor, 1),
         };
@@ -187,16 +169,14 @@ impl Rule {
         }
         if !self.ordinal_days.is_empty() && self.frequency <= Frequency::Month {
             let per_year = self.frequency == Frequency::Year && self.months.is_empty();
-            let (day, len) = if per_year {
-                (date.ordinal(), year_days(date.year()))
-            } else {
-                (date.day(), month_days(date))
-            };
+            let (day, len) =
+                if per_year { (date.ordinal(), year_days(date.year())) } else { (date.day(), month_days(date)) };
             let nth = ((day - 1) / 7 + 1) as i32;
             let last = -(((len - day) / 7 + 1) as i32);
-            return self.ordinal_days.iter().any(|&(weekday, number)| {
-                date.weekday() == weekday && (number == nth || number == last)
-            });
+            return self
+                .ordinal_days
+                .iter()
+                .any(|&(weekday, number)| date.weekday() == weekday && (number == nth || number == last));
         }
         true
     }
@@ -206,11 +186,7 @@ impl Rule {
         let minute = [cursor.minute() as i32];
         let second = [cursor.second() as i32];
         let values = |unit, fixed, allowed| {
-            if self.frequency >= unit {
-                fixed
-            } else {
-                allowed
-            }
+            if self.frequency >= unit { fixed } else { allowed }
         };
         if (self.frequency >= Frequency::Hour && !matches(&self.hours, cursor.hour()))
             || (self.frequency >= Frequency::Minute && !matches(&self.minutes, cursor.minute()))
@@ -225,9 +201,7 @@ impl Rule {
             .iter()
             .flat_map(|&h| {
                 minutes.iter().flat_map(move |&m| {
-                    seconds
-                        .iter()
-                        .filter_map(move |&s| NaiveTime::from_hms_opt(h as u32, m as u32, s as u32))
+                    seconds.iter().filter_map(move |&s| NaiveTime::from_hms_opt(h as u32, m as u32, s as u32))
                 })
             })
             .collect()
@@ -237,26 +211,15 @@ impl Rule {
         let interval = u32::from(self.interval);
         let date = cursor.date();
         let next = match self.frequency {
-            Frequency::Year => date
-                .with_day(1)?
-                .with_month(1)?
-                .checked_add_months(Months::new(interval * 12))?
-                .and_time(cursor.time()),
-            Frequency::Month => date
-                .with_day(1)?
-                .checked_add_months(Months::new(interval))?
-                .and_time(cursor.time()),
-            Frequency::Week => date
-                .checked_add_days(Days::new(u64::from(
-                    interval * 7 - days_from(date.weekday(), self.week_start),
-                )))?
-                .and_time(cursor.time()),
-            Frequency::Day => date
-                .checked_add_days(Days::new(interval.into()))?
-                .and_time(cursor.time()),
-            Frequency::Hour | Frequency::Minute | Frequency::Second => {
-                self.advance_clock(cursor, empty_day)?
+            Frequency::Year => {
+                date.with_day(1)?.with_month(1)?.checked_add_months(Months::new(interval * 12))?.and_time(cursor.time())
             }
+            Frequency::Month => date.with_day(1)?.checked_add_months(Months::new(interval))?.and_time(cursor.time()),
+            Frequency::Week => date
+                .checked_add_days(Days::new(u64::from(interval * 7 - days_from(date.weekday(), self.week_start))))?
+                .and_time(cursor.time()),
+            Frequency::Day => date.checked_add_days(Days::new(interval.into()))?.and_time(cursor.time()),
+            Frequency::Hour | Frequency::Minute | Frequency::Second => self.advance_clock(cursor, empty_day)?,
         };
         (next.year() <= 10_000).then_some(next)
     }
@@ -270,17 +233,8 @@ impl Rule {
         };
         let mut clock = [cursor.hour(), cursor.minute(), cursor.second()];
         let mut days = 0;
-        self.move_clock(
-            &mut clock,
-            &mut days,
-            field,
-            self.interval.into(),
-            empty_day,
-        )?;
-        cursor
-            .date()
-            .checked_add_days(Days::new(days))?
-            .and_hms_opt(clock[0], clock[1], clock[2])
+        self.move_clock(&mut clock, &mut days, field, self.interval.into(), empty_day)?;
+        cursor.date().checked_add_days(Days::new(days))?.and_hms_opt(clock[0], clock[1], clock[2])
     }
 
     // Resolve filters at each carry, so a seconds rule crossing a minute advances through
@@ -298,11 +252,7 @@ impl Rule {
         let filters = [&self.hours, &self.minutes, &self.seconds];
         let mut step = stride;
         if empty_day {
-            let now: u32 = clock[..=field]
-                .iter()
-                .zip(SECONDS)
-                .map(|(value, seconds)| value * seconds)
-                .sum();
+            let now: u32 = clock[..=field].iter().zip(SECONDS).map(|(value, seconds)| value * seconds).sum();
             step += ((86_399 - now) / SECONDS[field] / stride) * stride;
         }
         for _ in 0..86_400 / SECONDS[field] {
@@ -316,11 +266,7 @@ impl Rule {
                     self.move_clock(clock, days, field - 1, carry, empty_day)?;
                 }
             }
-            if filters[..=field]
-                .iter()
-                .zip(clock.iter())
-                .all(|(filter, &value)| matches(filter, value))
-            {
+            if filters[..=field].iter().zip(clock.iter()).all(|(filter, &value)| matches(filter, value)) {
                 return Some(());
             }
             step = stride;
@@ -334,9 +280,7 @@ fn local_candidate(zone: &Zone, local: NaiveDateTime) -> Option<DateTime<Utc>> {
         // The previous iterator counts from local midnight when the requested wall time is
         // ambiguous or missing. A DTSTART itself still has to map to a unique instant.
         let midnight = local.date().and_hms_opt(0, 0, 0)?;
-        zone.local_to_utc(midnight)
-            .single()?
-            .checked_add_signed(local - midnight)
+        zone.local_to_utc(midnight).single()?.checked_add_signed(local - midnight)
     })
 }
 
@@ -354,17 +298,11 @@ fn days_from(day: Weekday, start: Weekday) -> u32 {
 
 fn month_days(date: NaiveDate) -> u32 {
     let first = date.with_day(1).expect("first of month");
-    first
-        .checked_add_months(Months::new(1))
-        .map_or(31, |next| (next - first).num_days() as u32)
+    first.checked_add_months(Months::new(1)).map_or(31, |next| (next - first).num_days() as u32)
 }
 
 fn year_days(year: i32) -> u32 {
-    if NaiveDate::from_ymd_opt(year, 2, 29).is_some() {
-        366
-    } else {
-        365
-    }
+    if NaiveDate::from_ymd_opt(year, 2, 29).is_some() { 366 } else { 365 }
 }
 
 fn first_week(year: i32, start: Weekday) -> NaiveDate {
@@ -377,8 +315,7 @@ fn matches_week(weeks: &[i32], start: Weekday, date: NaiveDate) -> bool {
     let first = first_week(year, start);
     let next = first_week(year + 1, start);
     if date < first {
-        return weeks.contains(&-1)
-            || weeks.contains(&(((first - first_week(year - 1, start)).num_days() / 7) as i32));
+        return weeks.contains(&-1) || weeks.contains(&(((first - first_week(year - 1, start)).num_days() / 7) as i32));
     }
     if date >= next {
         return weeks.contains(&1);
@@ -395,10 +332,7 @@ mod tests {
         let text = format!("DTSTART;TZID={name}:{start}\nRRULE:{rule}");
         let reference = text.parse::<::rrule::RRuleSet>();
         let start = NaiveDateTime::parse_from_str(start, "%Y%m%dT%H%M%S").unwrap();
-        let ours = zone
-            .local_to_utc(start)
-            .single()
-            .and_then(|utc| Some((utc, Rule::parse(rule, start, utc)?)));
+        let ours = zone.local_to_utc(start).single().and_then(|utc| Some((utc, Rule::parse(rule, start, utc)?)));
         match (reference, ours) {
             (Ok(reference), Some((utc, rule))) => {
                 let mut got = Vec::new();
@@ -406,19 +340,13 @@ mod tests {
                     got.push(date);
                     got.len() == 32
                 });
-                let expected: Vec<_> = (&reference.limit())
-                    .into_iter()
-                    .take(32)
-                    .map(|date| date.to_utc())
-                    .collect();
+                let expected: Vec<_> = (&reference.limit()).into_iter().take(32).map(|date| date.to_utc()).collect();
                 assert_eq!(got, expected, "{text}");
             }
             (Err(_), None) => {}
-            (reference, ours) => panic!(
-                "{text}: reference accepted={}, ours accepted={}",
-                reference.is_ok(),
-                ours.is_some()
-            ),
+            (reference, ours) => {
+                panic!("{text}: reference accepted={}, ours accepted={}", reference.is_ok(), ours.is_some())
+            }
         }
     }
 
@@ -426,45 +354,18 @@ mod tests {
     fn calendar_rules_match_the_reference() {
         let utc = Zone::test_rule("UTC0");
         for (start, rule) in [
-            (
-                "20240228T152030",
-                "FREQ=YEARLY;BYMONTH=2,4,9;BYMONTHDAY=-2,-1,1;BYHOUR=8,12;BYSETPOS=-1,1",
-            ),
-            (
-                "20240228T152030",
-                "FREQ=YEARLY;BYYEARDAY=-1,60,224;INTERVAL=3",
-            ),
-            (
-                "20261229T152030",
-                "FREQ=YEARLY;BYWEEKNO=1,-1;BYDAY=MO,SU;WKST=SU",
-            ),
+            ("20240228T152030", "FREQ=YEARLY;BYMONTH=2,4,9;BYMONTHDAY=-2,-1,1;BYHOUR=8,12;BYSETPOS=-1,1"),
+            ("20240228T152030", "FREQ=YEARLY;BYYEARDAY=-1,60,224;INTERVAL=3"),
+            ("20261229T152030", "FREQ=YEARLY;BYWEEKNO=1,-1;BYDAY=MO,SU;WKST=SU"),
             ("20260202T152030", "FREQ=YEARLY;BYDAY=2MO,-1SU"),
             ("20260202T152030", "FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3,10"),
             ("20260131T152030", "FREQ=MONTHLY"),
-            (
-                "20260131T152030",
-                "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=10",
-            ),
-            (
-                "20260204T152030",
-                "FREQ=WEEKLY;BYDAY=MO,SA,SU;WKST=SU;INTERVAL=2;BYMINUTE=0,14",
-            ),
-            (
-                "20260204T152030",
-                "FREQ=DAILY;BYMONTH=2;BYHOUR=7,14;BYMINUTE=13;BYSECOND=4,8;UNTIL=20260207T071308Z",
-            ),
-            (
-                "20260204T152030",
-                "FREQ=HOURLY;INTERVAL=5;BYHOUR=1,2,3;BYMINUTE=20,50;BYSECOND=18",
-            ),
-            (
-                "20260204T152030",
-                "FREQ=MINUTELY;INTERVAL=7;BYHOUR=0,8,16;BYSECOND=0,30",
-            ),
-            (
-                "20260204T152030",
-                "FREQ=SECONDLY;INTERVAL=13;BYMINUTE=10,25;BYSECOND=10,42",
-            ),
+            ("20260131T152030", "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;COUNT=10"),
+            ("20260204T152030", "FREQ=WEEKLY;BYDAY=MO,SA,SU;WKST=SU;INTERVAL=2;BYMINUTE=0,14"),
+            ("20260204T152030", "FREQ=DAILY;BYMONTH=2;BYHOUR=7,14;BYMINUTE=13;BYSECOND=4,8;UNTIL=20260207T071308Z"),
+            ("20260204T152030", "FREQ=HOURLY;INTERVAL=5;BYHOUR=1,2,3;BYMINUTE=20,50;BYSECOND=18"),
+            ("20260204T152030", "FREQ=MINUTELY;INTERVAL=7;BYHOUR=0,8,16;BYSECOND=0,30"),
+            ("20260204T152030", "FREQ=SECONDLY;INTERVAL=13;BYMINUTE=10,25;BYSECOND=10,42"),
             ("20260204T152030", "FREQ=DAILY;COUNT=0"),
             ("20260204T152030", "FREQ=DAILY;INTERVAL=0"),
             ("20260204T152030", "freq=DAILY;interval=3;BYWEEKDAY=MO;"),
@@ -480,16 +381,8 @@ mod tests {
     #[test]
     fn rules_cross_daylight_gaps_and_overlaps_like_the_reference() {
         for (name, footer, dates) in [
-            (
-                "America/New_York",
-                "EST5EDT,M3.2.0,M11.1.0",
-                ["20260307", "20261031", "20260308"],
-            ),
-            (
-                "Europe/Berlin",
-                "CET-1CEST,M3.5.0,M10.5.0/3",
-                ["20260328", "20261024", "20260329"],
-            ),
+            ("America/New_York", "EST5EDT,M3.2.0,M11.1.0", ["20260307", "20261031", "20260308"]),
+            ("Europe/Berlin", "CET-1CEST,M3.5.0,M10.5.0/3", ["20260328", "20261024", "20260329"]),
         ] {
             let zone = Zone::test_rule(footer);
             for date in dates {
@@ -508,18 +401,66 @@ mod tests {
     fn boundary_values_match_the_reference_at_every_frequency() {
         let utc = Zone::test_rule("UTC0");
         let parts = [
-            "BYDAY=0MO", "BYDAY=+1MO", "BYDAY=-0MO", "BYDAY=99999MO", "BYDAY=XMO", "BYDAY=mo,2tu",
-            "BYDAY=5FR", "BYDAY=-4FR", "BYDAY=6FR", "BYDAY=-5FR", "BYDAY=53MO", "BYDAY=-52MO",
-            "BYDAY=54MO", "BYDAY=-53MO", "BYDAY=8SU", "BYDAY=-7SU", "BYDAY=9SU", "BYDAY=-8SU",
-            "BYDAY=4TH", "BYDAY=-3TH", "BYDAY=10SA", "BYDAY=-9SA", "BYDAY=",
-            "BYMONTHDAY=0", "BYMONTHDAY=31", "BYMONTHDAY=-31", "BYMONTHDAY=32", "BYMONTHDAY=-32",
-            "BYMONTHDAY=-1", "BYMONTHDAY=1,-1", "BYMONTHDAY=-28,-29", "BYMONTHDAY=0,-2",
-            "BYYEARDAY=0", "BYYEARDAY=366", "BYYEARDAY=-366", "BYYEARDAY=367",
-            "BYWEEKNO=0", "BYWEEKNO=53", "BYWEEKNO=-53", "BYWEEKNO=54",
-            "BYMONTH=0", "BYMONTH=12", "BYMONTH=13",
-            "BYHOUR=23", "BYHOUR=24", "BYMINUTE=59", "BYMINUTE=60", "BYSECOND=59", "BYSECOND=60",
-            "BYSETPOS=0", "BYSETPOS=1", "BYSETPOS=-1", "BYSETPOS=366", "BYSETPOS=-366", "BYSETPOS=367",
-            "WKST=SU", "WKST=su", "WKST=XX", "INTERVAL=1", "COUNT=1",
+            "BYDAY=0MO",
+            "BYDAY=+1MO",
+            "BYDAY=-0MO",
+            "BYDAY=99999MO",
+            "BYDAY=XMO",
+            "BYDAY=mo,2tu",
+            "BYDAY=5FR",
+            "BYDAY=-4FR",
+            "BYDAY=6FR",
+            "BYDAY=-5FR",
+            "BYDAY=53MO",
+            "BYDAY=-52MO",
+            "BYDAY=54MO",
+            "BYDAY=-53MO",
+            "BYDAY=8SU",
+            "BYDAY=-7SU",
+            "BYDAY=9SU",
+            "BYDAY=-8SU",
+            "BYDAY=4TH",
+            "BYDAY=-3TH",
+            "BYDAY=10SA",
+            "BYDAY=-9SA",
+            "BYDAY=",
+            "BYMONTHDAY=0",
+            "BYMONTHDAY=31",
+            "BYMONTHDAY=-31",
+            "BYMONTHDAY=32",
+            "BYMONTHDAY=-32",
+            "BYMONTHDAY=-1",
+            "BYMONTHDAY=1,-1",
+            "BYMONTHDAY=-28,-29",
+            "BYMONTHDAY=0,-2",
+            "BYYEARDAY=0",
+            "BYYEARDAY=366",
+            "BYYEARDAY=-366",
+            "BYYEARDAY=367",
+            "BYWEEKNO=0",
+            "BYWEEKNO=53",
+            "BYWEEKNO=-53",
+            "BYWEEKNO=54",
+            "BYMONTH=0",
+            "BYMONTH=12",
+            "BYMONTH=13",
+            "BYHOUR=23",
+            "BYHOUR=24",
+            "BYMINUTE=59",
+            "BYMINUTE=60",
+            "BYSECOND=59",
+            "BYSECOND=60",
+            "BYSETPOS=0",
+            "BYSETPOS=1",
+            "BYSETPOS=-1",
+            "BYSETPOS=366",
+            "BYSETPOS=-366",
+            "BYSETPOS=367",
+            "WKST=SU",
+            "WKST=su",
+            "WKST=XX",
+            "INTERVAL=1",
+            "COUNT=1",
         ];
         let mut differing = Vec::new();
         for frequency in ["YEARLY", "MONTHLY", "WEEKLY", "DAILY", "HOURLY", "MINUTELY"] {
@@ -560,40 +501,20 @@ mod tests {
                 let weekday = weekdays[draw(7) as usize];
                 let wkst = weekdays[draw(7) as usize];
                 let spec = match draw(11) {
-                    0 => format!(
-                        "FREQ=YEARLY;BYMONTH={month};BYDAY=-{n}{weekday}",
-                        n = 1 + draw(4)
-                    ),
-                    1 => format!(
-                        "FREQ=YEARLY;BYWEEKNO={week},-1;BYDAY={weekday};WKST={wkst}",
-                        week = 1 + draw(52)
-                    ),
-                    2 => format!(
-                        "FREQ=YEARLY;BYYEARDAY={first},-{last}",
-                        first = 1 + draw(366),
-                        last = 1 + draw(366)
-                    ),
-                    3 => format!(
-                        "FREQ=MONTHLY;BYMONTHDAY={day},-1;BYSETPOS={pos};BYHOUR=6,18",
-                        pos = 1 + draw(2)
-                    ),
+                    0 => format!("FREQ=YEARLY;BYMONTH={month};BYDAY=-{n}{weekday}", n = 1 + draw(4)),
+                    1 => format!("FREQ=YEARLY;BYWEEKNO={week},-1;BYDAY={weekday};WKST={wkst}", week = 1 + draw(52)),
+                    2 => format!("FREQ=YEARLY;BYYEARDAY={first},-{last}", first = 1 + draw(366), last = 1 + draw(366)),
+                    3 => format!("FREQ=MONTHLY;BYMONTHDAY={day},-1;BYSETPOS={pos};BYHOUR=6,18", pos = 1 + draw(2)),
                     4 => format!("FREQ=MONTHLY;BYDAY={weekday};BYSETPOS=-1;BYMINUTE=19,41"),
                     5 => format!("FREQ=WEEKLY;WKST={wkst};BYDAY={weekday},WE;BYHOUR={hour},3"),
-                    6 => format!(
-                        "FREQ=DAILY;BYHOUR={hour};BYMINUTE=10,20,30;BYSECOND=3,33;BYSETPOS=-1,2"
-                    ),
+                    6 => format!("FREQ=DAILY;BYHOUR={hour};BYMINUTE=10,20,30;BYSECOND=3,33;BYSETPOS=-1,2"),
                     7 => format!("FREQ=HOURLY;BYHOUR={hour},0;BYMINUTE=10,45"),
                     8 => format!("FREQ=MINUTELY;BYHOUR={hour},12;BYMINUTE=10,30,42;BYSECOND=10,20"),
                     9 => "FREQ=SECONDLY;BYMINUTE=31,36;BYSECOND=17,38".into(),
                     _ => format!("FREQ=DAILY;UNTIL={year2}0101T123456Z", year2 = year + 1),
                 };
                 let start = format!("{year}{month:02}{day:02}T{hour:02}1709");
-                compare(
-                    &start,
-                    &format!("{spec};INTERVAL={interval};COUNT={count}"),
-                    name,
-                    &zone,
-                );
+                compare(&start, &format!("{spec};INTERVAL={interval};COUNT={count}"), name, &zone);
             }
         }
     }

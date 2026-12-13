@@ -99,16 +99,9 @@ pub enum NetworkCaptureInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum PacketDecodeSource {
-    Raw {
-        raw_base64: String,
-    },
-    File {
-        packet_file: FileTarget,
-    },
-    Capture {
-        capture_file: FileTarget,
-        index: u64,
-    },
+    Raw { raw_base64: String },
+    File { packet_file: FileTarget },
+    Capture { capture_file: FileTarget, index: u64 },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, untagged)]
@@ -229,21 +222,13 @@ impl<'de> Deserialize<'de> for NetworkPacketInput {
         }
 
         Ok(match Wire::deserialize(deserializer)? {
-            Wire::Decode {
-                raw_base64,
-                packet_file,
-                capture_file,
-                index,
-            } => {
+            Wire::Decode { raw_base64, packet_file, capture_file, index } => {
                 let source = match (raw_base64, packet_file, capture_file, index) {
                     (Some(raw_base64), None, None, None) => PacketDecodeSource::Raw { raw_base64 },
-                    (None, Some(packet_file), None, None) => {
-                        PacketDecodeSource::File { packet_file }
+                    (None, Some(packet_file), None, None) => PacketDecodeSource::File { packet_file },
+                    (None, None, Some(capture_file), Some(index)) => {
+                        PacketDecodeSource::Capture { capture_file, index }
                     }
-                    (None, None, Some(capture_file), Some(index)) => PacketDecodeSource::Capture {
-                        capture_file,
-                        index,
-                    },
                     _ => {
                         return Err(de::Error::custom(
                             "network.packet decode requires exactly one of raw_base64, packet_file or capture_file with index",
@@ -252,28 +237,12 @@ impl<'de> Deserialize<'de> for NetworkPacketInput {
                 };
                 Self::Decode { source }
             }
-            Wire::Build {
-                ethernet,
-                network,
-                transport,
-                payload_base64,
-            } => Self::Build {
-                ethernet,
-                network,
-                transport,
-                payload_base64,
-            },
-            Wire::Inject {
-                interface,
-                packet,
-                count,
-                interval_ms,
-            } => Self::Inject {
-                interface,
-                packet,
-                count,
-                interval_ms,
-            },
+            Wire::Build { ethernet, network, transport, payload_base64 } => {
+                Self::Build { ethernet, network, transport, payload_base64 }
+            }
+            Wire::Inject { interface, packet, count, interval_ms } => {
+                Self::Inject { interface, packet, count, interval_ms }
+            }
         })
     }
 }

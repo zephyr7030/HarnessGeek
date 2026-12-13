@@ -19,9 +19,7 @@ fn main() {
 
     fn send(stream: &mut UnixStream, value: &Value) {
         let body = serde_json::to_vec(value).unwrap();
-        stream
-            .write_all(&(body.len() as u32).to_be_bytes())
-            .unwrap();
+        stream.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
         stream.write_all(&body).unwrap();
     }
     fn receive(stream: &mut UnixStream) -> Value {
@@ -43,17 +41,10 @@ fn main() {
                         .and_then(|number| number.parse::<usize>().ok())
                         .and_then(|number| answers.get(number.wrapping_sub(1))),
                 };
-                *value = answer
-                    .and_then(|answer| answer.pointer(pointer))
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                *value = answer.and_then(|answer| answer.pointer(pointer)).cloned().unwrap_or(Value::Null);
             }
-            Value::Object(object) => object
-                .values_mut()
-                .for_each(|child| substitute(child, id, answers)),
-            Value::Array(values) => values
-                .iter_mut()
-                .for_each(|child| substitute(child, id, answers)),
+            Value::Object(object) => object.values_mut().for_each(|child| substitute(child, id, answers)),
+            Value::Array(values) => values.iter_mut().for_each(|child| substitute(child, id, answers)),
             _ => {}
         }
     }
@@ -62,28 +53,19 @@ fn main() {
     let [_, socket, package, script] = arguments.as_slice() else {
         panic!("usage: link_probe <socket name> <package> <script.jsonl>");
     };
-    let listener =
-        UnixListener::bind_addr(&SocketAddr::from_abstract_name(socket).unwrap()).unwrap();
+    let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(socket).unwrap()).unwrap();
     // As the App does: a connection to the supervisor's wake socket starts a sleeping daemon.
-    let _wake = UnixStream::connect_addr(
-        &SocketAddr::from_abstract_name(format!("{socket}.wake")).unwrap(),
-    );
+    let _wake = UnixStream::connect_addr(&SocketAddr::from_abstract_name(format!("{socket}.wake")).unwrap());
     eprintln!("probe: waiting for the daemon on @{socket}");
     let (mut stream, _) = listener.accept().unwrap();
     let hello = receive(&mut stream);
     println!("<< {hello}");
-    send(
-        &mut stream,
-        &json!({"protocol_version": 1, "role": "frontend", "package": package}),
-    );
+    send(&mut stream, &json!({"protocol_version": 1, "role": "frontend", "package": package}));
     let mut next_id = 0_u64;
     // The daemon answers the link before its Runtime has started.
     for _ in 0..300 {
         next_id += 1;
-        send(
-            &mut stream,
-            &json!({"kind": "request", "id": next_id, "operation": "status", "payload": {}}),
-        );
+        send(&mut stream, &json!({"kind": "request", "id": next_id, "operation": "status", "payload": {}}));
         let started = loop {
             let frame = receive(&mut stream);
             if frame["kind"] == "response" && frame["id"] == next_id {
@@ -106,14 +88,10 @@ fn main() {
         let mut step: Value = serde_json::from_str(&line).unwrap();
         substitute(&mut step, &session, &answers);
         next_id += 1;
-        let request = json!({"kind": "request", "id": next_id, "operation": step["operation"], "payload": step["payload"]});
+        let request =
+            json!({"kind": "request", "id": next_id, "operation": step["operation"], "payload": step["payload"]});
         let mut shown = request.clone();
-        for provider in shown
-            .pointer_mut("/payload/providers")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
+        for provider in shown.pointer_mut("/payload/providers").and_then(Value::as_array_mut).into_iter().flatten() {
             if provider.get("api_key").is_some() {
                 provider["api_key"] = json!("<redacted>");
             }
@@ -144,13 +122,7 @@ fn main() {
             println!(
                 "<< {}",
                 if shown.len() > 1500 && frame["kind"] != "response" {
-                    format!(
-                        "{}…",
-                        &shown[..shown
-                            .char_indices()
-                            .nth(1500)
-                            .map_or(shown.len(), |(index, _)| index)]
-                    )
+                    format!("{}…", &shown[..shown.char_indices().nth(1500).map_or(shown.len(), |(index, _)| index)])
                 } else {
                     shown
                 }
@@ -162,9 +134,7 @@ fn main() {
                     session = id.to_owned();
                 }
             }
-            if frame["kind"] == "event"
-                && frame["event"] == "record"
-                && frame["payload"]["body"]["kind"] == "turn_end"
+            if frame["kind"] == "event" && frame["event"] == "record" && frame["payload"]["body"]["kind"] == "turn_end"
             {
                 turn_ended = true;
             }

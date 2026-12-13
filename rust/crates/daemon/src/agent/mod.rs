@@ -18,9 +18,9 @@ pub(crate) use state::{Agent, AgentEvents, DeviceFacts, TurnDeviceFacts};
 pub(crate) mod backend;
 #[cfg(any(unix, test))]
 mod images;
+pub mod message;
 pub mod prompt;
 pub mod provider;
-pub mod message;
 pub mod records;
 pub mod runner;
 #[cfg(any(unix, test))]

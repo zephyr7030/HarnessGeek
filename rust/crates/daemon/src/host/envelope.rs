@@ -14,11 +14,7 @@ impl Serialize for ProtocolVersion {
 impl<'de> Deserialize<'de> for ProtocolVersion {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = u32::deserialize(d)?;
-        if v == PUBLIC_PROTOCOL_VERSION {
-            Ok(Self)
-        } else {
-            Err(de::Error::custom("protocol_version must be 1"))
-        }
+        if v == PUBLIC_PROTOCOL_VERSION { Ok(Self) } else { Err(de::Error::custom("protocol_version must be 1")) }
     }
 }
 
@@ -44,11 +40,7 @@ pub struct ToolInput {
 #[serde(deny_unknown_fields, tag = "outcome")]
 pub enum PublicResponse<T> {
     #[serde(rename = "success")]
-    Success {
-        protocol_version: ProtocolVersion,
-        request_id: UuidV4,
-        result: T,
-    },
+    Success { protocol_version: ProtocolVersion, request_id: UuidV4, result: T },
     #[serde(rename = "error")]
     Error {
         protocol_version: ProtocolVersion,
@@ -59,17 +51,9 @@ pub enum PublicResponse<T> {
 }
 impl<T> PublicResponse<T> {
     pub fn success(request_id: UuidV4, result: T) -> Self {
-        Self::Success {
-            protocol_version: ProtocolVersion,
-            request_id,
-            result,
-        }
+        Self::Success { protocol_version: ProtocolVersion, request_id, result }
     }
     pub fn error(request_id: Option<UuidV4>, error: PublicError) -> Self {
-        Self::Error {
-            protocol_version: ProtocolVersion,
-            request_id,
-            error,
-        }
+        Self::Error { protocol_version: ProtocolVersion, request_id, error }
     }
 }

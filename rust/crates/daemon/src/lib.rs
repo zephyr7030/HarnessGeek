@@ -33,11 +33,7 @@ pub const VERSION_CODE: u64 = parse_version_part(env!("CARGO_PKG_VERSION_MAJOR")
 
 #[cfg(unix)]
 const fn build_identity() -> ModuleIdentity {
-    if cfg!(feature = "debug-module") {
-        ModuleIdentity::debug()
-    } else {
-        ModuleIdentity::stable()
-    }
+    if cfg!(feature = "debug-module") { ModuleIdentity::debug() } else { ModuleIdentity::stable() }
 }
 
 /// The answer to one frontend request, made by `answer`. A request whose handler panics is still
@@ -58,10 +54,7 @@ const fn parse_version_part(part: &str) -> u64 {
     let mut value = 0_u64;
     let mut index = 0;
     while index < bytes.len() {
-        assert!(
-            bytes[index].is_ascii_digit(),
-            "version part is not a number"
-        );
+        assert!(bytes[index].is_ascii_digit(), "version part is not a number");
         value = value * 10 + (bytes[index] - b'0') as u64;
         index += 1;
     }
@@ -117,11 +110,7 @@ pub fn reprobe_families(
 ) -> [bool; 3] {
     HelperFamily::ALL.map(|family| {
         let succeeded = current[family.index()];
-        if denied(family) || (retry_failed && !succeeded) {
-            probe(family)
-        } else {
-            succeeded
-        }
+        if denied(family) || (retry_failed && !succeeded) { probe(family) } else { succeeded }
     })
 }
 
@@ -148,11 +137,7 @@ pub fn helper_family_facts(
         };
         HelperFamilyFact {
             family,
-            state: if reason.is_none() {
-                CapabilityState::Available
-            } else {
-                CapabilityState::Unavailable
-            },
+            state: if reason.is_none() { CapabilityState::Available } else { CapabilityState::Unavailable },
             reason,
         }
     })
@@ -171,19 +156,10 @@ pub struct ModuleObservation {
 }
 
 impl ModuleObservation {
-    pub fn readiness(
-        &self,
-        identity: &ModuleIdentity,
-        expected_version_code: u64,
-    ) -> Result<(), ToolError> {
+    pub fn readiness(&self, identity: &ModuleIdentity, expected_version_code: u64) -> Result<(), ToolError> {
         self.presence(identity)?;
-        if self.module_version_code != expected_version_code
-            || self.daemon_version_code != expected_version_code
-        {
-            return Err(ToolError::new(
-                ErrorCode::ProtocolIncompatible,
-                "Magisk backend version is incompatible",
-            ));
+        if self.module_version_code != expected_version_code || self.daemon_version_code != expected_version_code {
+            return Err(ToolError::new(ErrorCode::ProtocolIncompatible, "Magisk backend version is incompatible"));
         }
         Ok(())
     }
@@ -193,10 +169,7 @@ impl ModuleObservation {
     /// installed while the daemon runs applies after the reboot.
     pub fn presence(&self, identity: &ModuleIdentity) -> Result<(), ToolError> {
         if self.stable_present && self.debug_present {
-            return Err(ToolError::new(
-                ErrorCode::CapabilityUnavailable,
-                "stable and debug modules conflict",
-            ));
+            return Err(ToolError::new(ErrorCode::CapabilityUnavailable, "stable and debug modules conflict"));
         }
         let present = if identity.module_id == ModuleIdentity::stable().module_id {
             self.stable_present
@@ -204,10 +177,7 @@ impl ModuleObservation {
             self.debug_present
         };
         if !present || !self.enabled {
-            return Err(ToolError::new(
-                ErrorCode::CapabilityUnavailable,
-                "Magisk backend is not ready",
-            ));
+            return Err(ToolError::new(ErrorCode::CapabilityUnavailable, "Magisk backend is not ready"));
         }
         Ok(())
     }
@@ -226,9 +196,10 @@ impl SourceGeneration {
     }
 
     pub fn advance(&mut self) -> Result<u64, ToolError> {
-        self.0 = self.0.checked_add(1).ok_or_else(|| {
-            ToolError::new(ErrorCode::ResourceLimit, "capability generation exhausted")
-        })?;
+        self.0 = self
+            .0
+            .checked_add(1)
+            .ok_or_else(|| ToolError::new(ErrorCode::ResourceLimit, "capability generation exhausted"))?;
         Ok(self.0)
     }
 }
@@ -243,9 +214,7 @@ pub struct HelperHello {
 
 /// The module's framework helper jar for this device's API level.
 pub fn framework_jar(module_root: &std::path::Path, sdk_int: u32) -> std::path::PathBuf {
-    module_root
-        .join("framework")
-        .join(format!("harnessgeek-framework-api{sdk_int}.jar"))
+    module_root.join("framework").join(format!("harnessgeek-framework-api{sdk_int}.jar"))
 }
 
 pub struct HelperRegistry {
@@ -257,19 +226,12 @@ pub struct HelperRegistry {
 impl HelperRegistry {
     pub fn new(sdk_int: u32, expected_generation: u64) -> Result<Self, ToolError> {
         if !(33..=37).contains(&sdk_int) {
-            return Err(ToolError::new(
-                ErrorCode::CapabilityUnavailable,
-                "device SDK has no fixed framework helper",
-            ));
+            return Err(ToolError::new(ErrorCode::CapabilityUnavailable, "device SDK has no fixed framework helper"));
         }
         if expected_generation == 0 {
             return Err(ToolError::invalid("invalid framework helper generation"));
         }
-        Ok(Self {
-            sdk_int,
-            expected_generation,
-            generation: None,
-        })
+        Ok(Self { sdk_int, expected_generation, generation: None })
     }
 
     pub fn jar(&self, module_root: &std::path::Path) -> std::path::PathBuf {
@@ -282,21 +244,14 @@ impl HelperRegistry {
             || hello.sdk_int != self.sdk_int
             || hello.helper_generation != self.expected_generation
         {
-            return Err(ToolError::new(
-                ErrorCode::PermissionDenied,
-                "framework helper authentication failed",
-            ));
+            return Err(ToolError::new(ErrorCode::PermissionDenied, "framework helper authentication failed"));
         }
         self.generation = Some(hello.helper_generation);
         Ok(())
     }
 
     pub const fn framework_state(&self) -> CapabilityState {
-        if self.generation.is_some() {
-            CapabilityState::Available
-        } else {
-            CapabilityState::Unavailable
-        }
+        if self.generation.is_some() { CapabilityState::Available } else { CapabilityState::Unavailable }
     }
 
     pub fn disconnected(&mut self) {
@@ -322,15 +277,8 @@ pub fn validate_working_directory(cwd: &std::path::Path) -> Result<(), ToolError
             peer_reason: Some(format!("working directory does not exist: {}", cwd.display())),
         }),
         Err(error) => Err(ToolError {
-            peer_reason: Some(format!(
-                "cannot access working directory {}: {error}",
-                cwd.display()
-            )),
-            ..ToolError::os(
-                ErrorCode::ExecutionFailed,
-                "cannot access working directory",
-                &error,
-            )
+            peer_reason: Some(format!("cannot access working directory {}: {error}", cwd.display())),
+            ..ToolError::os(ErrorCode::ExecutionFailed, "cannot access working directory", &error)
         }),
     }
 }
@@ -352,31 +300,19 @@ mod b7_tests {
         assert!(detail.contains("working directory does not exist:"), "{detail}");
         assert!(detail.contains(&missing.display().to_string()), "{detail}");
 
-        let base = std::env::temp_dir().join(format!(
-            "harnessgeek-b7-file-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("harnessgeek-b7-file-{}", std::process::id()));
         std::fs::write(&base, b"x").unwrap();
         let file_err = validate_working_directory(&PathBuf::from(&base)).unwrap_err();
         let _ = std::fs::remove_file(&base);
         assert_eq!(file_err.code, ErrorCode::InvalidArgument);
-        assert!(
-            file_err
-                .peer_reason
-                .as_deref()
-                .unwrap_or_default()
-                .contains(&base.display().to_string())
-        );
+        assert!(file_err.peer_reason.as_deref().unwrap_or_default().contains(&base.display().to_string()));
 
         assert!(validate_working_directory(&std::env::temp_dir()).is_ok());
     }
 }
 
 /// Explains a helper `NOT_FOUND` on `android.launch` by naming the missing package or component.
-pub fn explain_launch_error(
-    input: &crate::tools::android_types::AndroidLaunchInput,
-    error: ToolError,
-) -> ToolError {
+pub fn explain_launch_error(input: &crate::tools::android_types::AndroidLaunchInput, error: ToolError) -> ToolError {
     if error.code != ErrorCode::NotFound {
         return error;
     }
@@ -387,29 +323,18 @@ pub fn explain_launch_error(
             os_error: error.os_error,
             peer_reason: Some(format!("package is not installed: {package_name}")),
         },
-        crate::tools::android_types::AndroidLaunchInput::Component {
-            package_name,
-            class_name,
-        } => ToolError {
+        crate::tools::android_types::AndroidLaunchInput::Component { package_name, class_name } => ToolError {
             code: ErrorCode::NotFound,
             reason: "package or activity is not installed",
             os_error: error.os_error,
-            peer_reason: Some(format!(
-                "package or activity is not installed: {package_name}/{class_name}"
-            )),
+            peer_reason: Some(format!("package or activity is not installed: {package_name}/{class_name}")),
         },
     }
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) fn timestamp_ms(
-    due: std::time::SystemTime,
-    interval: std::time::Duration,
-) -> Option<i64> {
-    let nanos = due
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
+pub(crate) fn timestamp_ms(due: std::time::SystemTime, interval: std::time::Duration) -> Option<i64> {
+    let nanos = due.duration_since(std::time::SystemTime::UNIX_EPOCH).ok()?.as_nanos();
     i64::try_from(nanos.div_ceil(interval.as_nanos()) * interval.as_millis()).ok()
 }
 
@@ -417,10 +342,7 @@ pub(crate) fn timestamp_ms(
 /// such as screenshot/output expiry belongs here; the idle-exit grace wait stays inside daemon
 /// so the wake alarm never wakes a sleeping phone just to let daemon exit (V4).
 #[cfg_attr(not(unix), allow(dead_code))]
-pub(crate) fn maintenance_due_ms(
-    expiry: Option<std::time::SystemTime>,
-    alarm_available: bool,
-) -> Option<i64> {
+pub(crate) fn maintenance_due_ms(expiry: Option<std::time::SystemTime>, alarm_available: bool) -> Option<i64> {
     if !alarm_available {
         return None;
     }
@@ -444,25 +366,20 @@ mod v4_tests {
 #[cfg(test)]
 mod b8_tests {
     use super::explain_launch_error;
-    use crate::tools::android_types::AndroidLaunchInput;
     use crate::error::ErrorCode;
     use crate::error::ToolError;
+    use crate::tools::android_types::AndroidLaunchInput;
 
     #[test]
     fn b8_missing_package_launch_reports_uninstalled_and_package_name() {
         let generic = ToolError::new(ErrorCode::NotFound, "framework helper operation failed");
         let pkg = explain_launch_error(
-            &AndroidLaunchInput::Package {
-                package_name: "com.example.missing".to_owned(),
-            },
+            &AndroidLaunchInput::Package { package_name: "com.example.missing".to_owned() },
             generic.clone(),
         );
         assert_eq!(pkg.code, ErrorCode::NotFound);
         assert!(pkg.reason.contains("not installed"), "{}", pkg.reason);
-        assert_eq!(
-            pkg.peer_reason.as_deref(),
-            Some("package is not installed: com.example.missing")
-        );
+        assert_eq!(pkg.peer_reason.as_deref(), Some("package is not installed: com.example.missing"));
 
         let comp = explain_launch_error(
             &AndroidLaunchInput::Component {
@@ -472,17 +389,10 @@ mod b8_tests {
             generic,
         );
         assert_eq!(comp.code, ErrorCode::NotFound);
-        assert!(
-            comp.peer_reason
-                .as_deref()
-                .unwrap_or_default()
-                .contains("com.example.missing/.MainActivity")
-        );
+        assert!(comp.peer_reason.as_deref().unwrap_or_default().contains("com.example.missing/.MainActivity"));
 
         let denied = explain_launch_error(
-            &AndroidLaunchInput::Package {
-                package_name: "com.example.denied".to_owned(),
-            },
+            &AndroidLaunchInput::Package { package_name: "com.example.denied".to_owned() },
             ToolError::new(ErrorCode::PermissionDenied, "framework helper operation failed"),
         );
         assert_eq!(denied.code, ErrorCode::PermissionDenied);

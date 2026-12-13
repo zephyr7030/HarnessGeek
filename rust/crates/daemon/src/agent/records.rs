@@ -70,7 +70,9 @@ pub enum RecordBody {
         last_seq: u64,
     },
     /// Records after `to_seq` (up to this one) no longer count; they stay in the file.
-    Rewind { to_seq: u64 },
+    Rewind {
+        to_seq: u64,
+    },
     TurnEnd {
         status: TurnEndStatus,
         #[serde(default, skip_serializing_if = "Option::is_none")]

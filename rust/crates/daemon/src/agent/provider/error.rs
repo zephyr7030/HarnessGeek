@@ -106,14 +106,7 @@ pub(super) fn classify(status: Option<u16>, code: &str, message: &str) -> Failur
     let code = code.to_ascii_lowercase();
     let text = format!("{code} {}", message.to_lowercase());
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    let rate_limited = has(&[
-        "rate limit",
-        "rate_limit",
-        "too many requests",
-        "per minute",
-        "tpm",
-        "rpm",
-    ]);
+    let rate_limited = has(&["rate limit", "rate_limit", "too many requests", "per minute", "tpm", "rpm"]);
     if !rate_limited
         && (status == Some(413)
             || has(&[
@@ -150,23 +143,11 @@ pub(super) fn classify(status: Option<u16>, code: &str, message: &str) -> Failur
         return Failure::Quota;
     }
     if matches!(status, Some(401 | 403))
-        || has(&[
-            "invalid_api_key",
-            "authentication_error",
-            "permission_error",
-            "invalid api key",
-            "incorrect api key",
-        ])
+        || has(&["invalid_api_key", "authentication_error", "permission_error", "invalid api key", "incorrect api key"])
     {
         return Failure::Auth;
     }
-    if has(&[
-        "content_filter",
-        "content_policy",
-        "content management policy",
-        "safety",
-        "data_inspection_failed",
-    ]) {
+    if has(&["content_filter", "content_policy", "content management policy", "safety", "data_inspection_failed"]) {
         return Failure::ContentFilter;
     }
     if code == "model_not_found" || (status == Some(404) && text.contains("model")) {
@@ -180,14 +161,7 @@ pub(super) fn classify(status: Option<u16>, code: &str, message: &str) -> Failur
         Some(409) => Failure::Unknown,
         Some(status) if status == 529 || (500..600).contains(&status) => Failure::Overloaded,
         Some(_) => Failure::InvalidRequest,
-        None if has(&[
-            "overloaded",
-            "server_error",
-            "api_error",
-            "service_unavailable",
-            "internal",
-        ]) =>
-        {
+        None if has(&["overloaded", "server_error", "api_error", "service_unavailable", "internal"]) => {
             Failure::Overloaded
         }
         None if code.contains("invalid_request") => Failure::InvalidRequest,
@@ -234,8 +208,7 @@ pub(super) fn transport(error: &reqwest::Error, partial: Completion) -> Provider
         Failure::Network
     };
     // The URL in the message is the configured base; the key travels in a header.
-    let mut failure =
-        ProviderError::new(failure, format!("model request failed: {chain}"), partial);
+    let mut failure = ProviderError::new(failure, format!("model request failed: {chain}"), partial);
     failure.never_ran = error.is_connect() || unreachable;
     failure
 }
@@ -248,11 +221,8 @@ pub(super) fn from_status(
     reason: &str,
 ) -> ProviderError {
     let failure = classify(Some(status), code, reason);
-    let mut error = ProviderError::new(
-        failure,
-        format!("model API returned {status}: {reason}"),
-        Completion::default(),
-    );
+    let mut error =
+        ProviderError::new(failure, format!("model API returned {status}: {reason}"), Completion::default());
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     match header("x-should-retry") {
         Some("true") => error.retryable = true,
@@ -272,9 +242,7 @@ pub(super) fn from_status(
 fn retry_after(value: &str) -> Option<Duration> {
     let value = value.trim();
     if let Ok(seconds) = value.parse::<f64>() {
-        return (seconds.is_finite() && seconds >= 0.0)
-            .then(|| Duration::try_from_secs_f64(seconds).ok())
-            .flatten();
+        return (seconds.is_finite() && seconds >= 0.0).then(|| Duration::try_from_secs_f64(seconds).ok()).flatten();
     }
     let at = http_date(value)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
@@ -287,18 +255,12 @@ fn http_date(value: &str) -> Option<u64> {
     let [_, day, month, year, time, "GMT"] = parts.as_slice() else {
         return None;
     };
-    let month = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ]
-    .iter()
-    .position(|name| name == month)? as i64
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        .iter()
+        .position(|name| name == month)? as i64
         + 1;
     let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
-    let clock: Vec<i64> = time
-        .split(':')
-        .map(str::parse)
-        .collect::<Result<_, _>>()
-        .ok()?;
+    let clock: Vec<i64> = time.split(':').map(str::parse).collect::<Result<_, _>>().ok()?;
     let [hour, minute, second] = clock.as_slice() else {
         return None;
     };
@@ -318,60 +280,24 @@ mod tests {
 
     #[test]
     fn classes_follow_status_code_and_words() {
+        assert_eq!(classify(Some(429), "", "Rate limit reached"), Failure::RateLimit);
+        assert_eq!(classify(Some(429), "insufficient_quota", "You exceeded your current quota"), Failure::Quota);
         assert_eq!(
-            classify(Some(429), "", "Rate limit reached"),
-            Failure::RateLimit
-        );
-        assert_eq!(
-            classify(
-                Some(429),
-                "insufficient_quota",
-                "You exceeded your current quota"
-            ),
-            Failure::Quota
-        );
-        assert_eq!(
-            classify(
-                Some(400),
-                "",
-                "This model's maximum context length is 128000 tokens"
-            ),
+            classify(Some(400), "", "This model's maximum context length is 128000 tokens"),
             Failure::ContextOverflow
         );
         assert_eq!(
-            classify(
-                Some(400),
-                "invalid_request_error",
-                "prompt is too long: 210000 tokens > 200000 maximum"
-            ),
+            classify(Some(400), "invalid_request_error", "prompt is too long: 210000 tokens > 200000 maximum"),
             Failure::ContextOverflow
         );
-        assert_eq!(
-            classify(Some(429), "", "Rate limit: too many tokens per minute"),
-            Failure::RateLimit
-        );
+        assert_eq!(classify(Some(429), "", "Rate limit: too many tokens per minute"), Failure::RateLimit);
         assert_eq!(classify(Some(401), "", "bad key"), Failure::Auth);
-        assert_eq!(
-            classify(Some(400), "content_filter", "blocked"),
-            Failure::ContentFilter
-        );
-        assert_eq!(
-            classify(Some(404), "", "The model `x` does not exist"),
-            Failure::ModelNotFound
-        );
-        assert_eq!(
-            classify(Some(529), "overloaded_error", "Overloaded"),
-            Failure::Overloaded
-        );
+        assert_eq!(classify(Some(400), "content_filter", "blocked"), Failure::ContentFilter);
+        assert_eq!(classify(Some(404), "", "The model `x` does not exist"), Failure::ModelNotFound);
+        assert_eq!(classify(Some(529), "overloaded_error", "Overloaded"), Failure::Overloaded);
         assert_eq!(classify(Some(503), "", ""), Failure::Overloaded);
-        assert_eq!(
-            classify(Some(422), "", "bad field"),
-            Failure::InvalidRequest
-        );
-        assert_eq!(
-            classify(None, "overloaded_error", "Overloaded"),
-            Failure::Overloaded
-        );
+        assert_eq!(classify(Some(422), "", "bad field"), Failure::InvalidRequest);
+        assert_eq!(classify(None, "overloaded_error", "Overloaded"), Failure::Overloaded);
         assert_eq!(classify(None, "", "something odd"), Failure::Unknown);
         assert_eq!(classify(Some(402), "", "余额不足"), Failure::Quota);
     }
@@ -380,14 +306,8 @@ mod tests {
     fn retry_after_reads_seconds_and_http_dates() {
         assert_eq!(retry_after("7"), Some(Duration::from_secs(7)));
         assert_eq!(retry_after("1.5"), Some(Duration::from_millis(1500)));
-        assert_eq!(
-            http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
-            Some(784_111_777)
-        );
-        assert_eq!(
-            retry_after("Sun, 06 Nov 1994 08:49:37 GMT"),
-            Some(Duration::ZERO)
-        );
+        assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(retry_after("Sun, 06 Nov 1994 08:49:37 GMT"), Some(Duration::ZERO));
         assert_eq!(retry_after("soon"), None);
     }
 

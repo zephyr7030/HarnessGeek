@@ -2,11 +2,15 @@
 
 use crate::agent::catalog::{self, SKILL_FILE, Skill, SkillSource};
 use crate::agent::images::ATTACHMENT_LIMIT_BYTES;
-use base64::Engine;
-use crate::agent::message::{AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName, SKILL_DELETE, SKILL_IMPORT_ABORT, SKILL_IMPORT_APPEND, SKILL_IMPORT_BEGIN, SKILL_IMPORT_FINISH, SKILL_READ, SkillImportChunk, SkillImportTicket};
-use crate::id::UuidV4;
+use crate::agent::message::{
+    AGENT_DELETE, AGENT_READ, AGENT_SAVE, AgentSaveRequest, CatalogDocument, CatalogName, SKILL_DELETE,
+    SKILL_IMPORT_ABORT, SKILL_IMPORT_APPEND, SKILL_IMPORT_BEGIN, SKILL_IMPORT_FINISH, SKILL_READ, SkillImportChunk,
+    SkillImportTicket,
+};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
+use base64::Engine;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{
@@ -54,12 +58,10 @@ impl CatalogWrites {
         let name = || decode::<CatalogName>(payload).map(|input| input.name);
         let ticket = || decode::<SkillImportTicket>(payload).map(|input| input.id);
         Some(match operation {
-            AGENT_READ => name().and_then(|name| {
-                read_agent(&agent_files, &module.join("agents"), &name).map(|doc| json!(doc))
-            }),
-            AGENT_SAVE => {
-                decode(payload).and_then(|input| save_agent(base, module, &agent_files, input))
+            AGENT_READ => {
+                name().and_then(|name| read_agent(&agent_files, &module.join("agents"), &name).map(|doc| json!(doc)))
             }
+            AGENT_SAVE => decode(payload).and_then(|input| save_agent(base, module, &agent_files, input)),
             AGENT_DELETE => name().and_then(|name| {
                 remove_agent(&agent_files, &name)?;
                 Ok(json!({"deleted": true}))
@@ -67,23 +69,16 @@ impl CatalogWrites {
             SKILL_READ => name().and_then(|name| {
                 let skill = find_skill(&skill_files, module, &name)?;
                 let text = read_definition(&skill.dir.join(SKILL_FILE))?;
-                Ok(json!(CatalogDocument {
-                    text,
-                    builtin: skill.source == SkillSource::Builtin,
-                }))
+                Ok(json!(CatalogDocument { text, builtin: skill.source == SkillSource::Builtin }))
             }),
             SKILL_DELETE => name().and_then(|name| {
                 let skill = find_skill(&skill_files, module, &name)?;
                 if skill.source != SkillSource::User {
-                    return Err(ToolError::new(
-                        ErrorCode::PermissionDenied,
-                        "the bundled skill cannot be deleted",
-                    ));
+                    return Err(ToolError::new(ErrorCode::PermissionDenied, "the bundled skill cannot be deleted"));
                 }
                 check_directory(&skill_files)?;
                 check_directory(&skill.dir)?;
-                fs::remove_dir_all(&skill.dir)
-                    .map_err(|error| file_error("cannot delete skill", &error))?;
+                fs::remove_dir_all(&skill.dir).map_err(|error| file_error("cannot delete skill", &error))?;
                 Ok(json!({"deleted": true}))
             }),
             SKILL_IMPORT_BEGIN => self.begin(base, &skill_files, &stage),
@@ -108,20 +103,12 @@ impl CatalogWrites {
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
             .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot create upload id"))?;
         let ticket = json!(SkillImportTicket { id: id.clone() });
-        self.import = Some(SkillUpload {
-            id,
-            bytes: 0,
-            files: 0,
-        });
+        self.import = Some(SkillUpload { id, bytes: 0, files: 0 });
         Ok(ticket)
     }
 
     fn append(&mut self, stage: &Path, chunk: SkillImportChunk) -> Result<Value, ToolError> {
-        let upload = self
-            .import
-            .as_mut()
-            .filter(|upload| upload.id == chunk.id)
-            .ok_or_else(upload_missing)?;
+        let upload = self.import.as_mut().filter(|upload| upload.id == chunk.id).ok_or_else(upload_missing)?;
         let result = Self::append_file(upload, stage, chunk);
         if result.is_err() {
             self.import = None;
@@ -132,22 +119,13 @@ impl CatalogWrites {
         result
     }
 
-    fn append_file(
-        upload: &mut SkillUpload,
-        stage: &Path,
-        chunk: SkillImportChunk,
-    ) -> Result<Value, ToolError> {
+    fn append_file(upload: &mut SkillUpload, stage: &Path, chunk: SkillImportChunk) -> Result<Value, ToolError> {
         let relative = archive_path(&chunk.path)?;
         let data = base64::engine::general_purpose::STANDARD
             .decode(chunk.data)
             .map_err(|_| ToolError::invalid("skill data is not base64"))?;
-        if data.len() > IMPORT_CHUNK_BYTES
-            || upload.bytes + data.len() as u64 > ATTACHMENT_LIMIT_BYTES
-        {
-            return Err(ToolError::new(
-                ErrorCode::ResourceLimit,
-                "the skill exceeds the upload size limit",
-            ));
+        if data.len() > IMPORT_CHUNK_BYTES || upload.bytes + data.len() as u64 > ATTACHMENT_LIMIT_BYTES {
+            return Err(ToolError::new(ErrorCode::ResourceLimit, "the skill exceeds the upload size limit"));
         }
         let target = stage.join("files").join(&relative);
         check_directory(stage)?;
@@ -156,21 +134,12 @@ impl CatalogWrites {
         let parent = target.parent().expect("a skill file is inside the upload");
         let mut file = if chunk.offset == 0 {
             if upload.files >= IMPORT_ENTRY_LIMIT {
-                return Err(ToolError::new(
-                    ErrorCode::ResourceLimit,
-                    "the skill has too many files",
-                ));
+                return Err(ToolError::new(ErrorCode::ResourceLimit, "the skill has too many files"));
             }
             ensure_directory(&files, parent)?;
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)
-                .map_err(|error| {
-                    file_error(
-                        "cannot create a skill file; archive entries must be unique",
-                        &error,
-                    )
+            let file =
+                OpenOptions::new().write(true).create_new(true).open(&target).map_err(|error| {
+                    file_error("cannot create a skill file; archive entries must be unique", &error)
                 })?;
             upload.files += 1;
             file
@@ -178,17 +147,14 @@ impl CatalogWrites {
             check_parents(&files, parent)?;
             let size = regular_file(&target)?.len();
             if size != chunk.offset || data.is_empty() {
-                return Err(ToolError::invalid(
-                    "the skill upload offset does not match the file",
-                ));
+                return Err(ToolError::invalid("the skill upload offset does not match the file"));
             }
             OpenOptions::new()
                 .append(true)
                 .open(&target)
                 .map_err(|error| file_error("cannot reopen staged skill file", &error))?
         };
-        file.write_all(&data)
-            .map_err(|error| file_error("cannot write staged skill file", &error))?;
+        file.write_all(&data).map_err(|error| file_error("cannot write staged skill file", &error))?;
         upload.bytes += data.len() as u64;
         Ok(json!({"offset": chunk.offset + data.len() as u64}))
     }
@@ -208,60 +174,34 @@ impl CatalogWrites {
     }
 }
 
-fn save_agent(
-    base: &Path,
-    module: &Path,
-    user_files: &Path,
-    input: AgentSaveRequest,
-) -> Result<Value, ToolError> {
+fn save_agent(base: &Path, module: &Path, user_files: &Path, input: AgentSaveRequest) -> Result<Value, ToolError> {
     check_text_size(&input.text)?;
-    let agent = catalog::parse_agent(
-        &input.text,
-        input.original.as_ref().map(|source| source.name.as_str()),
-        false,
-    )
-    .map_err(|reason| definition_error("invalid agent definition", reason))?;
+    let agent = catalog::parse_agent(&input.text, input.original.as_ref().map(|source| source.name.as_str()), false)
+        .map_err(|reason| definition_error("invalid agent definition", reason))?;
     let file_name = agent_file_name(&agent.name)?;
     let builtin = module.join("agents");
     if let Some(source) = input.original {
         let current = read_agent(user_files, &builtin, &source.name)?;
         if current.builtin != source.document.builtin || current.text != source.document.text {
-            return Err(ToolError::new(
-                ErrorCode::RevisionConflict,
-                "the agent changed after it was opened",
-            ));
+            return Err(ToolError::new(ErrorCode::RevisionConflict, "the agent changed after it was opened"));
         }
-    } else if file_exists(&user_files.join(&file_name))? || file_exists(&builtin.join(&file_name))?
-    {
-        return Err(ToolError::new(
-            ErrorCode::AlreadyExists,
-            "an agent already has this name",
-        ));
+    } else if file_exists(&user_files.join(&file_name))? || file_exists(&builtin.join(&file_name))? {
+        return Err(ToolError::new(ErrorCode::AlreadyExists, "an agent already has this name"));
     }
     ensure_directory(base, user_files)?;
     crate::agent::store::write_bytes(&user_files.join(&file_name), input.text.as_bytes())?;
     Ok(json!({"name": agent.name}))
 }
 
-fn read_agent(
-    user_files: &Path,
-    builtin_files: &Path,
-    name: &str,
-) -> Result<CatalogDocument, ToolError> {
+fn read_agent(user_files: &Path, builtin_files: &Path, name: &str) -> Result<CatalogDocument, ToolError> {
     let file_name = agent_file_name(name)?;
     let user = user_files.join(&file_name);
     if file_exists(&user)? {
         check_directory(user_files)?;
-        Ok(CatalogDocument {
-            text: read_definition(&user)?,
-            builtin: false,
-        })
+        Ok(CatalogDocument { text: read_definition(&user)?, builtin: false })
     } else {
         check_directory(builtin_files)?;
-        Ok(CatalogDocument {
-            text: read_definition(&builtin_files.join(file_name))?,
-            builtin: true,
-        })
+        Ok(CatalogDocument { text: read_definition(&builtin_files.join(file_name))?, builtin: true })
     }
 }
 
@@ -274,10 +214,8 @@ fn remove_agent(user_files: &Path, name: &str) -> Result<(), ToolError> {
 }
 
 fn find_skill(skills: &Path, module: &Path, name: &str) -> Result<Skill, ToolError> {
-    let (found, _) = catalog::skills(&[
-        (skills.to_path_buf(), SkillSource::User),
-        (module.join("skills"), SkillSource::Builtin),
-    ]);
+    let (found, _) =
+        catalog::skills(&[(skills.to_path_buf(), SkillSource::User), (module.join("skills"), SkillSource::Builtin)]);
     let skill = found
         .into_iter()
         .find(|skill| skill.name == name)
@@ -294,17 +232,13 @@ fn install_skill(skills: &Path, files: &Path) -> Result<Value, ToolError> {
     let root = if file_exists(&files.join(SKILL_FILE))? {
         files.to_path_buf()
     } else {
-        let mut entries = fs::read_dir(files)
-            .map_err(|error| file_error("cannot list imported skill", &error))?;
+        let mut entries = fs::read_dir(files).map_err(|error| file_error("cannot list imported skill", &error))?;
         let Some(entry) = entries.next() else {
             return Err(ToolError::invalid("the import does not contain SKILL.md"));
         };
-        let entry =
-            entry.map_err(|error| file_error("cannot read imported skill directory", &error))?;
+        let entry = entry.map_err(|error| file_error("cannot read imported skill directory", &error))?;
         if entries.next().is_some() {
-            return Err(ToolError::invalid(
-                "the archive must contain one skill with SKILL.md",
-            ));
+            return Err(ToolError::invalid("the archive must contain one skill with SKILL.md"));
         }
         check_directory(&entry.path())?;
         entry.path()
@@ -316,13 +250,9 @@ fn install_skill(skills: &Path, files: &Path) -> Result<Value, ToolError> {
     let target = skills.join(&skill.name);
     let (existing, _) = catalog::skills(&[(skills.to_path_buf(), SkillSource::User)]);
     if file_exists(&target)? || existing.iter().any(|existing| existing.name == skill.name) {
-        return Err(ToolError::new(
-            ErrorCode::AlreadyExists,
-            "a user skill already has this name",
-        ));
+        return Err(ToolError::new(ErrorCode::AlreadyExists, "a user skill already has this name"));
     }
-    fs::rename(root, target)
-        .map_err(|error| file_error("cannot install imported skill", &error))?;
+    fs::rename(root, target).map_err(|error| file_error("cannot install imported skill", &error))?;
     Ok(json!({"name": skill.name}))
 }
 
@@ -334,18 +264,14 @@ fn validate_import_header(skill: &Skill) -> Result<(), ToolError> {
         || name.starts_with('-')
         || name.ends_with('-')
         || name.contains("--")
-        || name.chars().any(|character| {
-            character != '-' && (!character.is_alphanumeric() || character.is_uppercase())
-        })
+        || name.chars().any(|character| character != '-' && (!character.is_alphanumeric() || character.is_uppercase()))
     {
         return Err(ToolError::invalid(
             "the skill name must use lowercase letters, numbers and single hyphens (up to 64 characters)",
         ));
     }
     if skill.description.is_empty() || skill.description.chars().count() > 1024 {
-        return Err(ToolError::invalid(
-            "the skill needs a description of 1 to 1024 characters",
-        ));
+        return Err(ToolError::invalid("the skill needs a description of 1 to 1024 characters"));
     }
     Ok(())
 }
@@ -360,18 +286,14 @@ fn valid_segment(name: &str) -> bool {
 
 fn agent_file_name(name: &str) -> Result<String, ToolError> {
     if !valid_segment(name) {
-        return Err(ToolError::invalid(
-            "the agent name is not a valid file name",
-        ));
+        return Err(ToolError::invalid("the agent name is not a valid file name"));
     }
     Ok(format!("{name}.md"))
 }
 
 fn archive_path(raw: &str) -> Result<PathBuf, ToolError> {
     if raw.len() > 2048 || !raw.split('/').all(valid_segment) {
-        return Err(ToolError::invalid(
-            "the archive contains an invalid file path",
-        ));
+        return Err(ToolError::invalid("the archive contains an invalid file path"));
     }
     Ok(PathBuf::from(raw))
 }
@@ -380,10 +302,7 @@ fn read_definition(path: &Path) -> Result<String, ToolError> {
     regular_file(path)?;
     let mut text = String::new();
     File::open(path)
-        .and_then(|file| {
-            file.take(DEFINITION_LIMIT as u64 + 1)
-                .read_to_string(&mut text)
-        })
+        .and_then(|file| file.take(DEFINITION_LIMIT as u64 + 1).read_to_string(&mut text))
         .map_err(|error| file_error("cannot read the definition as UTF-8", &error))?;
     check_text_size(&text)?;
     Ok(text)
@@ -391,18 +310,14 @@ fn read_definition(path: &Path) -> Result<String, ToolError> {
 
 fn check_text_size(text: &str) -> Result<(), ToolError> {
     if text.len() > DEFINITION_LIMIT {
-        return Err(ToolError::new(
-            ErrorCode::ResourceLimit,
-            "the definition is larger than 256 KiB",
-        ));
+        return Err(ToolError::new(ErrorCode::ResourceLimit, "the definition is larger than 256 KiB"));
     }
     Ok(())
 }
 
 fn ensure_directory(base: &Path, directory: &Path) -> Result<(), ToolError> {
-    let relative = directory
-        .strip_prefix(base)
-        .map_err(|_| ToolError::invalid("catalog path is outside its directory"))?;
+    let relative =
+        directory.strip_prefix(base).map_err(|_| ToolError::invalid("catalog path is outside its directory"))?;
     let mut parent = base.to_path_buf();
     for component in relative.components() {
         let next = parent.join(component);
@@ -423,25 +338,17 @@ fn check_parents(base: &Path, directory: &Path) -> Result<(), ToolError> {
 }
 
 fn check_directory(path: &Path) -> Result<(), ToolError> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| file_error("cannot open catalog directory", &error))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| file_error("cannot open catalog directory", &error))?;
     if !metadata.is_dir() {
-        return Err(ToolError::new(
-            ErrorCode::PermissionDenied,
-            "catalog directory must be a regular directory",
-        ));
+        return Err(ToolError::new(ErrorCode::PermissionDenied, "catalog directory must be a regular directory"));
     }
     Ok(())
 }
 
 fn regular_file(path: &Path) -> Result<fs::Metadata, ToolError> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| file_error("cannot open catalog file", &error))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| file_error("cannot open catalog file", &error))?;
     if !metadata.is_file() {
-        return Err(ToolError::new(
-            ErrorCode::PermissionDenied,
-            "catalog file must be a regular file",
-        ));
+        return Err(ToolError::new(ErrorCode::PermissionDenied, "catalog file must be a regular file"));
     }
     Ok(metadata)
 }
@@ -463,8 +370,7 @@ fn discard_stage(path: &Path) -> Result<(), ToolError> {
 }
 
 fn decode<T: DeserializeOwned>(payload: &Value) -> Result<T, ToolError> {
-    serde_json::from_value(payload.clone())
-        .map_err(|_| ToolError::invalid("invalid catalog request"))
+    serde_json::from_value(payload.clone()).map_err(|_| ToolError::invalid("invalid catalog request"))
 }
 
 fn upload_missing() -> ToolError {
@@ -491,10 +397,7 @@ mod tests {
     use super::*;
 
     fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "harnessgeek-catalog-edit-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = std::env::temp_dir().join(format!("harnessgeek-catalog-edit-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(dir.join("module/agents")).unwrap();
         fs::create_dir_all(dir.join("data")).unwrap();
         dir
@@ -515,33 +418,13 @@ mod tests {
         assert_eq!(document, json!({"text": builtin, "builtin": true}));
         let edit = json!({"original":{"name":"geek","document":document}, "text":changed});
         assert_eq!(call(AGENT_SAVE, edit.clone()).unwrap(), response);
-        assert_eq!(
-            call(AGENT_READ, response.clone()).unwrap(),
-            json!({"text": changed, "builtin": false})
-        );
-        assert_eq!(
-            call(AGENT_SAVE, edit).unwrap_err().code,
-            ErrorCode::RevisionConflict
-        );
-        assert_eq!(
-            fs::read_to_string(module.join("agents/geek.md")).unwrap(),
-            builtin
-        );
+        assert_eq!(call(AGENT_READ, response.clone()).unwrap(), json!({"text": changed, "builtin": false}));
+        assert_eq!(call(AGENT_SAVE, edit).unwrap_err().code, ErrorCode::RevisionConflict);
+        assert_eq!(fs::read_to_string(module.join("agents/geek.md")).unwrap(), builtin);
 
-        assert!(
-            call(
-                AGENT_SAVE,
-                json!({"text":"---\nname: new-agent\n---\nNew\n"})
-            )
-            .is_ok()
-        );
+        assert!(call(AGENT_SAVE, json!({"text":"---\nname: new-agent\n---\nNew\n"})).is_ok());
         assert_eq!(
-            call(
-                AGENT_SAVE,
-                json!({"text":"---\nname: ../outside\n---\nBad\n"})
-            )
-            .unwrap_err()
-            .code,
+            call(AGENT_SAVE, json!({"text":"---\nname: ../outside\n---\nBad\n"})).unwrap_err().code,
             ErrorCode::InvalidArgument,
         );
         call(AGENT_DELETE, response.clone()).unwrap();
@@ -563,66 +446,30 @@ mod tests {
         };
         let doc = b"---\nname: sample\ndescription: Import example\n---\nTest\n";
         let first = call(SKILL_IMPORT_BEGIN, json!({})).unwrap();
-        call(
-            SKILL_IMPORT_APPEND,
-            upload(&first, "wrapper/SKILL.md", 0, &doc[..16]),
-        )
-        .unwrap();
-        call(
-            SKILL_IMPORT_APPEND,
-            upload(&first, "wrapper/SKILL.md", 16, &doc[16..]),
-        )
-        .unwrap();
-        call(
-            SKILL_IMPORT_APPEND,
-            upload(&first, "wrapper/reference/a.txt", 0, b"reference"),
-        )
-        .unwrap();
+        call(SKILL_IMPORT_APPEND, upload(&first, "wrapper/SKILL.md", 0, &doc[..16])).unwrap();
+        call(SKILL_IMPORT_APPEND, upload(&first, "wrapper/SKILL.md", 16, &doc[16..])).unwrap();
+        call(SKILL_IMPORT_APPEND, upload(&first, "wrapper/reference/a.txt", 0, b"reference")).unwrap();
         assert!(!skills.join("sample").exists());
-        assert_eq!(
-            call(SKILL_IMPORT_FINISH, first).unwrap(),
-            json!({"name": "sample"})
-        );
+        assert_eq!(call(SKILL_IMPORT_FINISH, first).unwrap(), json!({"name": "sample"}));
         assert!(!skills.join(STAGING_DIR).exists());
-        assert_eq!(
-            fs::read(skills.join("sample/reference/a.txt")).unwrap(),
-            b"reference"
-        );
-        assert_eq!(
-            call(SKILL_READ, json!({"name":"sample"})).unwrap()["text"],
-            std::str::from_utf8(doc).unwrap()
-        );
+        assert_eq!(fs::read(skills.join("sample/reference/a.txt")).unwrap(), b"reference");
+        assert_eq!(call(SKILL_READ, json!({"name":"sample"})).unwrap()["text"], std::str::from_utf8(doc).unwrap());
 
         let duplicate = call(SKILL_IMPORT_BEGIN, json!({})).unwrap();
         call(SKILL_IMPORT_APPEND, upload(&duplicate, SKILL_FILE, 0, doc)).unwrap();
-        assert_eq!(
-            call(SKILL_IMPORT_FINISH, duplicate).unwrap_err().code,
-            ErrorCode::AlreadyExists
-        );
+        assert_eq!(call(SKILL_IMPORT_FINISH, duplicate).unwrap_err().code, ErrorCode::AlreadyExists);
         assert!(skills.join("sample/reference/a.txt").exists());
 
         let unsafe_path = call(SKILL_IMPORT_BEGIN, json!({})).unwrap();
         assert_eq!(
-            call(
-                SKILL_IMPORT_APPEND,
-                upload(&unsafe_path, "../outside", 0, b"x")
-            )
-            .unwrap_err()
-            .code,
+            call(SKILL_IMPORT_APPEND, upload(&unsafe_path, "../outside", 0, b"x")).unwrap_err().code,
             ErrorCode::InvalidArgument
         );
-        assert_eq!(
-            call(SKILL_IMPORT_FINISH, unsafe_path).unwrap_err().code,
-            ErrorCode::NotFound
-        );
+        assert_eq!(call(SKILL_IMPORT_FINISH, unsafe_path).unwrap_err().code, ErrorCode::NotFound);
         assert!(!skills.join(STAGING_DIR).exists());
 
         let partial = call(SKILL_IMPORT_BEGIN, json!({})).unwrap();
-        call(
-            SKILL_IMPORT_APPEND,
-            upload(&partial, SKILL_FILE, 0, b"partial"),
-        )
-        .unwrap();
+        call(SKILL_IMPORT_APPEND, upload(&partial, SKILL_FILE, 0, b"partial")).unwrap();
         CatalogWrites::discard_interrupted_import(&base).unwrap();
         assert!(!skills.join(STAGING_DIR).exists());
 

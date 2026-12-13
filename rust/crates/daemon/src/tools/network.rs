@@ -3,18 +3,22 @@
 //! libpcap.
 
 use super::Tools;
-use crate::platform::pcap::{CaptureActivation, CaptureBackend, MagiskCaptureBackend, PCAP_LINKTYPE_ETHERNET};
+use crate::error::ErrorCode;
+use crate::error::ToolError;
+use crate::platform::net_types::{
+    EthernetHeader, IcmpHeader, Ipv4Header, Ipv6Header, PacketDecodeResult, TcpHeader, UdpHeader,
+};
 use crate::platform::netlink::{
-    LinkFacts, MagiskNetworkSource,
-    SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot,
-    interface_entries, link_facts, looked_up_route, parse_sockets, route_entries, route_prefix,
+    LinkFacts, MagiskNetworkSource, SOCKET_TABLES, complete_prefix, dns_servers_from_snapshot, interface_entries,
+    link_facts, looked_up_route, parse_sockets, route_entries, route_prefix,
+};
+use crate::platform::pcap::{CaptureActivation, CaptureBackend, MagiskCaptureBackend, PCAP_LINKTYPE_ETHERNET};
+use crate::tools::filesystem_types::{FileTarget, FileTargetType};
+use crate::tools::network_types::{
+    DiagnosticOutcome, DnsRecordType, EthernetBuild, NetworkBuild, NetworkDiagnoseInput, NetworkDiagnoseResult,
+    NetworkScope, PacketDecodeSource, PacketSource, TransportBuild,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use crate::platform::net_types::{EthernetHeader, IcmpHeader, Ipv4Header, Ipv6Header, PacketDecodeResult, TcpHeader, UdpHeader};
-use crate::error::ErrorCode;
-use crate::tools::filesystem_types::{FileTarget, FileTargetType};
-use crate::tools::network_types::{DiagnosticOutcome, DnsRecordType, EthernetBuild, NetworkBuild, NetworkDiagnoseInput, NetworkDiagnoseResult, NetworkScope, PacketDecodeSource, PacketSource, TransportBuild};
-use crate::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,15 +37,9 @@ const MAX_INJECT_COUNT: u32 = 100;
 const MAX_INJECT_INTERVAL_MS: u64 = 60_000;
 const TCP_FLAG_ORDER: [&str; 8] = ["fin", "syn", "rst", "psh", "ack", "urg", "ece", "cwr"];
 
-pub(super) fn inspect(
-    tools: &Tools,
-    scope: NetworkScope,
-    max_entries: u32,
-) -> Result<Value, ToolError> {
+pub(super) fn inspect(tools: &Tools, scope: NetworkScope, max_entries: u32) -> Result<Value, ToolError> {
     if !(1..=MAX_SCOPE_ENTRIES).contains(&max_entries) {
-        return Err(ToolError::invalid(
-            "network.inspect max_entries is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.inspect max_entries is out of bounds"));
     }
     let source = MagiskNetworkSource;
     let families: &[&str] = match scope {
@@ -58,15 +56,8 @@ pub(super) fn inspect(
         let established = match *family {
             "interfaces" => (|| {
                 let (links, addresses) = (source.link_dump().ok()?, source.address_dump().ok()?);
-                let facts = link_facts(
-                    complete_prefix(&links.bytes),
-                    complete_prefix(&addresses.bytes),
-                )
-                .ok()?;
-                Some((
-                    json_list(interface_entries(&facts)),
-                    links.truncated || addresses.truncated,
-                ))
+                let facts = link_facts(complete_prefix(&links.bytes), complete_prefix(&addresses.bytes)).ok()?;
+                Some((json_list(interface_entries(&facts)), links.truncated || addresses.truncated))
             })(),
             "routes" => (|| {
                 let (routes, links) = (source.route_dump().ok()?, source.link_dump().ok()?);
@@ -75,10 +66,7 @@ pub(super) fn inspect(
                 Some((json_list(entries), routes.truncated))
             })(),
             "dns" => dns_servers(tools).map(|servers| {
-                let entries = servers
-                    .into_iter()
-                    .map(|server| json!({"server": server}))
-                    .collect();
+                let entries = servers.into_iter().map(|server| json!({"server": server})).collect();
                 (entries, false)
             }),
             _ => {
@@ -109,8 +97,7 @@ pub(super) fn inspect(
                     result["truncated"][family] = json!(*truncated || *count < entries.len());
                 }
                 None => {
-                    result["availability"][family] =
-                        json!({"state": "unknown", "reason": "SOURCE_UNRESOLVED"});
+                    result["availability"][family] = json!({"state": "unknown", "reason": "SOURCE_UNRESOLVED"});
                 }
             }
         }
@@ -118,11 +105,7 @@ pub(super) fn inspect(
     };
     let mut counts = observed
         .iter()
-        .map(|(_, established)| {
-            established
-                .as_ref()
-                .map_or(0, |(entries, _)| entries.len().min(max_entries as usize))
-        })
+        .map(|(_, established)| established.as_ref().map_or(0, |(entries, _)| entries.len().min(max_entries as usize)))
         .collect::<Vec<_>>();
     // Arrays the frame cannot hold are shortened, each to the longest length that fits.
     while !fits(&build(&counts)) {
@@ -155,10 +138,7 @@ pub(super) fn inspect(
 }
 
 fn json_list<T: serde::Serialize>(entries: Vec<T>) -> Vec<Value> {
-    entries
-        .into_iter()
-        .filter_map(|entry| serde_json::to_value(entry).ok())
-        .collect()
+    entries.into_iter().filter_map(|entry| serde_json::to_value(entry).ok()).collect()
 }
 
 fn fits(value: &Value) -> bool {
@@ -171,11 +151,7 @@ fn dns_servers(tools: &Tools) -> Option<Vec<String>> {
 
 pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Value, ToolError> {
     let named = |value: &str, reason| {
-        if value.is_empty() || value.contains('\0') {
-            Err(ToolError::invalid(reason))
-        } else {
-            Ok(())
-        }
+        if value.is_empty() || value.contains('\0') { Err(ToolError::invalid(reason)) } else { Ok(()) }
     };
     let timeout = |port: u16, timeout_ms: u64, reason| {
         if port == 0 || !(100..=60_000).contains(&timeout_ms) {
@@ -188,21 +164,14 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
     let source = MagiskNetworkSource;
     let links = || -> Result<Vec<LinkFacts>, ToolError> {
         let (links, addresses) = (source.link_dump()?, source.address_dump()?);
-        link_facts(
-            complete_prefix(&links.bytes),
-            complete_prefix(&addresses.bytes),
-        )
+        link_facts(complete_prefix(&links.bytes), complete_prefix(&addresses.bytes))
     };
     let result = match input {
         NetworkDiagnoseInput::Connectivity {} => {
             let links = links()?;
             let routes = route_entries(complete_prefix(&source.route_dump()?.bytes), &links)?;
-            let active = links
-                .iter()
-                .any(|link| link.up && !link.loopback && !link.addresses.is_empty());
-            let default_route = routes
-                .iter()
-                .any(|route| route_prefix(&route.destination) == Some(0));
+            let active = links.iter().any(|link| link.up && !link.loopback && !link.addresses.is_empty());
+            let default_route = routes.iter().any(|route| route_prefix(&route.destination) == Some(0));
             NetworkDiagnoseResult::Connectivity {
                 outcome: if default_route {
                     DiagnosticOutcome::Success
@@ -246,17 +215,9 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
                 addresses: addresses.unwrap_or_default(),
             }
         }
-        NetworkDiagnoseInput::Tcp {
-            host,
-            port,
-            timeout_ms,
-        } => {
+        NetworkDiagnoseInput::Tcp { host, port, timeout_ms } => {
             named(host, "network.diagnose host is out of bounds")?;
-            let budget = timeout(
-                *port,
-                *timeout_ms,
-                "network.diagnose tcp parameters are out of bounds",
-            )?;
+            let budget = timeout(*port, *timeout_ms, "network.diagnose tcp parameters are out of bounds")?;
             let (outcome, remote_ip) = match connect(host, *port, budget) {
                 Ok(stream) => (DiagnosticOutcome::Success, peer_ip(&stream)),
                 Err(outcome) => (outcome, None),
@@ -269,33 +230,23 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
                 remote_ip,
             }
         }
-        NetworkDiagnoseInput::Tls {
-            host,
-            port,
-            server_name,
-            timeout_ms,
-        } => {
+        NetworkDiagnoseInput::Tls { host, port, server_name, timeout_ms } => {
             named(host, "network.diagnose host is out of bounds")?;
             if let Some(server_name) = server_name {
                 named(server_name, "network.diagnose server_name is out of bounds")?;
             }
-            let budget = timeout(
-                *port,
-                *timeout_ms,
-                "network.diagnose tls parameters are out of bounds",
-            )?;
+            let budget = timeout(*port, *timeout_ms, "network.diagnose tls parameters are out of bounds")?;
             let name = server_name.clone().unwrap_or_else(|| host.clone());
             let invalid = || ToolError::invalid("network.diagnose tls server name is invalid");
-            let target =
-                rustls::pki_types::ServerName::try_from(name.clone()).map_err(|_| invalid())?;
+            let target = rustls::pki_types::ServerName::try_from(name.clone()).map_err(|_| invalid())?;
             let (outcome, remote_ip, certificate_verified) = match connect(host, *port, budget) {
                 Err(outcome) => (outcome, None, false),
                 Ok(socket) => {
                     let remote_ip = peer_ip(&socket);
                     let _ = socket.set_read_timeout(Some(budget));
                     let _ = socket.set_write_timeout(Some(budget));
-                    let connection = rustls::ClientConnection::new(crate::tls::client_config(), target)
-                        .map_err(|_| invalid())?;
+                    let connection =
+                        rustls::ClientConnection::new(crate::tls::client_config(), target).map_err(|_| invalid())?;
                     let mut stream = rustls::StreamOwned::new(connection, socket);
                     match stream.conn.complete_io(&mut stream.sock) {
                         Ok(_) => (DiagnosticOutcome::Success, remote_ip, true),
@@ -322,13 +273,10 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
             }
         }
         NetworkDiagnoseInput::Route { destination_ip } => {
-            named(
-                destination_ip,
-                "network.diagnose destination_ip is out of bounds",
-            )?;
-            let target = destination_ip.parse::<IpAddr>().map_err(|_| {
-                ToolError::invalid("network.diagnose route destination_ip is not an IP address")
-            })?;
+            named(destination_ip, "network.diagnose destination_ip is out of bounds")?;
+            let target = destination_ip
+                .parse::<IpAddr>()
+                .map_err(|_| ToolError::invalid("network.diagnose route destination_ip is not an IP address"))?;
             let links = links()?;
             let route = looked_up_route(complete_prefix(&source.route_lookup(target)?), &links)?;
             let (outcome, interface, gateway) = match route {
@@ -345,15 +293,11 @@ pub(super) fn diagnose(tools: &Tools, input: &NetworkDiagnoseInput) -> Result<Va
             }
         }
     };
-    serde_json::to_value(result)
-        .map_err(|_| ToolError::new(ErrorCode::InternalError, "network result encoding failed"))
+    serde_json::to_value(result).map_err(|_| ToolError::new(ErrorCode::InternalError, "network result encoding failed"))
 }
 
 fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ()> {
-    (host, port)
-        .to_socket_addrs()
-        .map(Iterator::collect)
-        .map_err(|_| ())
+    (host, port).to_socket_addrs().map(Iterator::collect).map_err(|_| ())
 }
 
 /// Connects to one address at a time, in the resolver's order, within one budget.
@@ -371,9 +315,7 @@ fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, Diagno
             Err(error) => {
                 failure.get_or_insert(match error.kind() {
                     std::io::ErrorKind::ConnectionRefused => DiagnosticOutcome::Refused,
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
-                        DiagnosticOutcome::Timeout
-                    }
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => DiagnosticOutcome::Timeout,
                     _ => DiagnosticOutcome::Unreachable,
                 });
             }
@@ -383,10 +325,7 @@ fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, Diagno
 }
 
 fn peer_ip(stream: &TcpStream) -> Option<String> {
-    stream
-        .peer_addr()
-        .ok()
-        .map(|address| address.ip().to_string())
+    stream.peer_addr().ok().map(|address| address.ip().to_string())
 }
 
 fn elapsed_ms(started: Instant) -> u64 {
@@ -407,9 +346,7 @@ pub(super) fn build(
         None => Vec::new(),
     };
     if payload.len() > MAX_PACKET_BYTES {
-        return Err(ToolError::invalid(
-            "network.packet build payload is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet build payload is out of bounds"));
     }
     let ip_number = match (transport, network) {
         (TransportBuild::Tcp { .. }, _) => etherparse::IpNumber::TCP,
@@ -418,29 +355,16 @@ pub(super) fn build(
         (TransportBuild::Icmp { .. }, NetworkBuild::Ipv6 { .. }) => etherparse::IpNumber::IPV6_ICMP,
     };
     let headers = match network {
-        NetworkBuild::Ipv4 {
-            src,
-            dst,
-            ttl,
-            identification,
-            dont_fragment,
-        } => {
+        NetworkBuild::Ipv4 { src, dst, ttl, identification, dont_fragment } => {
             let src = parse::<Ipv4Addr>(src, "network.packet build src is invalid")?;
             let dst = parse::<Ipv4Addr>(dst, "network.packet build dst is invalid")?;
-            let mut header =
-                etherparse::Ipv4Header::new(0, *ttl, ip_number, src.octets(), dst.octets())
-                    .map_err(|_| {
-                        ToolError::invalid("network.packet build ipv4 header is out of bounds")
-                    })?;
+            let mut header = etherparse::Ipv4Header::new(0, *ttl, ip_number, src.octets(), dst.octets())
+                .map_err(|_| ToolError::invalid("network.packet build ipv4 header is out of bounds"))?;
             header.identification = *identification;
             header.dont_fragment = *dont_fragment;
             etherparse::IpHeaders::Ipv4(header, etherparse::Ipv4Extensions::default())
         }
-        NetworkBuild::Ipv6 {
-            src,
-            dst,
-            hop_limit,
-        } => etherparse::IpHeaders::Ipv6(
+        NetworkBuild::Ipv6 { src, dst, hop_limit } => etherparse::IpHeaders::Ipv6(
             etherparse::Ipv6Header {
                 traffic_class: 0,
                 flow_label: etherparse::Ipv6FlowLabel::ZERO,
@@ -448,8 +372,7 @@ pub(super) fn build(
                 next_header: ip_number,
                 hop_limit: *hop_limit,
                 source: parse::<Ipv6Addr>(src, "network.packet build src is invalid")?.octets(),
-                destination: parse::<Ipv6Addr>(dst, "network.packet build dst is invalid")?
-                    .octets(),
+                destination: parse::<Ipv6Addr>(dst, "network.packet build dst is invalid")?.octets(),
             },
             etherparse::Ipv6Extensions::default(),
         ),
@@ -464,48 +387,32 @@ pub(super) fn build(
     };
     let mut buffer = Vec::new();
     let built = match transport {
-        TransportBuild::Tcp {
-            src_port,
-            dst_port,
-            sequence,
-            acknowledgement,
-            flags,
-            window,
-        } => {
+        TransportBuild::Tcp { src_port, dst_port, sequence, acknowledgement, flags, window } => {
             let mut set = [false; 8];
             for flag in flags {
                 let index = TCP_FLAG_ORDER
                     .iter()
                     .position(|known| known == flag)
-                    .ok_or_else(|| {
-                        ToolError::invalid("network.packet build tcp flags are invalid")
-                    })?;
+                    .ok_or_else(|| ToolError::invalid("network.packet build tcp flags are invalid"))?;
                 if std::mem::replace(&mut set[index], true) {
-                    return Err(ToolError::invalid(
-                        "network.packet build tcp flags are not unique",
-                    ));
+                    return Err(ToolError::invalid("network.packet build tcp flags are not unique"));
                 }
             }
             let mut header = etherparse::TcpHeader::new(*src_port, *dst_port, *sequence, *window);
             header.acknowledgment_number = *acknowledgement;
-            [
-                header.fin, header.syn, header.rst, header.psh, header.ack, header.urg, header.ece,
-                header.cwr,
-            ] = set;
-            builder
-                .tcp_header(header)
-                .write_to_vec(&mut buffer, &payload)
+            [header.fin, header.syn, header.rst, header.psh, header.ack, header.urg, header.ece, header.cwr] = set;
+            builder.tcp_header(header).write_to_vec(&mut buffer, &payload)
         }
-        TransportBuild::Udp { src_port, dst_port } => builder
-            .udp(*src_port, *dst_port)
-            .write_to_vec(&mut buffer, &payload),
+        TransportBuild::Udp { src_port, dst_port } => {
+            builder.udp(*src_port, *dst_port).write_to_vec(&mut buffer, &payload)
+        }
         TransportBuild::Icmp { icmp_type, code } => match network {
-            NetworkBuild::Ipv4 { .. } => builder
-                .icmpv4_raw(*icmp_type, *code, [0; 4])
-                .write_to_vec(&mut buffer, &payload),
-            NetworkBuild::Ipv6 { .. } => builder
-                .icmpv6_raw(*icmp_type, *code, [0; 4])
-                .write_to_vec(&mut buffer, &payload),
+            NetworkBuild::Ipv4 { .. } => {
+                builder.icmpv4_raw(*icmp_type, *code, [0; 4]).write_to_vec(&mut buffer, &payload)
+            }
+            NetworkBuild::Ipv6 { .. } => {
+                builder.icmpv6_raw(*icmp_type, *code, [0; 4]).write_to_vec(&mut buffer, &payload)
+            }
         },
     };
     built.map_err(|_| ToolError::invalid("network.packet build packet is not representable"))?;
@@ -520,25 +427,16 @@ pub(super) fn build(
 
 pub(super) fn decode(tools: &Tools, source: &PacketDecodeSource) -> Result<Value, ToolError> {
     let bytes = match source {
-        PacketDecodeSource::Raw { raw_base64 } => {
-            base64(raw_base64, "network.packet decode raw_base64 is invalid")?
-        }
+        PacketDecodeSource::Raw { raw_base64 } => base64(raw_base64, "network.packet decode raw_base64 is invalid")?,
         PacketDecodeSource::File { packet_file } => read_packet_file(tools, packet_file)?,
-        PacketDecodeSource::Capture {
-            capture_file,
-            index,
-        } => super::capture::records(capture_file)?
+        PacketDecodeSource::Capture { capture_file, index } => super::capture::records(capture_file)?
             .into_iter()
             .find(|record| record.index == *index)
             .map(|record| record.bytes)
-            .ok_or_else(|| {
-                ToolError::new(ErrorCode::NotFound, "capture packet index is not present")
-            })?,
+            .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "capture packet index is not present"))?,
     };
     if !(1..=MAX_PACKET_BYTES).contains(&bytes.len()) {
-        return Err(ToolError::invalid(
-            "network.packet decode packet length is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet decode packet length is out of bounds"));
     }
     serde_json::to_value(decode_packet(&bytes))
         .map_err(|_| ToolError::new(ErrorCode::InternalError, "network result encoding failed"))
@@ -553,35 +451,24 @@ pub(super) fn inject(
     interval_ms: u64,
 ) -> Result<Value, ToolError> {
     if interface.is_empty() || interface.contains('\0') {
-        return Err(ToolError::invalid(
-            "network.packet inject interface is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet inject interface is out of bounds"));
     }
     if !(1..=MAX_INJECT_COUNT).contains(&count) {
-        return Err(ToolError::invalid(
-            "network.packet inject count is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet inject count is out of bounds"));
     }
     if interval_ms > MAX_INJECT_INTERVAL_MS {
-        return Err(ToolError::invalid(
-            "network.packet inject interval_ms is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet inject interval_ms is out of bounds"));
     }
     let packet = match packet {
-        PacketSource::Raw { raw_base64 } => {
-            base64(raw_base64, "network.packet inject raw_base64 is invalid")?
-        }
+        PacketSource::Raw { raw_base64 } => base64(raw_base64, "network.packet inject raw_base64 is invalid")?,
         PacketSource::File { packet_file } => read_packet_file(tools, packet_file)?,
     };
     if !(1..=MAX_PACKET_BYTES).contains(&packet.len()) {
-        return Err(ToolError::invalid(
-            "network.packet inject packet length is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet inject packet length is out of bounds"));
     }
     let device_failure = |reason| ToolError::new(ErrorCode::CaptureFailed, reason);
-    let mut device = MagiskCaptureBackend
-        .open(interface, None)
-        .map_err(|_| device_failure("capture device cannot be opened"))?;
+    let mut device =
+        MagiskCaptureBackend.open(interface, None).map_err(|_| device_failure("capture device cannot be opened"))?;
     // Injection writes the caller's bytes into the device's own framing, so it stays on the one
     // framing those bytes are checked for.
     let sent = match device.activate() {
@@ -591,19 +478,13 @@ pub(super) fn inject(
                 if repetition > 0 && interval_ms > 0 {
                     std::thread::sleep(Duration::from_millis(interval_ms));
                 }
-                let written = device
-                    .inject(&packet)
-                    .map_err(|_| device_failure("capture device cannot send a packet"))?;
+                let written =
+                    device.inject(&packet).map_err(|_| device_failure("capture device cannot send a packet"))?;
                 bytes_accepted += written as u64;
             }
-            Ok(
-                json!({"requested_packets": count, "accepted_packets": count, "bytes_accepted": bytes_accepted}),
-            )
+            Ok(json!({"requested_packets": count, "accepted_packets": count, "bytes_accepted": bytes_accepted}))
         })(),
-        Ok(_) => Err(ToolError::new(
-            ErrorCode::Unsupported,
-            "packet injection requires an Ethernet interface",
-        )),
+        Ok(_) => Err(ToolError::new(ErrorCode::Unsupported, "packet injection requires an Ethernet interface")),
         Err(_) => Err(device_failure("capture device cannot be activated")),
     };
     let closed = device.close();
@@ -670,16 +551,7 @@ pub(super) fn decode_packet(bytes: &[u8]) -> PacketDecodeResult {
         }
         match &sliced.transport {
             Some(etherparse::TransportSlice::Tcp(tcp)) => {
-                let set = [
-                    tcp.fin(),
-                    tcp.syn(),
-                    tcp.rst(),
-                    tcp.psh(),
-                    tcp.ack(),
-                    tcp.urg(),
-                    tcp.ece(),
-                    tcp.cwr(),
-                ];
+                let set = [tcp.fin(), tcp.syn(), tcp.rst(), tcp.psh(), tcp.ack(), tcp.urg(), tcp.ece(), tcp.cwr()];
                 result.tcp = Some(TcpHeader {
                     src_port: tcp.source_port(),
                     dst_port: tcp.destination_port(),
@@ -696,24 +568,15 @@ pub(super) fn decode_packet(bytes: &[u8]) -> PacketDecodeResult {
                 payload = tcp.payload();
             }
             Some(etherparse::TransportSlice::Udp(udp)) => {
-                result.udp = Some(UdpHeader {
-                    src_port: udp.source_port(),
-                    dst_port: udp.destination_port(),
-                });
+                result.udp = Some(UdpHeader { src_port: udp.source_port(), dst_port: udp.destination_port() });
                 payload = udp.payload();
             }
             Some(etherparse::TransportSlice::Icmpv4(icmp)) => {
-                result.icmp = Some(IcmpHeader {
-                    icmp_type: icmp.type_u8(),
-                    code: icmp.code_u8(),
-                });
+                result.icmp = Some(IcmpHeader { icmp_type: icmp.type_u8(), code: icmp.code_u8() });
                 payload = icmp.payload();
             }
             Some(etherparse::TransportSlice::Icmpv6(icmp)) => {
-                result.icmp = Some(IcmpHeader {
-                    icmp_type: icmp.type_u8(),
-                    code: icmp.code_u8(),
-                });
+                result.icmp = Some(IcmpHeader { icmp_type: icmp.type_u8(), code: icmp.code_u8() });
                 payload = icmp.payload();
             }
             _ => {}
@@ -730,11 +593,7 @@ pub(super) fn decode_packet(bytes: &[u8]) -> PacketDecodeResult {
 /// wins, then a frame whose EtherType and embedded IP agree, then the IP version nibble.
 fn link_layer(bytes: &[u8]) -> Option<bool> {
     let version = bytes.first().map(|byte| byte >> 4);
-    let length = |at: usize| {
-        bytes
-            .get(at..at + 2)
-            .map_or(0, |pair| u16::from_be_bytes([pair[0], pair[1]]) as usize)
-    };
+    let length = |at: usize| bytes.get(at..at + 2).map_or(0, |pair| u16::from_be_bytes([pair[0], pair[1]]) as usize);
     let ip_exact = match version {
         Some(4) => bytes.len() >= 20 && length(2) == bytes.len(),
         Some(6) => bytes.len() >= 40 && 40 + length(4) == bytes.len(),
@@ -773,41 +632,28 @@ fn read_packet_file(tools: &Tools, target: &FileTarget) -> Result<Vec<u8>, ToolE
         .file_stem()
         .and_then(|stem| stem.to_str())
         .filter(|stem| uuid::Uuid::parse_str(stem).is_ok())
-        .is_some_and(|stem| {
-            target.target_type == FileTargetType::Path && path == packet_file(&tools.base, stem)
-        });
+        .is_some_and(|stem| target.target_type == FileTargetType::Path && path == packet_file(&tools.base, stem));
     if !named {
-        return Err(ToolError::invalid(
-            "packet_file must name a file returned by network.packet build",
-        ));
+        return Err(ToolError::invalid("packet_file must name a file returned by network.packet build"));
     }
     let mut bytes = Vec::new();
     OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .and_then(|file| {
-            file.take(MAX_PACKET_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|error| {
-            ToolError::os(ErrorCode::IoError, "packet file cannot be read", &error)
-        })?;
+        .and_then(|file| file.take(MAX_PACKET_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "packet file cannot be read", &error))?;
     if bytes.len() > MAX_PACKET_BYTES {
-        return Err(ToolError::invalid(
-            "network.packet packet length is out of bounds",
-        ));
+        return Err(ToolError::invalid("network.packet packet length is out of bounds"));
     }
     Ok(bytes)
 }
 
 /// Writes `bytes` to `path` in one step, readable by root alone.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
-    let failed =
-        |error| ToolError::os(ErrorCode::IoError, "output file cannot be written", &error);
-    let directory = path.parent().ok_or_else(|| {
-        ToolError::new(ErrorCode::InternalError, "output file has no directory")
-    })?;
+    let failed = |error| ToolError::os(ErrorCode::IoError, "output file cannot be written", &error);
+    let directory =
+        path.parent().ok_or_else(|| ToolError::new(ErrorCode::InternalError, "output file has no directory"))?;
     fs::create_dir_all(directory).map_err(failed)?;
     let temporary = path.with_extension("packet.tmp");
     let written = OpenOptions::new()
@@ -825,9 +671,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
 }
 
 fn base64(encoded: &str, reason: &'static str) -> Result<Vec<u8>, ToolError> {
-    BASE64
-        .decode(encoded)
-        .map_err(|_| ToolError::invalid(reason))
+    BASE64.decode(encoded).map_err(|_| ToolError::invalid(reason))
 }
 
 fn parse<T: std::str::FromStr>(value: &str, reason: &'static str) -> Result<T, ToolError> {
@@ -841,11 +685,7 @@ fn mac(value: &str, reason: &'static str) -> Result<[u8; 6], ToolError> {
         return Err(ToolError::invalid(reason));
     }
     for (byte, part) in mac.iter_mut().zip(parts) {
-        if part.len() != 2
-            || !part
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if part.len() != 2 || !part.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
             return Err(ToolError::invalid(reason));
         }
         *byte = u8::from_str_radix(part, 16).map_err(|_| ToolError::invalid(reason))?;

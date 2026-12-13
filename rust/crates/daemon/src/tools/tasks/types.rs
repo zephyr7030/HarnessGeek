@@ -32,5 +32,4 @@ pub struct TaskListInput {
 pub struct TaskGetInput {
     /// Task identifier returned by the initiating operation. Use that same identifier for get and cancel.
     pub task_id: UuidV4,
-
 }

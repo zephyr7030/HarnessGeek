@@ -1,7 +1,7 @@
-use crate::host::link::server::{FrontendRequest, Pusher};
 use crate::error::ErrorCode;
-use common::ModuleIdentity;
 use crate::error::ToolError;
+use crate::host::link::server::{FrontendRequest, Pusher};
+use common::ModuleIdentity;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
@@ -29,11 +29,7 @@ struct ServiceUse {
 
 impl ReverseFrontend {
     pub(crate) fn new(identity: ModuleIdentity, pusher: Arc<Pusher>) -> Self {
-        Self {
-            pusher,
-            component: format!("{}/{SERVICE}", identity.frontend_package),
-            service: Mutex::default(),
-        }
+        Self { pusher, component: format!("{}/{SERVICE}", identity.frontend_package), service: Mutex::default() }
     }
 
     pub(crate) fn visible(&self) -> bool {
@@ -57,22 +53,16 @@ impl ReverseFrontend {
             return Ok(None);
         }
         let deadline = Instant::now() + timeout;
-        self.service
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .users += 1;
+        self.service.lock().unwrap_or_else(PoisonError::into_inner).users += 1;
         let _service = ServiceLease(self);
-        let payload = serde_json::to_value(payload).map_err(|_| {
-            ToolError::new(ErrorCode::InternalError, "cannot encode frontend request")
-        })?;
+        let payload = serde_json::to_value(payload)
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode frontend request"))?;
         let send = || -> Result<Option<Value>, ToolError> {
             self.pusher.wait_for_connection(deadline)?;
             if !eligible()? {
                 return Ok(None);
             }
-            self.pusher
-                .reverse_request(operation, payload.clone(), deadline)
-                .map(Some)
+            self.pusher.reverse_request(operation, payload.clone(), deadline).map(Some)
         };
         self.ensure_service(false)?;
         let reply = match send() {
@@ -103,23 +93,13 @@ impl ReverseFrontend {
     fn service_command(&self, action: &str) -> Result<(), ToolError> {
         run_frontend_command(
             "/system/bin/am",
-            &[
-                action,
-                "--user",
-                "0",
-                "--include-stopped-packages",
-                "-n",
-                &self.component,
-            ],
+            &[action, "--user", "0", "--include-stopped-packages", "-n", &self.component],
         )
     }
 
     fn stop_service(&self) {
         if let Err(error) = self.service_command("stopservice") {
-            eprintln!(
-                "harnessgeekd: cannot stop short frontend service: {}",
-                error.reason
-            );
+            eprintln!("harnessgeekd: cannot stop short frontend service: {}", error.reason);
         }
     }
 }
@@ -128,11 +108,7 @@ struct ServiceLease<'a>(&'a ReverseFrontend);
 
 impl Drop for ServiceLease<'_> {
     fn drop(&mut self) {
-        let mut state = self
-            .0
-            .service
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.0.service.lock().unwrap_or_else(PoisonError::into_inner);
         state.users -= 1;
         if state.users == 0 && state.started {
             state.started = false;
@@ -143,18 +119,13 @@ impl Drop for ServiceLease<'_> {
 
 fn decode_reply<T: DeserializeOwned>(reply: Value) -> Result<T, ToolError> {
     if let Some(error) = reply.get("error") {
-        let code =
-            serde_json::from_value(error["code"].clone()).unwrap_or(ErrorCode::InternalError);
+        let code = serde_json::from_value(error["code"].clone()).unwrap_or(ErrorCode::InternalError);
         let mut refusal = ToolError::new(code, "frontend refused the request");
         refusal.peer_reason = error["reason"].as_str().map(str::to_owned);
         return Err(refusal);
     }
-    serde_json::from_value(reply).map_err(|_| {
-        ToolError::new(
-            ErrorCode::ProtocolIncompatible,
-            "invalid frontend reverse reply",
-        )
-    })
+    serde_json::from_value(reply)
+        .map_err(|_| ToolError::new(ErrorCode::ProtocolIncompatible, "invalid frontend reverse reply"))
 }
 
 pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), ToolError> {
@@ -164,20 +135,13 @@ pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), T
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|error| {
-            ToolError::os(
-                ErrorCode::IoError,
-                "cannot start Android frontend command",
-                &error,
-            )
-        })?;
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot start Android frontend command", &error))?;
     let deadline = Instant::now() + COMMAND_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
-                let mut error =
-                    ToolError::new(ErrorCode::IoError, "Android frontend command failed");
+                let mut error = ToolError::new(ErrorCode::IoError, "Android frontend command failed");
                 error.peer_reason = Some(status.to_string());
                 return Err(error);
             }
@@ -186,14 +150,8 @@ pub(crate) fn run_frontend_command(program: &str, args: &[&str]) -> Result<(), T
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(match result {
-                    Err(error) => ToolError::os(
-                        ErrorCode::IoError,
-                        "cannot wait for Android frontend command",
-                        &error,
-                    ),
-                    Ok(_) => {
-                        ToolError::new(ErrorCode::Timeout, "Android frontend command timed out")
-                    }
+                    Err(error) => ToolError::os(ErrorCode::IoError, "cannot wait for Android frontend command", &error),
+                    Ok(_) => ToolError::new(ErrorCode::Timeout, "Android frontend command timed out"),
                 });
             }
         }

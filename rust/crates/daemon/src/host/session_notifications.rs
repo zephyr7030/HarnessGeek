@@ -1,11 +1,11 @@
+use crate::agent::message::SessionNotification;
+use crate::error::ToolError;
+use crate::host::notifications::{SESSION_NOTIFICATION, SessionNotificationResult};
 use crate::{
     host::link::server::FrontendRequest,
     host::reverse::{ReverseFrontend, run_frontend_command},
 };
-use crate::agent::message::SessionNotification;
-use crate::host::notifications::{SESSION_NOTIFICATION, SessionNotificationResult};
 use common::ModuleIdentity;
-use crate::error::ToolError;
 use std::{
     sync::{Arc, mpsc},
     thread,
@@ -36,10 +36,7 @@ impl NoticeQueue {
         let worker = Arc::clone(&frontend);
         thread::spawn(move || {
             if let Err(error) = grant_frontend_permission(identity) {
-                eprintln!(
-                    "harnessgeekd: cannot grant frontend notification permission: {}",
-                    error.reason
-                );
+                eprintln!("harnessgeekd: cannot grant frontend notification permission: {}", error.reason);
             }
             for task in notices {
                 if let Err(error) = deliver(&worker, &task.notice, &permits) {
@@ -58,13 +55,7 @@ impl NoticeQueue {
             return;
         }
         if let Some(activity) = self.frontend.reserve_activity()
-            && self
-                .queue
-                .try_send(QueuedNotice {
-                    notice,
-                    _activity: activity,
-                })
-                .is_err()
+            && self.queue.try_send(QueuedNotice { notice, _activity: activity }).is_err()
         {
             eprintln!("harnessgeekd: notification queue cannot accept another request");
         }
@@ -76,17 +67,12 @@ fn deliver(
     notice: &SessionNotification,
     permits: &impl Fn(&SessionNotification) -> Result<bool, ToolError>,
 ) -> Result<(), ToolError> {
-    frontend.request::<SessionNotificationResult>(
-        SESSION_NOTIFICATION,
-        notice,
-        DELIVERY_TIMEOUT,
-        || {
-            if frontend.visible() {
-                return Ok(false);
-            }
-            permits(notice)
-        },
-    )?;
+    frontend.request::<SessionNotificationResult>(SESSION_NOTIFICATION, notice, DELIVERY_TIMEOUT, || {
+        if frontend.visible() {
+            return Ok(false);
+        }
+        permits(notice)
+    })?;
     Ok(())
 }
 
@@ -96,20 +82,14 @@ pub(crate) fn grant_frontend_permission(identity: ModuleIdentity) -> Result<(), 
 }
 
 fn grant_permission_args(identity: ModuleIdentity) -> [&'static str; 5] {
-    [
-        "grant",
-        "--user",
-        "0",
-        identity.frontend_package,
-        NOTIFICATION_PERMISSION,
-    ]
+    ["grant", "--user", "0", identity.frontend_package, NOTIFICATION_PERMISSION]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::link::server::Pusher;
     use crate::agent::message::SessionNotificationKind;
+    use crate::host::link::server::Pusher;
     use crate::id::UuidV4;
 
     #[test]
@@ -126,23 +106,11 @@ mod tests {
     fn notification_permission_grant_targets_the_module_frontend_package() {
         assert_eq!(
             grant_permission_args(ModuleIdentity::debug()),
-            [
-                "grant",
-                "--user",
-                "0",
-                "com.harnessgeek.debug",
-                "android.permission.POST_NOTIFICATIONS",
-            ]
+            ["grant", "--user", "0", "com.harnessgeek.debug", "android.permission.POST_NOTIFICATIONS",]
         );
         assert_eq!(
             grant_permission_args(ModuleIdentity::stable()),
-            [
-                "grant",
-                "--user",
-                "0",
-                "com.harnessgeek",
-                "android.permission.POST_NOTIFICATIONS",
-            ]
+            ["grant", "--user", "0", "com.harnessgeek", "android.permission.POST_NOTIFICATIONS",]
         );
     }
 }

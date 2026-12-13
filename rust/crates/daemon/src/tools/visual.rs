@@ -3,11 +3,12 @@
 //! tree first, so it never lands on a screen other than the one the caller observed.
 
 use super::{Tools, artifacts};
+use crate::error::ErrorCode;
+use crate::error::ToolError;
 use crate::platform::subprocess::{run, spawn};
 use crate::platform::visual_types::{DisplayGeometry, NodeBounds, VisualNode};
-use crate::error::ErrorCode;
+use crate::tools::screen::ScreenQueue;
 use crate::tools::visual_types::{VisualInteractInput, VisualObserveInput, VisualSource, VisualViewInput};
-use crate::error::ToolError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,7 +19,6 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::tools::screen::ScreenQueue;
 
 const TTL_MS: u64 = 300_000;
 const OBSERVATION_LIMIT: usize = 32;
@@ -87,21 +87,8 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
         }
     }
     // Every coordinate is bound to a scene, so the tree is read even when no node is shown.
-    let mut observation = Observation {
-        created_ms,
-        display: display.clone(),
-        scene: None,
-        package: None,
-        nodes: None,
-    };
-    match tree(
-        tools,
-        if input.include_nodes {
-            input.max_nodes
-        } else {
-            1
-        },
-    ) {
+    let mut observation = Observation { created_ms, display: display.clone(), scene: None, package: None, nodes: None };
+    match tree(tools, if input.include_nodes { input.max_nodes } else { 1 }) {
         Ok(tree) => {
             observation.scene = Some(tree.sha256);
             observation.package = tree.package.clone();
@@ -121,11 +108,7 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
     let mut observations = lock(&tools.screen.observations);
     observations.retain(|_, kept| created_ms.saturating_sub(kept.created_ms) < TTL_MS);
     while observations.len() >= OBSERVATION_LIMIT {
-        let Some(oldest) = observations
-            .iter()
-            .min_by_key(|(_, kept)| kept.created_ms)
-            .map(|(id, _)| id.clone())
-        else {
+        let Some(oldest) = observations.iter().min_by_key(|(_, kept)| kept.created_ms).map(|(id, _)| id.clone()) else {
             break;
         };
         observations.remove(&oldest);
@@ -135,43 +118,25 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
 }
 
 pub(super) fn view(tools: &Tools, input: &VisualViewInput) -> Result<Value, ToolError> {
-    if input
-        .region
-        .as_ref()
-        .is_some_and(|region| region.width == 0 || region.height == 0)
-    {
-        return Err(ToolError::invalid(
-            "visual region dimensions must be positive",
-        ));
+    if input.region.as_ref().is_some_and(|region| region.width == 0 || region.height == 0) {
+        return Err(ToolError::invalid("visual region dimensions must be positive"));
     }
-    let opened =
-        |error| ToolError::os(ErrorCode::IoError, "visual file operation failed", &error);
+    let opened = |error| ToolError::os(ErrorCode::IoError, "visual file operation failed", &error);
     let source = match &input.source {
         VisualSource::ImageRef { image_ref } => {
             let path = artifacts::find(&tools.base, image_ref)?;
-            if !matches!(
-                path.extension().and_then(|extension| extension.to_str()),
-                Some("jpg" | "png" | "heic")
-            ) {
-                return Err(ToolError::invalid(
-                    "visual image_ref is not an image artifact",
-                ));
+            if !matches!(path.extension().and_then(|extension| extension.to_str()), Some("jpg" | "png" | "heic")) {
+                return Err(ToolError::invalid("visual image_ref is not an image artifact"));
             }
             File::open(path).map_err(opened)?
         }
-        VisualSource::Path { path } => OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(opened)?,
+        VisualSource::Path { path } => {
+            OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(opened)?
+        }
         VisualSource::ContentUri { content_uri } => crate::platform::content::open(content_uri, &tools.base)?,
     };
     // The helper runs as root, so it reads the open source through this process's descriptor.
-    let path = PathBuf::from(format!(
-        "/proc/{}/fd/{}",
-        std::process::id(),
-        source.as_raw_fd()
-    ));
+    let path = PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), source.as_raw_fd()));
     let (bytes, width, height) = encode(tools, &path, input.region.as_ref())?;
     let image_ref = artifacts::publish(&tools.base, "image", "jpg", &bytes)?;
     Ok(json!({"image_ref": image_ref, "width": width, "height": height, "format": "jpeg"}))
@@ -181,70 +146,33 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
     let _input = tools.screen.input.admit(input.lease_id())?;
     let focused = |operation: &str| json!({"delivered": true, "operation": operation, "target": "focused", "execution_class": "magisk"});
     let result = match input {
-        VisualInteractInput::Tap {
-            observation_id,
-            x,
-            y,
-            ..
-        } => {
+        VisualInteractInput::Tap { observation_id, x, y, .. } => {
             aim(tools, observation_id.as_str(), "tap", (*x, *y), None)?;
             run_input(&["tap", &x.to_string(), &y.to_string()])?;
             coordinate("tap")
         }
-        VisualInteractInput::LongPress {
-            observation_id,
-            x,
-            y,
-            ..
-        } => {
+        VisualInteractInput::LongPress { observation_id, x, y, .. } => {
             aim(tools, observation_id.as_str(), "long_press", (*x, *y), None)?;
             let (x, y) = (x.to_string(), y.to_string());
             run_input(&["swipe", &x, &y, &x, &y, "500"])?;
             coordinate("long_press")
         }
-        VisualInteractInput::Swipe {
-            observation_id,
-            from_x,
-            from_y,
-            to_x,
-            to_y,
-            duration_ms,
-            ..
-        } => {
+        VisualInteractInput::Swipe { observation_id, from_x, from_y, to_x, to_y, duration_ms, .. } => {
             if !(1..=10_000).contains(duration_ms) {
-                return Err(ToolError::invalid(
-                    "visual swipe duration is out of bounds",
-                ));
+                return Err(ToolError::invalid("visual swipe duration is out of bounds"));
             }
-            aim(
-                tools,
-                observation_id.as_str(),
-                "swipe",
-                (*from_x, *from_y),
-                Some((*to_x, *to_y)),
-            )?;
+            aim(tools, observation_id.as_str(), "swipe", (*from_x, *from_y), Some((*to_x, *to_y)))?;
             let arguments = [from_x, from_y, to_x, to_y].map(u32::to_string);
             let duration = duration_ms.to_string();
             run(
                 "/system/bin/input",
-                &[
-                    "swipe",
-                    &arguments[0],
-                    &arguments[1],
-                    &arguments[2],
-                    &arguments[3],
-                    &duration,
-                ],
+                &["swipe", &arguments[0], &arguments[1], &arguments[2], &arguments[3], &duration],
                 Duration::from_millis(duration_ms.saturating_add(5_000).min(15_000)),
                 1 << 20,
             )?;
             coordinate("swipe")
         }
-        VisualInteractInput::Text {
-            text,
-            observation_id,
-            ..
-        } => {
+        VisualInteractInput::Text { text, observation_id, .. } => {
             if text.len() > MAX_TEXT_BYTES {
                 return Err(ToolError::invalid("visual text is out of bounds"));
             }
@@ -264,30 +192,16 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
             }
             focused("text")
         }
-        VisualInteractInput::Key {
-            key_code,
-            meta_state,
-            observation_id,
-            ..
-        } => {
+        VisualInteractInput::Key { key_code, meta_state, observation_id, .. } => {
             hold_window(tools, observation_id.as_ref().map(|id| id.as_str()))?;
-            let modifiers = modifier_keys(*meta_state)
-                .filter(|_| *key_code >= 0)
-                .ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::Unsupported,
-                        "root key input cannot represent the requested meta state",
-                    )
-                })?;
+            let modifiers = modifier_keys(*meta_state).filter(|_| *key_code >= 0).ok_or_else(|| {
+                ToolError::new(ErrorCode::Unsupported, "root key input cannot represent the requested meta state")
+            })?;
             let key = key_code.to_string();
             if modifiers.is_empty() {
                 run_input(&["keyevent", &key])?;
             } else {
-                let keys = modifiers
-                    .iter()
-                    .map(i32::to_string)
-                    .chain([key])
-                    .collect::<Vec<_>>();
+                let keys = modifiers.iter().map(i32::to_string).chain([key]).collect::<Vec<_>>();
                 let mut arguments = vec!["keycombination"];
                 arguments.extend(keys.iter().map(String::as_str));
                 run_input(&arguments)?;
@@ -322,23 +236,12 @@ fn observation(tools: &Tools, id: &str) -> Result<Observation, ToolError> {
 /// Checks that a coordinate input from observation `id` still meets what the caller saw. An
 /// observation with nodes holds the app in front and, except for a swipe, the node under the
 /// point; one without nodes holds the whole scene.
-fn aim(
-    tools: &Tools,
-    id: &str,
-    operation: &str,
-    from: (u32, u32),
-    to: Option<(u32, u32)>,
-) -> Result<(), ToolError> {
+fn aim(tools: &Tools, id: &str, operation: &str, from: (u32, u32), to: Option<(u32, u32)>) -> Result<(), ToolError> {
     let observed = observation(tools, id)?;
-    let scene = observed
-        .scene
-        .clone()
-        .ok_or_else(|| stale("visual reference expired"))?;
+    let scene = observed.scene.clone().ok_or_else(|| stale("visual reference expired"))?;
     for (x, y) in std::iter::once(from).chain(to) {
         if x >= observed.display.width || y >= observed.display.height {
-            return Err(ToolError::invalid(
-                "visual coordinate lies outside the observation",
-            ));
+            return Err(ToolError::invalid("visual coordinate lies outside the observation"));
         }
     }
     if display(tools)? != observed.display {
@@ -346,11 +249,7 @@ fn aim(
     }
     let fresh = tree(tools, observed.nodes.as_ref().map_or(1, |(max, _)| *max))?;
     let Some((_, nodes)) = &observed.nodes else {
-        return if fresh.sha256 == scene {
-            Ok(())
-        } else {
-            Err(stale("visual scene changed"))
-        };
+        return if fresh.sha256 == scene { Ok(()) } else { Err(stale("visual scene changed")) };
     };
     if fresh.package != observed.package {
         return Err(stale("visual window changed"));
@@ -368,16 +267,8 @@ fn node_at(nodes: &[VisualNode], (x, y): (u32, u32)) -> Option<Value> {
         .iter()
         .rev()
         .find(|node| {
-            let NodeBounds {
-                left,
-                top,
-                right,
-                bottom,
-            } = node.bounds;
-            i64::from(left) <= x
-                && x < i64::from(right)
-                && i64::from(top) <= y
-                && y < i64::from(bottom)
+            let NodeBounds { left, top, right, bottom } = node.bounds;
+            i64::from(left) <= x && x < i64::from(right) && i64::from(top) <= y && y < i64::from(bottom)
         })
         .map(|node| {
             json!([
@@ -398,9 +289,7 @@ fn hold_window(tools: &Tools, id: Option<&str>) -> Result<(), ToolError> {
     let Some(id) = id else {
         return Ok(());
     };
-    let expected = observation(tools, id)?
-        .package
-        .ok_or_else(|| stale("visual observation has no foreground app"))?;
+    let expected = observation(tools, id)?.package.ok_or_else(|| stale("visual observation has no foreground app"))?;
     if tree(tools, 1)?.package.as_deref() != Some(&expected) {
         return Err(stale("visual window changed"));
     }
@@ -413,10 +302,8 @@ fn hold_window(tools: &Tools, id: Option<&str>) -> Result<(), ToolError> {
 fn paste(tools: &Tools, text: &str) -> Result<(), ToolError> {
     let _one = lock(&tools.screen.paste);
     let helper = &tools.helper;
-    let previous = helper.clipboard("read", &json!({}))?["text"]
-        .as_str()
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
+    let previous =
+        helper.clipboard("read", &json!({}))?["text"].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
     helper.clipboard("write", &json!({"text": text, "sensitive": true}))?;
     let pasted = run_input(&["keyevent", KEYCODE_PASTE]);
     let restored = match previous {
@@ -462,18 +349,13 @@ fn modifier_keys(meta_state: i32) -> Option<Vec<i32>> {
 
 fn display(tools: &Tools) -> Result<DisplayGeometry, ToolError> {
     let display: DisplayGeometry = serde_json::from_value(tools.helper.display_snapshot()?)
-        .map_err(|_| {
-            ToolError::new(ErrorCode::IoError, "framework display snapshot is invalid")
-        })?;
+        .map_err(|_| ToolError::new(ErrorCode::IoError, "framework display snapshot is invalid"))?;
     if !(1..=16_384).contains(&display.width)
         || !(1..=16_384).contains(&display.height)
         || !matches!(display.rotation, 0 | 90 | 180 | 270)
         || display.density_dpi == Some(0)
     {
-        return Err(ToolError::new(
-            ErrorCode::IoError,
-            "visual display snapshot is invalid",
-        ));
+        return Err(ToolError::new(ErrorCode::IoError, "visual display snapshot is invalid"));
     }
     Ok(display)
 }
@@ -482,35 +364,20 @@ fn display(tools: &Tools) -> Result<DisplayGeometry, ToolError> {
 fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, ToolError> {
     let (png, png_path) = scratch(&tools.base, "png")?;
     let encoded = (|| {
-        let ran = spawn(
-            "/system/bin/screencap",
-            &["-p"],
-            INPUT_TIMEOUT,
-            MAX_IMAGE_BYTES,
-            Some(&png),
-        )?;
+        let ran = spawn("/system/bin/screencap", &["-p"], INPUT_TIMEOUT, MAX_IMAGE_BYTES, Some(&png))?;
         if !ran.status.success() {
             return Err(ToolError::new(ErrorCode::IoError, "screencap failed"));
         }
         let mut header = [0_u8; 24];
-        std::io::Read::read_exact(&mut File::open(&png_path).map_err(io)?, &mut header)
-            .map_err(io)?;
+        std::io::Read::read_exact(&mut File::open(&png_path).map_err(io)?, &mut header).map_err(io)?;
         let valid = header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR");
-        let dimension = |at: usize| {
-            u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]])
-        };
+        let dimension = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
         if !valid || (dimension(16), dimension(20)) != (display.width, display.height) {
-            return Err(ToolError::new(
-                ErrorCode::StaleAuthority,
-                "PNG screen capture display changed",
-            ));
+            return Err(ToolError::new(ErrorCode::StaleAuthority, "PNG screen capture display changed"));
         }
         let (bytes, width, height) = encode(tools, &png_path, None)?;
         if (width, height) != (display.width, display.height) {
-            return Err(ToolError::new(
-                ErrorCode::IoError,
-                "compressed screen capture changed image dimensions",
-            ));
+            return Err(ToolError::new(ErrorCode::IoError, "compressed screen capture changed image dimensions"));
         }
         Ok(bytes)
     })();
@@ -526,17 +393,13 @@ fn encode(
 ) -> Result<(Vec<u8>, u32, u32), ToolError> {
     let (_, output) = scratch(&tools.base, "jpg")?;
     let encoded = (|| {
-        let wire = tools
-            .helper
-            .image_transform(source, &output, region)?;
+        let wire = tools.helper.image_transform(source, &output, region)?;
         let field = |name: &str| {
             wire[name]
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|value| (1..=16_384).contains(value))
-                .ok_or_else(|| {
-                    ToolError::new(ErrorCode::IoError, "framework image result is invalid")
-                })
+                .ok_or_else(|| ToolError::new(ErrorCode::IoError, "framework image result is invalid"))
         };
         let (width, height) = (field("width")?, field("height")?);
         let bytes = fs::read(&output).map_err(io)?;
@@ -546,10 +409,7 @@ fn encode(
             || !bytes.starts_with(&[0xff, 0xd8])
             || !bytes.ends_with(&[0xff, 0xd9])
         {
-            return Err(ToolError::new(
-                ErrorCode::IoError,
-                "visual image bytes are invalid",
-            ));
+            return Err(ToolError::new(ErrorCode::IoError, "visual image bytes are invalid"));
         }
         Ok((bytes, width, height))
     })();
@@ -561,52 +421,25 @@ fn encode(
 fn scratch(base: &Path, extension: &str) -> Result<(File, PathBuf), ToolError> {
     let directory = base.join("tmp");
     fs::create_dir_all(&directory).map_err(io)?;
-    let path = directory.join(format!(
-        "visual-{}.{extension}",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(io)?;
+    let path = directory.join(format!("visual-{}.{extension}", uuid::Uuid::new_v4().simple()));
+    let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(io)?;
     Ok((file, path))
 }
 
 /// The current UI tree with its first `max_nodes` nodes.
 fn tree(tools: &Tools, max_nodes: u32) -> Result<Tree, ToolError> {
-    let output = format!(
-        "/data/local/tmp/harnessgeek-ui-{}.xml",
-        uuid::Uuid::new_v4().simple()
-    );
-    let classpath = format!(
-        "-Djava.class.path={}",
-        tools.framework_jar.to_string_lossy()
-    );
+    let output = format!("/data/local/tmp/harnessgeek-ui-{}.xml", uuid::Uuid::new_v4().simple());
+    let classpath = format!("-Djava.class.path={}", tools.framework_jar.to_string_lossy());
     let dumped = run(
         "/system/bin/app_process",
-        &[
-            &classpath,
-            "/system/bin",
-            "com.harnessgeek.helper.HarnessGeekHierarchyChild",
-            &output,
-        ],
+        &[&classpath, "/system/bin", "com.harnessgeek.helper.HarnessGeekHierarchyChild", &output],
         Duration::from_secs(15),
         1 << 20,
     )
     .and_then(|_| {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&output)
-            .map_err(io)?;
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&output).map_err(io)?;
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut std::io::Read::take(file, MAX_IMAGE_BYTES + 1),
-            &mut bytes,
-        )
-        .map_err(io)?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_IMAGE_BYTES + 1), &mut bytes).map_err(io)?;
         Ok(bytes)
     });
     let _ = fs::remove_file(&output);
@@ -619,10 +452,7 @@ fn tree(tools: &Tools, max_nodes: u32) -> Result<Tree, ToolError> {
 fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
     let invalid = || ToolError::new(ErrorCode::IoError, "privileged hierarchy is invalid");
     if xml.is_empty() || xml.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(ToolError::new(
-            ErrorCode::ResourceLimit,
-            "privileged hierarchy exceeds its bound",
-        ));
+        return Err(ToolError::new(ErrorCode::ResourceLimit, "privileged hierarchy exceeds its bound"));
     }
     let text = std::str::from_utf8(xml).map_err(|_| invalid())?;
     let mut nodes = Vec::new();
@@ -633,10 +463,7 @@ fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
             return Err(invalid());
         }
         if text[start..].starts_with("<?xml") && cursor == 0 {
-            cursor = text[start..]
-                .find("?>")
-                .map(|end| start + end + 2)
-                .ok_or_else(invalid)?;
+            cursor = text[start..].find("?>").map(|end| start + end + 2).ok_or_else(invalid)?;
             continue;
         }
         let end = tag_end(text, start + 1).ok_or_else(invalid)?;
@@ -673,10 +500,7 @@ fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
         package: nodes.iter().find_map(|node| node.package_name.clone()),
         nodes,
         truncated: count > max_nodes as usize,
-        sha256: Sha256::digest(xml)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        sha256: Sha256::digest(xml).iter().map(|byte| format!("{byte:02x}")).collect(),
     })
 }
 
@@ -701,18 +525,12 @@ fn attributes(text: &str) -> Option<BTreeMap<&str, String>> {
     while !rest.is_empty() {
         let (key, after) = rest.split_once('=')?;
         let key = key.trim_end();
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+        if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
         {
             return None;
         }
         let after = after.trim_start();
-        let quote = after
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '"' | '\''))?;
+        let quote = after.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
         let (raw, after) = after[1..].split_once(quote)?;
         if raw.contains('<') || found.insert(key, decode(raw)?).is_some() {
             return None;
@@ -734,9 +552,7 @@ fn decode(raw: &str) -> Option<String> {
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            hex if hex.starts_with("#x") => {
-                char::from_u32(u32::from_str_radix(&hex[2..], 16).ok()?)?
-            }
+            hex if hex.starts_with("#x") => char::from_u32(u32::from_str_radix(&hex[2..], 16).ok()?)?,
             number if number.starts_with('#') => char::from_u32(number[1..].parse().ok()?)?,
             _ => return None,
         });
@@ -747,12 +563,7 @@ fn decode(raw: &str) -> Option<String> {
 }
 
 fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
-    let text = |key: &str| {
-        attributes
-            .get(key)
-            .filter(|value| !value.is_empty())
-            .cloned()
-    };
+    let text = |key: &str| attributes.get(key).filter(|value| !value.is_empty()).cloned();
     let flag = |key: &str| -> Option<Option<bool>> {
         match attributes.get(key).map(String::as_str) {
             None => Some(None),
@@ -765,11 +576,7 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
         let (first, second) = value.split_once(',')?;
         Some((first.parse().ok()?, second.parse().ok()?))
     };
-    let (first, second) = attributes
-        .get("bounds")?
-        .strip_prefix('[')?
-        .strip_suffix(']')?
-        .split_once("][")?;
+    let (first, second) = attributes.get("bounds")?.strip_prefix('[')?.strip_suffix(']')?.split_once("][")?;
     let ((left, top), (right, bottom)) = (pair(first)?, pair(second)?);
     let node = VisualNode {
         text: text("text"),
@@ -778,12 +585,7 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
         class_name: text("class"),
         package_name: text("package"),
         // An empty rect is how Android reports a node with no visible area.
-        bounds: NodeBounds {
-            left,
-            top,
-            right,
-            bottom,
-        },
+        bounds: NodeBounds { left, top, right, bottom },
         checkable: flag("checkable")?,
         checked: flag("checked")?,
         clickable: flag("clickable")?,
@@ -796,16 +598,10 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
         selected: flag("selected")?,
         editable: None,
     };
-    let bounded = [
-        &node.text,
-        &node.content_description,
-        &node.resource_id,
-        &node.class_name,
-        &node.package_name,
-    ]
-    .into_iter()
-    .flatten()
-    .all(|value| value.len() <= MAX_NODE_TEXT_BYTES);
+    let bounded = [&node.text, &node.content_description, &node.resource_id, &node.class_name, &node.package_name]
+        .into_iter()
+        .flatten()
+        .all(|value| value.len() <= MAX_NODE_TEXT_BYTES);
     bounded.then_some(node)
 }
 
@@ -826,15 +622,11 @@ fn instant(ms: u64) -> String {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

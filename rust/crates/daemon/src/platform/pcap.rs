@@ -11,12 +11,7 @@ const PCAP_LINKTYPE_RAW: u32 = 101;
 /// report, which is what lets the capture loop re-check its bounds while it waits.
 #[derive(Debug)]
 pub enum CaptureStep {
-    Packet {
-        seconds: u32,
-        microseconds: u32,
-        original_len: u32,
-        bytes: Vec<u8>,
-    },
+    Packet { seconds: u32, microseconds: u32, original_len: u32, bytes: Vec<u8> },
     Timeout,
     End,
     Failed,
@@ -52,8 +47,7 @@ pub trait CaptureDevice: Send {
 pub trait CaptureBackend: Send + Sync {
     /// Opens one capture device without activating it, so a failed open has no side effect to
     /// clean up and activation stays a step the capture owner performs and can verify.
-    fn open(&self, interface: &str, filter: Option<&str>)
-    -> Result<Box<dyn CaptureDevice>, String>;
+    fn open(&self, interface: &str, filter: Option<&str>) -> Result<Box<dyn CaptureDevice>, String>;
 }
 
 /// The capture device's own read window, in the units libpcap takes.
@@ -77,21 +71,14 @@ pub struct MagiskCaptureBackend;
 
 #[cfg(not(target_os = "android"))]
 impl CaptureBackend for MagiskCaptureBackend {
-    fn open(
-        &self,
-        _interface: &str,
-        _filter: Option<&str>,
-    ) -> Result<Box<dyn CaptureDevice>, String> {
+    fn open(&self, _interface: &str, _filter: Option<&str>) -> Result<Box<dyn CaptureDevice>, String> {
         Err("packet capture backend is only available on Android".to_owned())
     }
 }
 
 #[cfg(target_os = "android")]
 mod pcap_ffi {
-    use super::{
-        CAPTURE_READ_SLICE_MS, CaptureActivation, CaptureBackend, CaptureDevice, CaptureStep,
-        PCAP_SNAPLEN,
-    };
+    use super::{CAPTURE_READ_SLICE_MS, CaptureActivation, CaptureBackend, CaptureDevice, CaptureStep, PCAP_SNAPLEN};
     use super::{PCAP_LINKTYPE_ETHERNET, PCAP_LINKTYPE_RAW};
     use std::{
         ffi::{CStr, CString, c_char, c_int, c_uchar, c_uint, c_void},
@@ -131,11 +118,7 @@ mod pcap_ffi {
         fn pcap_set_timeout(handle: *mut PcapHandleOpaque, milliseconds: c_int) -> c_int;
         fn pcap_set_immediate_mode(handle: *mut PcapHandleOpaque, immediate: c_int) -> c_int;
         fn pcap_activate(handle: *mut PcapHandleOpaque) -> c_int;
-        fn pcap_setnonblock(
-            handle: *mut PcapHandleOpaque,
-            nonblock: c_int,
-            errbuf: *mut c_char,
-        ) -> c_int;
+        fn pcap_setnonblock(handle: *mut PcapHandleOpaque, nonblock: c_int, errbuf: *mut c_char) -> c_int;
         fn pcap_get_selectable_fd(handle: *mut PcapHandleOpaque) -> RawFd;
         fn pcap_datalink(handle: *mut PcapHandleOpaque) -> c_int;
         fn pcap_compile(
@@ -153,8 +136,7 @@ mod pcap_ffi {
             data: *mut *const c_uchar,
         ) -> c_int;
         fn pcap_breakloop(handle: *mut PcapHandleOpaque);
-        fn pcap_inject(handle: *mut PcapHandleOpaque, bytes: *const c_void, length: usize)
-        -> c_int;
+        fn pcap_inject(handle: *mut PcapHandleOpaque, bytes: *const c_void, length: usize) -> c_int;
         fn pcap_geterr(handle: *mut PcapHandleOpaque) -> *mut c_char;
         fn pcap_close(handle: *mut PcapHandleOpaque);
     }
@@ -163,11 +145,7 @@ mod pcap_ffi {
     pub struct LibpcapBackend;
 
     impl CaptureBackend for LibpcapBackend {
-        fn open(
-            &self,
-            interface: &str,
-            filter: Option<&str>,
-        ) -> Result<Box<dyn CaptureDevice>, String> {
+        fn open(&self, interface: &str, filter: Option<&str>) -> Result<Box<dyn CaptureDevice>, String> {
             Ok(Box::new(PcapDevice::open(interface, filter)?))
         }
     }
@@ -191,40 +169,25 @@ mod pcap_ffi {
     impl PcapDevice {
         fn open(interface: &str, filter: Option<&str>) -> Result<Self, String> {
             let filter = filter
-                .map(|filter| {
-                    CString::new(filter)
-                        .map_err(|_| "capture filter is not a valid C string".to_owned())
-                })
+                .map(|filter| CString::new(filter).map_err(|_| "capture filter is not a valid C string".to_owned()))
                 .transpose()?;
-            let source = CString::new(interface)
-                .map_err(|_| "capture interface is not a valid C string".to_owned())?;
+            let source = CString::new(interface).map_err(|_| "capture interface is not a valid C string".to_owned())?;
             let mut errbuf = [0 as c_char; PCAP_ERRBUF_SIZE];
             let handle = unsafe { pcap_create(source.as_ptr(), errbuf.as_mut_ptr()) };
             if handle.is_null() {
                 return Err(errbuf_text(&errbuf));
             }
-            let device = Self {
-                handle: Some(handle),
-                readable: -1,
-                filter,
-                error: None,
-            };
+            let device = Self { handle: Some(handle), readable: -1, filter, error: None };
             // S-NET-003: non-promiscuous, snaplen 65,535. Immediate mode hands a packet over as
             // soon as the device delivers it, and the packet-buffer timeout is what the handle
             // states as its read window; on Linux that timeout does not time a read out while
             // immediate mode is set, which is why the wait itself happens on the descriptor
             // `activate` reports rather than inside a read.
             let settings = [
-                ("snaplen", unsafe {
-                    pcap_set_snaplen(handle, PCAP_SNAPLEN as c_int)
-                }),
+                ("snaplen", unsafe { pcap_set_snaplen(handle, PCAP_SNAPLEN as c_int) }),
                 ("promiscuous mode", unsafe { pcap_set_promisc(handle, 0) }),
-                ("read window", unsafe {
-                    pcap_set_timeout(handle, CAPTURE_READ_SLICE_MS)
-                }),
-                ("immediate mode", unsafe {
-                    pcap_set_immediate_mode(handle, 1)
-                }),
+                ("read window", unsafe { pcap_set_timeout(handle, CAPTURE_READ_SLICE_MS) }),
+                ("immediate mode", unsafe { pcap_set_immediate_mode(handle, 1) }),
             ];
             for (name, result) in settings {
                 if result != 0 {
@@ -236,17 +199,13 @@ mod pcap_ffi {
         }
 
         fn handle(&self) -> Result<*mut PcapHandleOpaque, String> {
-            self.handle
-                .ok_or_else(|| "capture device is already closed".to_owned())
+            self.handle.ok_or_else(|| "capture device is already closed".to_owned())
         }
 
         /// Records the device's own error text and returns it, so a failing step and the reason
         /// it failed are reported together.
         fn record_error(&mut self) -> String {
-            let reason = self
-                .handle
-                .map(device_error)
-                .unwrap_or_else(|| "capture device reported an error".to_owned());
+            let reason = self.handle.map(device_error).unwrap_or_else(|| "capture device reported an error".to_owned());
             self.error = Some(reason.clone());
             reason
         }
@@ -277,10 +236,7 @@ mod pcap_ffi {
             let Some(filter) = self.filter.as_ref() else {
                 return Ok(CaptureActivation::Active(link_type));
             };
-            let mut program = BpfProgram {
-                length: 0,
-                instructions: ptr::null_mut(),
-            };
+            let mut program = BpfProgram { length: 0, instructions: ptr::null_mut() };
             if unsafe { pcap_compile(handle, &mut program, filter.as_ptr(), 1, 0) } != 0 {
                 return Err(self.record_error());
             }
@@ -301,11 +257,7 @@ mod pcap_ffi {
             // the device has already delivered and never waits for a packet that may not come,
             // so every step of the capture loop returns within its window and the loop can
             // honour a stop request, its time bound and its limits between steps.
-            let mut readable = libc::pollfd {
-                fd: self.readable,
-                events: libc::POLLIN,
-                revents: 0,
-            };
+            let mut readable = libc::pollfd { fd: self.readable, events: libc::POLLIN, revents: 0 };
             let waited = unsafe { libc::poll(&mut readable, 1, CAPTURE_READ_SLICE_MS) };
             if waited == 0 {
                 return CaptureStep::Timeout;
@@ -319,10 +271,8 @@ mod pcap_ffi {
                 return CaptureStep::Failed;
             }
             if readable.revents & libc::POLLIN == 0 {
-                self.error = Some(format!(
-                    "capture device reported readiness {:#x} without readable data",
-                    readable.revents
-                ));
+                self.error =
+                    Some(format!("capture device reported readiness {:#x} without readable data", readable.revents));
                 return CaptureStep::Failed;
             }
             let mut header: *mut PcapPacketHeader = ptr::null_mut();
@@ -361,8 +311,7 @@ mod pcap_ffi {
 
         fn inject(&mut self, packet: &[u8]) -> Result<usize, String> {
             let handle = self.handle()?;
-            let written =
-                unsafe { pcap_inject(handle, packet.as_ptr().cast::<c_void>(), packet.len()) };
+            let written = unsafe { pcap_inject(handle, packet.as_ptr().cast::<c_void>(), packet.len()) };
             if written < 0 {
                 return Err(self.record_error());
             }
@@ -394,9 +343,7 @@ mod pcap_ffi {
     }
 
     fn errbuf_text(buffer: &[c_char; PCAP_ERRBUF_SIZE]) -> String {
-        unsafe { CStr::from_ptr(buffer.as_ptr()) }
-            .to_string_lossy()
-            .into_owned()
+        unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy().into_owned()
     }
 
     /// `pcap_geterr` returns a pointer into the handle's own error buffer, so the text is copied
@@ -406,8 +353,6 @@ mod pcap_ffi {
         if text.is_null() {
             return "capture device reported an error".to_owned();
         }
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
+        unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
     }
 }

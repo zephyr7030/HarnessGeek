@@ -36,20 +36,14 @@ pub(crate) fn signer_digest(path: &Path) -> Result<[u8; 32], String> {
 }
 
 fn signing_block(file: &mut File) -> Result<Vec<u8>, String> {
-    let size = file
-        .seek(SeekFrom::End(0))
-        .map_err(|error| format!("cannot read the APK: {error}"))?;
+    let size = file.seek(SeekFrom::End(0)).map_err(|error| format!("cannot read the APK: {error}"))?;
     let tail_size = size.min(EOCD_SIZE + MAX_COMMENT);
     let tail = read_at(file, size - tail_size, tail_size)?;
     let eocd = (0..=tail.len().saturating_sub(EOCD_SIZE as usize))
         .rev()
         .find(|&at| tail[at..at + 4] == EOCD_MAGIC.to_le_bytes())
         .ok_or("the APK is not a ZIP archive")?;
-    let directory = u64::from(u32::from_le_bytes(
-        tail[eocd + 16..eocd + 20]
-            .try_into()
-            .map_err(|_| malformed())?,
-    ));
+    let directory = u64::from(u32::from_le_bytes(tail[eocd + 16..eocd + 20].try_into().map_err(|_| malformed())?));
     if directory < 24 {
         return Err("the APK is not signed".to_owned());
     }
@@ -105,15 +99,11 @@ impl<'a> Reader<'a> {
     }
 
     fn u32(&mut self) -> Result<u32, String> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().map_err(|_| malformed())?,
-        ))
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().map_err(|_| malformed())?))
     }
 
     fn u64(&mut self) -> Result<u64, String> {
-        Ok(u64::from_le_bytes(
-            self.take(8)?.try_into().map_err(|_| malformed())?,
-        ))
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| malformed())?))
     }
 
     /// A value preceded by its 32-bit length.
@@ -160,12 +150,7 @@ mod tests {
     fn signature(certificate: &[u8]) -> Vec<u8> {
         let certificates = prefixed(&[prefixed(certificate), prefixed(b"second")].concat());
         let signed_data = [prefixed(b"digests"), certificates, prefixed(b"attributes")].concat();
-        let signer = [
-            prefixed(&signed_data),
-            prefixed(b"signatures"),
-            prefixed(b"key"),
-        ]
-        .concat();
+        let signer = [prefixed(&signed_data), prefixed(b"signatures"), prefixed(b"key")].concat();
         prefixed(&prefixed(&signer))
     }
 
@@ -179,24 +164,14 @@ mod tests {
 
     #[test]
     fn the_v3_signer_is_preferred_over_v2() {
-        let file = apk(&[
-            (V2_ID, signature(b"old")),
-            (0x42, b"padding".to_vec()),
-            (V3_ID, signature(b"new")),
-        ]);
-        assert_eq!(
-            digest_of(&file).unwrap(),
-            <[u8; 32]>::from(Sha256::digest(b"new"))
-        );
+        let file = apk(&[(V2_ID, signature(b"old")), (0x42, b"padding".to_vec()), (V3_ID, signature(b"new"))]);
+        assert_eq!(digest_of(&file).unwrap(), <[u8; 32]>::from(Sha256::digest(b"new")));
     }
 
     #[test]
     fn a_v2_only_apk_gives_its_first_certificate() {
         let file = apk(&[(V2_ID, signature(b"only"))]);
-        assert_eq!(
-            digest_of(&file).unwrap(),
-            <[u8; 32]>::from(Sha256::digest(b"only"))
-        );
+        assert_eq!(digest_of(&file).unwrap(), <[u8; 32]>::from(Sha256::digest(b"only")));
     }
 
     #[test]
@@ -206,10 +181,7 @@ mod tests {
         eocd.extend_from_slice(&[0; 18]);
         assert!(digest_of(&eocd).is_err());
         let mut broken = apk(&[(V2_ID, signature(b"cert"))]);
-        let at = broken
-            .windows(4)
-            .position(|window| window == b"cert")
-            .unwrap();
+        let at = broken.windows(4).position(|window| window == b"cert").unwrap();
         broken[at - 4] = 0xff;
         assert!(digest_of(&broken).is_err());
     }
@@ -221,12 +193,6 @@ mod tests {
     fn prints_a_real_apk_digest() {
         let path = std::env::var("HG_APK").unwrap();
         let digest = signer_digest(Path::new(&path)).unwrap();
-        println!(
-            "{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
+        println!("{}", digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     }
 }

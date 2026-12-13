@@ -14,17 +14,13 @@ pub(crate) struct WakeLock {
 #[cfg_attr(not(unix), allow(dead_code))]
 impl WakeLock {
     pub(crate) fn new(identity: ModuleIdentity) -> Self {
-        Self {
-            name: identity.wake_lock_name(),
-            held: false,
-            last_error: None,
-        }
+        Self { name: identity.wake_lock_name(), held: false, last_error: None }
     }
 
     pub(crate) fn set(&mut self, required: bool) {
-        if let Some(message) = self.set_with(required, |path, name| {
-            OpenOptions::new().write(true).open(path)?.write_all(name)
-        }) {
+        if let Some(message) =
+            self.set_with(required, |path, name| OpenOptions::new().write(true).open(path)?.write_all(name))
+        {
             eprintln!("harnessgeekd: {message}");
         }
     }
@@ -38,11 +34,7 @@ impl WakeLock {
             self.last_error = None;
             return None;
         }
-        let path = if required {
-            "/sys/power/wake_lock"
-        } else {
-            "/sys/power/wake_unlock"
-        };
+        let path = if required { "/sys/power/wake_lock" } else { "/sys/power/wake_unlock" };
         match write(path, self.name.as_bytes()) {
             Ok(()) => {
                 self.held = required;

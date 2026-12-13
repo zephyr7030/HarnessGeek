@@ -32,9 +32,7 @@ impl AgentDef {
     }
 
     pub fn allows_skill(&self, name: &str) -> bool {
-        self.skills
-            .iter()
-            .any(|skill| skill == ALL || skill == name)
+        self.skills.iter().any(|skill| skill == ALL || skill == name)
     }
 }
 
@@ -100,23 +98,14 @@ pub fn agents(builtin_dir: &Path, user_dir: &Path) -> (BTreeMap<String, AgentDef
 }
 
 fn read_agent(path: &Path, builtin: bool) -> Result<AgentDef, String> {
-    let name = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or("the file name is not UTF-8")?
-        .to_owned();
+    let name = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the file name is not UTF-8")?.to_owned();
     let text = fs::read_to_string(path).map_err(|error| error.to_string())?;
     parse_agent(&text, Some(&name), builtin)
 }
 
-pub(crate) fn parse_agent(
-    text: &str,
-    file_name: Option<&str>,
-    builtin: bool,
-) -> Result<AgentDef, String> {
+pub(crate) fn parse_agent(text: &str, file_name: Option<&str>, builtin: bool) -> Result<AgentDef, String> {
     let (header, prompt) = split_front_matter(text)?;
-    let header: AgentHeader =
-        yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
+    let header: AgentHeader = yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
     let name = match (file_name, header.name) {
         (Some(name), Some(declared)) if declared != name => {
             return Err(format!("name must match the file name {name:?}"));
@@ -173,8 +162,7 @@ fn read_skill(dir: &Path, source: SkillSource) -> Result<Skill, String> {
 
 pub(crate) fn parse_skill(text: &str, dir: &Path, source: SkillSource) -> Result<Skill, String> {
     let (header, _) = split_front_matter(text)?;
-    let header: SkillHeader =
-        yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
+    let header: SkillHeader = yaml_serde::from_str(header).map_err(|error| format!("front matter: {error}"))?;
     if header.name.is_empty() || header.name.contains(['/', '\\']) {
         return Err("name is empty or contains a path separator".into());
     }
@@ -226,10 +214,7 @@ mod tests {
     use super::*;
 
     fn scratch() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "harnessgeek-catalog-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = std::env::temp_dir().join(format!("harnessgeek-catalog-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -242,10 +227,7 @@ mod tests {
     #[test]
     fn user_agents_override_builtin_ones_and_bad_files_are_reported() {
         let base = scratch();
-        write(
-            &base.join("module/geek.md"),
-            "---\nname: geek\ndescription: Default\n---\nBe brief.\n",
-        );
+        write(&base.join("module/geek.md"), "---\nname: geek\ndescription: Default\n---\nBe brief.\n");
         write(
             &base.join("module/coder.md"),
             "---\ndescription: Coder\ntools: [filesystem, command]\nthinking: true\n---\nCode.",
@@ -278,30 +260,18 @@ mod tests {
             &base.join("builtin/toolkit/SKILL.md"),
             "---\nname: toolkit\ndescription: >\n  Toolkit commands\n  and flags.\n---\nbody",
         );
-        write(
-            &base.join("builtin/search/SKILL.md"),
-            "---\nname: search\ndescription: Builtin\n---\n",
-        );
+        write(&base.join("builtin/search/SKILL.md"), "---\nname: search\ndescription: Builtin\n---\n");
         write(
             &base.join("user/search/SKILL.md"),
             "---\nname: search\ndescription: Mine\nweb_search: bin/search.sh\n---\n",
         );
-        write(
-            &base.join("user/escape/SKILL.md"),
-            "---\nname: escape\nweb_search: ../x.sh\n---\n",
-        );
+        write(&base.join("user/escape/SKILL.md"), "---\nname: escape\nweb_search: ../x.sh\n---\n");
         let (skills, problems) = skills(&[
             (base.join("workspace"), SkillSource::Workspace),
             (base.join("user"), SkillSource::User),
             (base.join("builtin"), SkillSource::Builtin),
         ]);
-        assert_eq!(
-            skills
-                .iter()
-                .map(|skill| skill.name.as_str())
-                .collect::<Vec<_>>(),
-            ["search", "toolkit"]
-        );
+        assert_eq!(skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(), ["search", "toolkit"]);
         assert_eq!(skills[0].description, "Mine");
         assert_eq!(skills[0].web_search.as_deref(), Some("bin/search.sh"));
         assert_eq!(skills[1].description, "Toolkit commands and flags.");

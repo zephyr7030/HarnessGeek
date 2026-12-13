@@ -1,9 +1,9 @@
 //! Kernel network observations and the native packet-capture backend.
 
-use crate::platform::helper_types::FrameworkDefaultNetwork;
-use crate::platform::net_types::{InterfaceAddress, InterfaceEntry, RouteEntry, SocketEntry, SocketProtocol};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::platform::helper_types::FrameworkDefaultNetwork;
+use crate::platform::net_types::{InterfaceAddress, InterfaceEntry, RouteEntry, SocketEntry, SocketProtocol};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(unix)]
@@ -129,10 +129,7 @@ fn walk_netlink<'a>(
             return Ok(());
         }
         if kind == NLMSG_ERROR {
-            return Err(ToolError::new(
-                ErrorCode::InternalError,
-                netlink_error_reason(body),
-            ));
+            return Err(ToolError::new(ErrorCode::InternalError, netlink_error_reason(body)));
         }
         visit(kind, body)?;
         offset += (length + 3) & !3;
@@ -175,10 +172,7 @@ pub fn complete_prefix(bytes: &[u8]) -> &[u8] {
     &bytes[..offset.min(bytes.len())]
 }
 
-fn for_each_attribute<'a>(
-    mut body: &'a [u8],
-    mut visit: impl FnMut(u16, &'a [u8]),
-) -> Result<(), ToolError> {
+fn for_each_attribute<'a>(mut body: &'a [u8], mut visit: impl FnMut(u16, &'a [u8])) -> Result<(), ToolError> {
     while body.len() >= 4 {
         let length = u16::from_ne_bytes([body[0], body[1]]) as usize;
         let kind = u16::from_ne_bytes([body[2], body[3]]);
@@ -228,9 +222,7 @@ fn address_text(family: u8, value: Option<&[u8]>) -> Option<String> {
 fn route_destination(family: u8, prefix_length: u8, destination: Option<&[u8]>) -> Option<String> {
     let address = match (family, prefix_length) {
         (AF_INET, prefix) if prefix <= 32 => match destination {
-            Some(value) if value.len() == 4 => {
-                Ipv4Addr::new(value[0], value[1], value[2], value[3]).to_string()
-            }
+            Some(value) if value.len() == 4 => Ipv4Addr::new(value[0], value[1], value[2], value[3]).to_string(),
             Some(_) => return None,
             None => "0.0.0.0".to_owned(),
         },
@@ -302,10 +294,7 @@ pub fn link_facts(link_reply: &[u8], address_reply: &[u8]) -> Result<Vec<LinkFac
             return Ok(());
         };
         if let Some(link) = links.iter_mut().find(|link| link.index == index) {
-            link.addresses.push(InterfaceAddress {
-                address: text,
-                prefix_length: Some(prefix_length),
-            });
+            link.addresses.push(InterfaceAddress { address: text, prefix_length: Some(prefix_length) });
         }
         Ok(())
     })?;
@@ -329,10 +318,7 @@ pub fn interface_entries(links: &[LinkFacts]) -> Vec<InterfaceEntry> {
 /// The R-NET-002 `routes` array of one `RTM_GETROUTE` reply. The interface name is resolved
 /// against the link facts, so a route whose output interface this host did not enumerate omits
 /// the field instead of naming a guessed one.
-pub fn route_entries(
-    route_reply: &[u8],
-    links: &[LinkFacts],
-) -> Result<Vec<RouteEntry>, ToolError> {
+pub fn route_entries(route_reply: &[u8], links: &[LinkFacts]) -> Result<Vec<RouteEntry>, ToolError> {
     let mut routes = Vec::new();
     walk_netlink(route_reply, |kind, body| {
         if kind != RTM_NEWROUTE {
@@ -365,12 +351,8 @@ pub fn route_entries(
         let Some(destination) = route_destination(family, prefix_length, destination) else {
             return Ok(());
         };
-        let interface = output_index.and_then(|index| {
-            links
-                .iter()
-                .find(|link| link.index == index)
-                .map(|link| link.name.clone())
-        });
+        let interface =
+            output_index.and_then(|index| links.iter().find(|link| link.index == index).map(|link| link.name.clone()));
         routes.push(RouteEntry {
             destination,
             gateway: address_text(family, gateway),
@@ -400,13 +382,8 @@ pub struct RouteChoice {
 /// per-network tables resolve as this daemon's own traffic would; matching the dumped tables
 /// by prefix cannot, since every network's table has its own default route. `None` is the
 /// kernel's own "no route" answer.
-pub fn looked_up_route(
-    reply: &[u8],
-    links: &[LinkFacts],
-) -> Result<Option<RouteChoice>, ToolError> {
-    if reply.len() >= NLMSG_HEADER_BYTES + 4
-        && u16::from_ne_bytes([reply[4], reply[5]]) == NLMSG_ERROR
-    {
+pub fn looked_up_route(reply: &[u8], links: &[LinkFacts]) -> Result<Option<RouteChoice>, ToolError> {
+    if reply.len() >= NLMSG_HEADER_BYTES + 4 && u16::from_ne_bytes([reply[4], reply[5]]) == NLMSG_ERROR {
         let errno = i32::from_ne_bytes([reply[16], reply[17], reply[18], reply[19]]);
         if errno == -ENETUNREACH || errno == -EHOSTUNREACH {
             return Ok(None);
@@ -428,21 +405,12 @@ pub fn looked_up_route(
             RTA_OIF => output_index = native_u32(value).or(output_index),
             _ => {}
         })?;
-        let interface = output_index.and_then(|index| {
-            links
-                .iter()
-                .find(|link| link.index == index)
-                .map(|link| link.name.clone())
-        });
-        found = Some(RouteChoice {
-            interface,
-            gateway: address_text(family, gateway),
-        });
+        let interface =
+            output_index.and_then(|index| links.iter().find(|link| link.index == index).map(|link| link.name.clone()));
+        found = Some(RouteChoice { interface, gateway: address_text(family, gateway) });
         Ok(())
     })?;
-    found
-        .map(Some)
-        .ok_or_else(|| malformed("netlink route lookup was not answered"))
+    found.map(Some).ok_or_else(|| malformed("netlink route lookup was not answered"))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -515,10 +483,7 @@ fn socket_entry(protocol: SocketProtocol, line: &str) -> Option<SocketEntry> {
         Some((address, 0)) if address == "0.0.0.0" || address == "::" => None,
         other => other,
     };
-    let state = u8::from_str_radix(fields[3], 16)
-        .ok()
-        .and_then(socket_state_name)
-        .map(str::to_owned);
+    let state = u8::from_str_radix(fields[3], 16).ok().and_then(socket_state_name).map(str::to_owned);
     Some(SocketEntry {
         protocol,
         local_address,
@@ -534,9 +499,7 @@ fn socket_entry(protocol: SocketProtocol, line: &str) -> Option<SocketEntry> {
 /// skipped, so a malformed table never becomes an invented entry.
 pub fn parse_sockets(table: &str, text: &str) -> Vec<SocketEntry> {
     let protocol = socket_protocol_for_table(table);
-    text.lines()
-        .filter_map(|line| socket_entry(protocol, line))
-        .collect()
+    text.lines().filter_map(|line| socket_entry(protocol, line)).collect()
 }
 
 /// How long one `recv` on the bounded netlink socket waits before the dump reports itself
@@ -567,22 +530,14 @@ impl MagiskNetworkSource {
     fn exchange(request: &[u8], single: bool) -> Result<SourceDump, ToolError> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-        let descriptor = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                libc::NETLINK_ROUTE,
-            )
-        };
+        let descriptor =
+            unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
         if descriptor < 0 {
             return Err(io_error("daemon netlink socket is unavailable"));
         }
         let socket = unsafe { OwnedFd::from_raw_fd(descriptor) };
         let raw = socket.as_raw_fd();
-        let window = libc::timeval {
-            tv_sec: NETLINK_TIMEOUT_SECONDS,
-            tv_usec: 0,
-        };
+        let window = libc::timeval { tv_sec: NETLINK_TIMEOUT_SECONDS, tv_usec: 0 };
         if unsafe {
             libc::setsockopt(
                 raw,
@@ -616,23 +571,13 @@ impl MagiskNetworkSource {
         let mut filled = 0usize;
         let mut complete = false;
         while filled < bytes.len() && !complete {
-            let count = unsafe {
-                libc::recv(
-                    raw,
-                    bytes[filled..].as_mut_ptr().cast(),
-                    bytes.len() - filled,
-                    0,
-                )
-            };
+            let count = unsafe { libc::recv(raw, bytes[filled..].as_mut_ptr().cast(), bytes.len() - filled, 0) };
             if count < 0 {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
                     continue;
                 }
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) {
+                if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
                     break;
                 }
                 return Err(io_error("daemon netlink reply cannot be read"));
@@ -652,10 +597,7 @@ impl MagiskNetworkSource {
             return Err(io_error("daemon netlink dump was not answered"));
         }
         bytes.truncate(filled);
-        Ok(SourceDump {
-            bytes,
-            truncated: !complete,
-        })
+        Ok(SourceDump { bytes, truncated: !complete })
     }
 
     /// `/proc/net/<table>`. A table this host cannot see leaves its family unestablished rather
@@ -680,10 +622,8 @@ impl MagiskNetworkSource {
 /// netlink does not establish Android's transport classification.
 /// Internet destinations, one per family: the kernel resolves any global address through the
 /// default network's table, so the interface it picks for these is the default network's.
-pub const DEFAULT_NETWORK_PROBES: [IpAddr; 2] = [
-    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-    IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
-];
+pub const DEFAULT_NETWORK_PROBES: [IpAddr; 2] =
+    [IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111))];
 
 /// The default network as the interface the kernel routes Internet traffic through: IPv4
 /// first, IPv6 when IPv4 has no route, none when neither has. Each network keeps its own
@@ -695,9 +635,7 @@ pub fn native_default_event_from_lookups(
     for target in DEFAULT_NETWORK_PROBES {
         let reply = lookup(target)?;
         if let Some(route) = looked_up_route(complete_prefix(&reply), links)? {
-            let interface = route
-                .interface
-                .ok_or_else(|| io_error("default route interface is unavailable"))?;
+            let interface = route.interface.ok_or_else(|| io_error("default route interface is unavailable"))?;
             return Ok(DefaultNetwork { network_id: Some(interface), transport: None });
         }
     }
@@ -735,20 +673,14 @@ fn observe_native_default(
     let mut observed = native_default_event_from_lookups(&links, |target| {
         Ok(MagiskNetworkSource::exchange(&netlink_route_lookup_request(target), true)?.bytes)
     })?;
-    let transport_error =
-        enrich_native_default_transport(&mut observed, || helper.default_network());
+    let transport_error = enrich_native_default_transport(&mut observed, || helper.default_network());
     Ok((observed, transport_error))
 }
 
 #[cfg(unix)]
 fn open_route_observer() -> Result<OwnedFd, ToolError> {
-    let descriptor = unsafe {
-        libc::socket(
-            libc::AF_NETLINK,
-            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-            libc::NETLINK_ROUTE,
-        )
-    };
+    let descriptor =
+        unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE) };
     if descriptor < 0 {
         return Err(io_error("daemon route observer socket is unavailable"));
     }
@@ -779,16 +711,8 @@ fn run_route_observer(
     let mut notification = [0u8; 8192];
     let mut last_error = None;
     let mut descriptors = [
-        libc::pollfd {
-            fd: socket.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
-        libc::pollfd {
-            fd: stop.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        },
+        libc::pollfd { fd: socket.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: stop.as_raw_fd(), events: libc::POLLIN, revents: 0 },
     ];
     loop {
         let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, -1) };
@@ -809,12 +733,7 @@ fn run_route_observer(
         let mut drained = false;
         loop {
             let count = unsafe {
-                libc::recv(
-                    socket.as_raw_fd(),
-                    notification.as_mut_ptr().cast(),
-                    notification.len(),
-                    libc::MSG_DONTWAIT,
-                )
+                libc::recv(socket.as_raw_fd(), notification.as_mut_ptr().cast(), notification.len(), libc::MSG_DONTWAIT)
             };
             if count > 0 {
                 drained = true;
@@ -852,19 +771,13 @@ fn run_route_observer(
             Ok(transport_error)
         }) {
             Ok(Some(error)) if last_error.as_ref() != Some(&error.reason) => {
-                eprintln!(
-                    "harnessgeekd: cannot classify default network transport: {}",
-                    error.reason
-                );
+                eprintln!("harnessgeekd: cannot classify default network transport: {}", error.reason);
                 last_error = Some(error.reason);
             }
             Ok(Some(_)) => {}
             Ok(None) => last_error = None,
             Err(error) if last_error.as_ref() != Some(&error.reason) => {
-                eprintln!(
-                    "harnessgeekd: cannot observe the default network: {}",
-                    error.reason
-                );
+                eprintln!("harnessgeekd: cannot observe the default network: {}", error.reason);
                 last_error = Some(error.reason);
             }
             Err(_) => {}
@@ -888,14 +801,11 @@ pub(crate) fn watch_default_network(
     let socket = open_route_observer()?;
     let (observed, transport_error) = observe_native_default(&helper)?;
     if let Some(error) = transport_error {
-        eprintln!(
-            "harnessgeekd: cannot classify default network transport: {}",
-            error.reason
-        );
+        eprintln!("harnessgeekd: cannot classify default network transport: {}", error.reason);
     }
     sink(observed);
-    let (stop, stop_thread) = UnixStream::pair()
-        .map_err(|_| io_error("native route observer stop channel is unavailable"))?;
+    let (stop, stop_thread) =
+        UnixStream::pair().map_err(|_| io_error("native route observer stop channel is unavailable"))?;
     let thread = std::thread::Builder::new()
         .name("harnessgeek-network-default".to_owned())
         .spawn(move || {
@@ -948,20 +858,13 @@ impl MagiskNetworkSource {
     pub(crate) fn socket_text(&self, table: &str) -> Result<Option<String>, ToolError> {
         Self::table(table)
     }
-
-
 }
 
 /// `LinkProperties` DNS servers, in the `{"dns":[{"server":"..."}]}` reply shape the APK surface
 /// and the framework helper encode. A snapshot without a usable `dns` array, or with an entry that
 /// carries no server, leaves the family unestablished rather than reporting a shortened one.
 pub fn dns_servers_from_snapshot(payload: &serde_json::Value) -> Option<Vec<String>> {
-    payload
-        .get("dns")?
-        .as_array()?
-        .iter()
-        .map(|entry| entry.get("server")?.as_str().map(str::to_owned))
-        .collect()
+    payload.get("dns")?.as_array()?.iter().map(|entry| entry.get("server")?.as_str().map(str::to_owned)).collect()
 }
 
 /// One dump request: the netlink header followed by the zeroed family header its kind reads.

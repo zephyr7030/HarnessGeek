@@ -21,8 +21,7 @@ mod live {
     use crate::tools::Tools;
 
     type CurrentTools = dyn Fn() -> Result<Arc<Tools>, ToolError> + Send + Sync;
-    type BrowserSearch =
-        dyn Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> + Send + Sync;
+    type BrowserSearch = dyn Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> + Send + Sync;
 
     #[derive(Clone)]
     pub(crate) struct Backend {
@@ -33,27 +32,13 @@ mod live {
     impl Backend {
         pub(crate) fn new(
             current: impl Fn() -> Result<Arc<Tools>, ToolError> + Send + Sync + 'static,
-            search: impl Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError>
-            + Send
-            + Sync
-            + 'static,
+            search: impl Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> + Send + Sync + 'static,
         ) -> Self {
-            Self {
-                current: Arc::new(current),
-                search: Arc::new(search),
-            }
+            Self { current: Arc::new(current), search: Arc::new(search) }
         }
 
-        pub(crate) fn call(
-            &self,
-            tool: &str,
-            action: &str,
-            input: Value,
-        ) -> Result<Value, ToolCallError> {
-            (self.current)()
-                .map_err(ToolCallError::Host)?
-                .call(tool, action, input)
-                .map_err(ToolCallError::Tool)
+        pub(crate) fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
+            (self.current)().map_err(ToolCallError::Host)?.call(tool, action, input).map_err(ToolCallError::Tool)
         }
 
         pub(crate) async fn acquire_screen(&self) -> Result<Option<Arc<ScreenPermit>>, ToolError> {
@@ -64,10 +49,7 @@ mod live {
             (self.current)()?.read_image(image)
         }
 
-        pub(crate) fn web_search(
-            &self,
-            input: WebSearchInput,
-        ) -> Result<Vec<WebSearchResult>, ToolError> {
+        pub(crate) fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
             (self.search)(input)
         }
     }
@@ -86,10 +68,7 @@ mod fake {
         fn read_image(&self, image: &str) -> Result<(Vec<u8>, String), ToolError>;
 
         fn web_search(&self, _input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
-            Err(ToolError::new(
-                ErrorCode::CapabilityUnavailable,
-                "frontend web search is unavailable",
-            ))
+            Err(ToolError::new(ErrorCode::CapabilityUnavailable, "frontend web search is unavailable"))
         }
     }
 
@@ -104,20 +83,12 @@ mod fake {
         #[cfg(unix)]
         pub(crate) fn new(
             current: impl Fn() -> Result<Arc<crate::tools::Tools>, ToolError> + Send + Sync + 'static,
-            search: impl Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError>
-            + Send
-            + Sync
-            + 'static,
+            search: impl Fn(WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> + Send + Sync + 'static,
         ) -> Self {
             Self::Live(live::Backend::new(current, search))
         }
 
-        pub(crate) fn call(
-            &self,
-            tool: &str,
-            action: &str,
-            input: Value,
-        ) -> Result<Value, ToolCallError> {
+        pub(crate) fn call(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolCallError> {
             match self {
                 #[cfg(unix)]
                 Self::Live(backend) => backend.call(tool, action, input),
@@ -141,10 +112,7 @@ mod fake {
             }
         }
 
-        pub(crate) fn web_search(
-            &self,
-            input: WebSearchInput,
-        ) -> Result<Vec<WebSearchResult>, ToolError> {
+        pub(crate) fn web_search(&self, input: WebSearchInput) -> Result<Vec<WebSearchResult>, ToolError> {
             match self {
                 #[cfg(unix)]
                 Self::Live(backend) => backend.web_search(input),

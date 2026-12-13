@@ -5,12 +5,7 @@ use crate::id::UuidV4;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "action",
-    content = "input",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AskUserCall {
     Ask(AskUserInput),
 }
@@ -25,12 +20,7 @@ pub struct AskUserInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "action",
-    content = "input",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SkillCall {
     Load(SkillLoadInput),
 }
@@ -45,12 +35,7 @@ pub struct SkillLoadInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "action",
-    content = "input",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FetchCall {
     Get(FetchGetInput),
 }
@@ -65,12 +50,7 @@ pub struct FetchGetInput {
 pub const WEB_SEARCH_OPERATION: &str = "web_search";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "action",
-    content = "input",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WebSearchCall {
     Query(WebSearchInput),
 }
@@ -92,12 +72,7 @@ pub struct WebSearchResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "action",
-    content = "input",
-    rename_all = "snake_case",
-    deny_unknown_fields
-)]
+#[serde(tag = "action", content = "input", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionCall {
     List(SessionListInput),
     Read(SessionReadInput),

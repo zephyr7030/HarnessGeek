@@ -3,13 +3,12 @@
 //! sessions is the caller's.
 
 use crate::agent::provider::{
-    self, ChatRequest, Completion, Failure, Message, Part, ProviderError, StopReason, StreamEvent,
-    ToolCall, ToolSpec,
+    self, ChatRequest, Completion, Failure, Message, Part, ProviderError, StopReason, StreamEvent, ToolCall, ToolSpec,
 };
+use crate::agent::records::{RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
 use crate::agent::settings::{Endpoint, ModelSpec, Protocol};
 use crate::agent::store::{Transcript, effective};
 use crate::agent::{compact, context};
-use crate::agent::records::{RecordBody, ThinkingBlock, ToolOutcome, TranscriptRecord, TurnEndStatus, UserSource};
 use crate::error::ErrorCode;
 use crate::error::ToolError;
 use serde_json::{Value, json};
@@ -92,9 +91,7 @@ impl RetryBudget {
 }
 
 fn backoff(attempt: u32, cap: Duration) -> Duration {
-    RETRY_FIRST_WAIT
-        .saturating_mul(1 << attempt.min(16))
-        .min(cap)
+    RETRY_FIRST_WAIT.saturating_mul(1 << attempt.min(16)).min(cap)
 }
 
 /// Up to a fifth off, so sessions that failed together do not retry together.
@@ -209,10 +206,7 @@ impl Control {
 
     /// Interjections and the answer the turn did not take before it ended.
     pub fn take_pending(&self) -> (Vec<Interjection>, Option<String>) {
-        (
-            std::mem::take(&mut *lock(&self.interjections)),
-            lock(&self.answer).take(),
-        )
+        (std::mem::take(&mut *lock(&self.interjections)), lock(&self.answer).take())
     }
 
     pub fn stopped(&self) -> bool {
@@ -273,21 +267,9 @@ impl Session<'_> {
         self.end_with(status, error, None)
     }
 
-    fn end_with(
-        &self,
-        status: TurnEndStatus,
-        error: Option<String>,
-        cause: Option<Failure>,
-    ) -> Result<(), ToolError> {
+    fn end_with(&self, status: TurnEndStatus, error: Option<String>, cause: Option<Failure>) -> Result<(), ToolError> {
         let cause = cause.map(|failure| failure.code().to_owned());
-        self.append(
-            None,
-            RecordBody::TurnEnd {
-                status,
-                error,
-                cause,
-            },
-        )
+        self.append(None, RecordBody::TurnEnd { status, error, cause })
     }
 }
 
@@ -308,10 +290,7 @@ pub async fn run_turn(
     loop {
         let interjections = std::mem::take(&mut *lock(&session.control.interjections));
         for item in interjections {
-            session.append(
-                None,
-                user_record_with(item.text, item.attachments, UserSource::Interjection),
-            )?;
+            session.append(None, user_record_with(item.text, item.attachments, UserSource::Interjection))?;
         }
         if session.control.stopped() {
             session.end(TurnEndStatus::Stopped, None)?;
@@ -329,8 +308,7 @@ pub async fn run_turn(
             session.end(TurnEndStatus::Stopped, None)?;
             return Ok(TurnOutcome::Stopped);
         }
-        let mut messages =
-            context::messages(lock(session.transcript).records(), session.resolve, cleared)?;
+        let mut messages = context::messages(lock(session.transcript).records(), session.resolve, cleared)?;
         attach_tail(&mut messages, &setup.tail);
         let completion = match request_model(session, setup, model, &messages).await? {
             Requested::Done(completion) => completion,
@@ -338,19 +316,13 @@ pub async fn run_turn(
                 session.end(TurnEndStatus::Stopped, None)?;
                 return Ok(TurnOutcome::Stopped);
             }
-            Requested::Failed(error)
-                if error.failure == Failure::ContextOverflow && !overflow_retried =>
-            {
+            Requested::Failed(error) if error.failure == Failure::ContextOverflow && !overflow_retried => {
                 overflow_retried = true;
                 summarize_now = true;
                 continue;
             }
             Requested::Failed(error) => {
-                session.end_with(
-                    TurnEndStatus::Failed,
-                    Some(error.message.clone()),
-                    Some(error.failure),
-                )?;
+                session.end_with(TurnEndStatus::Failed, Some(error.message.clone()), Some(error.failure))?;
                 return Ok(TurnOutcome::Failed(error.message));
             }
         };
@@ -375,11 +347,7 @@ pub async fn run_turn(
             };
             session.append(
                 model_ref,
-                RecordBody::ToolCall {
-                    call_id: call.id.clone(),
-                    tool: call.name.clone(),
-                    arguments,
-                },
+                RecordBody::ToolCall { call_id: call.id.clone(), tool: call.name.clone(), arguments },
             )?;
         }
         if completion.tool_calls.is_empty() {
@@ -394,13 +362,7 @@ pub async fn run_turn(
             let cut = completion.stop == Some(StopReason::MaxTokens);
             if cut && continuations < CONTINUATION_LIMIT {
                 continuations += 1;
-                session.append(
-                    None,
-                    user_record(
-                        CONTINUE_AFTER_OUTPUT_LIMIT.to_owned(),
-                        UserSource::Continuation,
-                    ),
-                )?;
+                session.append(None, user_record(CONTINUE_AFTER_OUTPUT_LIMIT.to_owned(), UserSource::Continuation))?;
                 continue;
             }
             let error = cut.then(|| "the reply reached the maximum output length".to_owned());
@@ -417,13 +379,7 @@ pub async fn run_turn(
             let unasked = call.name == ASK_USER && asked_question(call).is_none();
             // One question at a time: an answer names the call it answers, and the App shows
             // one card to answer.
-            if call.name == ASK_USER
-                && setup.can_ask
-                && enabled
-                && !malformed
-                && !unasked
-                && waiting.is_none()
-            {
+            if call.name == ASK_USER && setup.can_ask && enabled && !malformed && !unasked && waiting.is_none() {
                 waiting = Some(call.id.clone());
                 continue;
             }
@@ -444,9 +400,7 @@ pub async fn run_turn(
                     "only one ask_user per reply: this question was not shown; ask it after the user answers the first",
                 )
             } else if call.name == ASK_USER {
-                error_output(
-                    "ask_user is not available in automation runs; stop and explain why instead",
-                )
+                error_output("ask_user is not available in automation runs; stop and explain why instead")
             } else if session.control.stopped() {
                 cancelled_output()
             } else {
@@ -462,14 +416,7 @@ pub async fn run_turn(
                 },
             )?;
             for (path, change) in output.diffs {
-                session.append(
-                    None,
-                    RecordBody::Diff {
-                        call_id: call.id.clone(),
-                        path,
-                        change,
-                    },
-                )?;
+                session.append(None, RecordBody::Diff { call_id: call.id.clone(), path, change })?;
             }
         }
         if let Some(call_id) = waiting {
@@ -509,9 +456,7 @@ async fn compact_if_needed(
         let transcript = lock(session.transcript);
         let records = transcript.records();
         let cleared = compact::cleared_through(records, thresholds);
-        let over = force
-            || compact::estimated_input(records, &setup.system, cleared)
-                >= thresholds.summary_trigger;
+        let over = force || compact::estimated_input(records, &setup.system, cleared) >= thresholds.summary_trigger;
         let pending = over
             .then(|| compact::fallback_boundary(records, thresholds.summary_keep))
             .flatten()
@@ -527,18 +472,8 @@ async fn compact_if_needed(
     };
     match summary {
         Ok(text) => {
-            session.append(
-                None,
-                RecordBody::Summary {
-                    text,
-                    first_seq,
-                    last_seq,
-                },
-            )?;
-            Ok(Ok(compact::cleared_through(
-                lock(session.transcript).records(),
-                thresholds,
-            )))
+            session.append(None, RecordBody::Summary { text, first_seq, last_seq })?;
+            Ok(Ok(compact::cleared_through(lock(session.transcript).records(), thresholds)))
         }
         Err(message) => Ok(Err(message)),
     }
@@ -568,10 +503,9 @@ async fn request_model(
                 match &event {
                     StreamEvent::Thinking(text) => match partial.thinking.last_mut() {
                         Some(ThinkingBlock::Thinking { text: buffer, .. }) => buffer.push_str(text),
-                        _ => partial.thinking.push(ThinkingBlock::Thinking {
-                            text: (*text).to_owned(),
-                            signature: None,
-                        }),
+                        _ => {
+                            partial.thinking.push(ThinkingBlock::Thinking { text: (*text).to_owned(), signature: None })
+                        }
                     },
                     StreamEvent::Text(text) => partial.text.push_str(text),
                     StreamEvent::ToolCall { .. } => {}
@@ -610,11 +544,7 @@ async fn request_model(
     }
 }
 
-fn record_partial(
-    session: &Session<'_>,
-    model_ref: Option<&str>,
-    partial: &Completion,
-) -> Result<(), ToolError> {
+fn record_partial(session: &Session<'_>, model_ref: Option<&str>, partial: &Completion) -> Result<(), ToolError> {
     if partial.text.is_empty() && partial.thinking.is_empty() {
         return Ok(());
     }
@@ -671,23 +601,13 @@ pub fn asked_question(call: &ToolCall) -> Option<crate::agent::tool_inputs::AskU
 /// not the turn has stopped to wait for it.
 pub fn open_question(records: &[TranscriptRecord]) -> Option<String> {
     let (_, open_calls) = open_calls(records);
-    open_calls
-        .into_iter()
-        .find(|(_, asks)| *asks)
-        .map(|(id, _)| id)
+    open_calls.into_iter().find(|(_, asks)| *asks).map(|(id, _)| id)
 }
 
 pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
     let (turn_open, open_calls) = open_calls(records);
-    let waiting = open_calls
-        .iter()
-        .find(|(_, asks)| *asks)
-        .map(|(id, _)| id.clone());
-    let others: Vec<String> = open_calls
-        .into_iter()
-        .filter(|(_, asks)| !asks)
-        .map(|(id, _)| id)
-        .collect();
+    let waiting = open_calls.iter().find(|(_, asks)| *asks).map(|(id, _)| id.clone());
+    let others: Vec<String> = open_calls.into_iter().filter(|(_, asks)| !asks).map(|(id, _)| id).collect();
     match waiting {
         Some(call_id) if others.is_empty() => SessionState::Waiting { call_id },
         _ if turn_open || !others.is_empty() => SessionState::Interrupted { open_calls: others },
@@ -701,23 +621,14 @@ fn open_calls(records: &[TranscriptRecord]) -> (bool, Vec<(String, bool)>) {
     let mut open_calls: Vec<(String, bool)> = Vec::new();
     for record in effective(records) {
         match &record.body {
-            RecordBody::User {
-                source: UserSource::Answer,
-                answers_call,
-                ..
-            } => open_calls.retain(|(id, _)| Some(id) != answers_call.as_ref()),
-            RecordBody::User {
-                source: UserSource::Interjection,
-                ..
-            } => {}
+            RecordBody::User { source: UserSource::Answer, answers_call, .. } => {
+                open_calls.retain(|(id, _)| Some(id) != answers_call.as_ref())
+            }
+            RecordBody::User { source: UserSource::Interjection, .. } => {}
             RecordBody::User { .. } => turn_open = true,
             // A question whose arguments were cut off or ask nothing was never asked: it is an
             // open call like any other, which recovery cancels.
-            RecordBody::ToolCall {
-                call_id,
-                tool,
-                arguments,
-            } => {
+            RecordBody::ToolCall { call_id, tool, arguments } => {
                 let asked = tool == ASK_USER
                     && asked_question(&ToolCall {
                         id: call_id.clone(),
@@ -750,11 +661,7 @@ pub fn recover(transcript: &mut Transcript) -> Result<SessionState, ToolError> {
             transcript.append(
                 now_ms(),
                 None,
-                RecordBody::TurnEnd {
-                    status: TurnEndStatus::Interrupted,
-                    error: None,
-                    cause: None,
-                },
+                RecordBody::TurnEnd { status: TurnEndStatus::Interrupted, error: None, cause: None },
             )?;
         }
     }
@@ -762,10 +669,7 @@ pub fn recover(transcript: &mut Transcript) -> Result<SessionState, ToolError> {
 }
 
 /// The record that answers a waiting `ask_user` call.
-pub fn answer_record(
-    session_records: &[TranscriptRecord],
-    text: String,
-) -> Result<RecordBody, ToolError> {
+pub fn answer_record(session_records: &[TranscriptRecord], text: String) -> Result<RecordBody, ToolError> {
     match session_state(session_records) {
         SessionState::Waiting { call_id } => Ok(RecordBody::User {
             text,
@@ -774,10 +678,7 @@ pub fn answer_record(
             answers_call: Some(call_id),
             config: None,
         }),
-        _ => Err(ToolError::new(
-            ErrorCode::StaleReference,
-            "the session is not waiting for an answer",
-        )),
+        _ => Err(ToolError::new(ErrorCode::StaleReference, "the session is not waiting for an answer")),
     }
 }
 
@@ -786,13 +687,7 @@ pub fn user_record(text: String, source: UserSource) -> RecordBody {
 }
 
 pub fn user_record_with(text: String, attachments: Vec<String>, source: UserSource) -> RecordBody {
-    RecordBody::User {
-        text,
-        attachments,
-        source,
-        answers_call: None,
-        config: None,
-    }
+    RecordBody::User { text, attachments, source, answers_call: None, config: None }
 }
 
 fn cancelled_result(call_id: &str) -> RecordBody {
@@ -815,20 +710,13 @@ pub fn cancelled_output() -> ToolOutput {
 }
 
 fn error_output(message: &str) -> ToolOutput {
-    ToolOutput {
-        outcome: ToolOutcome::Error,
-        output: json!(message),
-        images: Vec::new(),
-        diffs: Vec::new(),
-    }
+    ToolOutput { outcome: ToolOutcome::Error, output: json!(message), images: Vec::new(), diffs: Vec::new() }
 }
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        })
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

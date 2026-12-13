@@ -1,9 +1,9 @@
 //! Files a tool result names by reference, such as screenshots: `dbref:<kind>:<id>`, kept under the
 //! data root's `tmp/artifacts/` for a day, at most `MAX_COUNT` of them and `MAX_BYTES` in all.
 
-use crate::id::UuidV4;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -19,24 +19,17 @@ fn directory(base: &Path) -> PathBuf {
 }
 
 /// Stores `bytes` as a new `kind` artifact with file extension `extension`; its reference.
-pub(crate) fn publish(
-    base: &Path,
-    kind: &str,
-    extension: &str,
-    bytes: &[u8],
-) -> Result<String, ToolError> {
+pub(crate) fn publish(base: &Path, kind: &str, extension: &str, bytes: &[u8]) -> Result<String, ToolError> {
     let directory = directory(base);
     fs::create_dir_all(&directory).map_err(io)?;
     prune(&directory, bytes.len() as u64);
     let id = uuid::Uuid::new_v4().hyphenated().to_string();
     let path = directory.join(format!("{kind}-{id}.{extension}"));
     let temporary = directory.join(format!(".{kind}-{id}.part"));
-    fs::write(&temporary, bytes)
-        .and_then(|()| fs::rename(&temporary, &path))
-        .map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            io(error)
-        })?;
+    fs::write(&temporary, bytes).and_then(|()| fs::rename(&temporary, &path)).map_err(|error| {
+        let _ = fs::remove_file(&temporary);
+        io(error)
+    })?;
     Ok(format!("dbref:{kind}:{id}"))
 }
 
@@ -58,9 +51,7 @@ pub(crate) fn find(base: &Path, reference: &str) -> Result<PathBuf, ToolError> {
     let (kind, id) = reference
         .strip_prefix("dbref:")
         .and_then(|rest| rest.split_once(':'))
-        .filter(|(kind, id)| {
-            kind.bytes().all(|byte| byte.is_ascii_lowercase()) && uuid::Uuid::parse_str(id).is_ok()
-        })
+        .filter(|(kind, id)| kind.bytes().all(|byte| byte.is_ascii_lowercase()) && uuid::Uuid::parse_str(id).is_ok())
         .ok_or_else(missing)?;
     let prefix = format!("{kind}-{id}.");
     fs::read_dir(directory(base))
@@ -91,11 +82,7 @@ fn prune(directory: &Path, incoming: u64) {
         if expired(&path) {
             let _ = fs::remove_file(&path);
         } else if let Ok(metadata) = entry.metadata() {
-            kept.push((
-                metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                metadata.len(),
-                path,
-            ));
+            kept.push((metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH), metadata.len(), path));
         }
     }
     kept.sort();
@@ -147,9 +134,8 @@ pub(crate) fn expire_outputs(base: &Path, now: SystemTime) -> Result<Option<Syst
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(output_error(error)),
         };
-        let expiry = modified
-            .checked_add(TTL)
-            .ok_or_else(|| ToolError::invalid("output file expiry is out of bounds"))?;
+        let expiry =
+            modified.checked_add(TTL).ok_or_else(|| ToolError::invalid("output file expiry is out of bounds"))?;
         if expiry <= now {
             match fs::remove_file(entry.path()) {
                 Ok(()) => {}
@@ -166,8 +152,7 @@ pub(crate) fn expire_outputs(base: &Path, now: SystemTime) -> Result<Option<Syst
 fn is_managed_file_name(name: &str) -> bool {
     let name = name.strip_suffix(".tmp").unwrap_or(name);
     name.split_once('.').is_some_and(|(id, extension)| {
-        UuidV4::parse(id).is_ok()
-            && matches!(extension, "stdout" | "stderr" | "pcap" | "packet")
+        UuidV4::parse(id).is_ok() && matches!(extension, "stdout" | "stderr" | "pcap" | "packet")
     })
 }
 

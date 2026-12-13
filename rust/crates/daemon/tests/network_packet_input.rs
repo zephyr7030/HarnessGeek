@@ -10,38 +10,19 @@ fn parse(value: serde_json::Value) -> Result<NetworkPacketInput, serde_json::Err
 
 #[test]
 fn every_decode_source_deserializes_to_its_typed_source() {
-    let packet = FileTarget {
-        target_type: FileTargetType::Path,
-        value: "/tmp/test.packet".to_owned(),
-    };
-    let capture = FileTarget {
-        target_type: FileTargetType::Path,
-        value: "/tmp/test.pcap".to_owned(),
-    };
+    let packet = FileTarget { target_type: FileTargetType::Path, value: "/tmp/test.packet".to_owned() };
+    let capture = FileTarget { target_type: FileTargetType::Path, value: "/tmp/test.pcap".to_owned() };
     assert_eq!(
         parse(json!({"operation": "decode", "packet_file": packet})).unwrap(),
-        NetworkPacketInput::Decode {
-            source: PacketDecodeSource::File {
-                packet_file: packet,
-            },
-        }
+        NetworkPacketInput::Decode { source: PacketDecodeSource::File { packet_file: packet } }
     );
     assert_eq!(
         parse(json!({"operation": "decode", "raw_base64": "AAAA"})).unwrap(),
-        NetworkPacketInput::Decode {
-            source: PacketDecodeSource::Raw {
-                raw_base64: "AAAA".to_owned(),
-            },
-        }
+        NetworkPacketInput::Decode { source: PacketDecodeSource::Raw { raw_base64: "AAAA".to_owned() } }
     );
     assert_eq!(
         parse(json!({"operation": "decode", "capture_file": capture, "index": 3})).unwrap(),
-        NetworkPacketInput::Decode {
-            source: PacketDecodeSource::Capture {
-                capture_file: capture,
-                index: 3,
-            },
-        }
+        NetworkPacketInput::Decode { source: PacketDecodeSource::Capture { capture_file: capture, index: 3 } }
     );
 }
 
@@ -61,10 +42,6 @@ fn decode_refuses_mixed_partial_or_unknown_sources() {
 
 #[test]
 fn a_decoded_input_serializes_back_to_the_same_public_shape() {
-    let value =
-        json!({"operation": "decode", "packet_file": {"type":"path", "value":"/tmp/test.packet"}});
-    assert_eq!(
-        serde_json::to_value(parse(value.clone()).unwrap()).unwrap(),
-        value
-    );
+    let value = json!({"operation": "decode", "packet_file": {"type":"path", "value":"/tmp/test.packet"}});
+    assert_eq!(serde_json::to_value(parse(value.clone()).unwrap()).unwrap(), value);
 }

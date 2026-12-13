@@ -51,11 +51,7 @@ mod tests {
             let mut decoder = Decoder::default();
             let mut events = decoder.push(&wire[..split]);
             events.extend(decoder.push(&wire[split..]));
-            assert_eq!(
-                events,
-                ["{\"a\":1}", "line1\nline2", "[DONE]"],
-                "split at {split}"
-            );
+            assert_eq!(events, ["{\"a\":1}", "line1\nline2", "[DONE]"], "split at {split}");
         }
     }
 

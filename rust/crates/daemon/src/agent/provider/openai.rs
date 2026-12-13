@@ -1,11 +1,11 @@
 //! OpenAI Chat Completions, as DeepSeek and other compatible services also speak it.
 
 use super::{
-    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
-    StreamEvent, parse_arguments, parts_text,
+    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason, StreamEvent,
+    parse_arguments, parts_text,
 };
-use crate::agent::settings::{Endpoint, ThinkingStyle};
 use crate::agent::records::{ThinkingBlock, Usage};
+use crate::agent::settings::{Endpoint, ThinkingStyle};
 use serde_json::{Map, Value, json};
 
 pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
@@ -16,21 +16,10 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
             Message::User(parts) => {
                 messages.push(json!({"role": "user", "content": user_content(parts)}));
             }
-            Message::Assistant {
-                thinking,
-                text,
-                tool_calls,
-            } => {
+            Message::Assistant { thinking, text, tool_calls } => {
                 let mut entry = Map::new();
                 entry.insert("role".into(), "assistant".into());
-                entry.insert(
-                    "content".into(),
-                    if text.is_empty() {
-                        Value::Null
-                    } else {
-                        text.as_str().into()
-                    },
-                );
+                entry.insert("content".into(), if text.is_empty() { Value::Null } else { text.as_str().into() });
                 // DeepSeek requires every earlier turn's reasoning back once tools are in play.
                 if style == ThinkingStyle::ThinkingType {
                     let reasoning = reasoning_text(thinking);
@@ -63,10 +52,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
                     }));
                     for part in &result.content {
                         if let Part::Image { .. } = part {
-                            images.push(Part::Text(format!(
-                                "Image returned by tool call {}:",
-                                result.call_id
-                            )));
+                            images.push(Part::Text(format!("Image returned by tool call {}:", result.call_id)));
                             images.push(part.clone());
                         }
                     }
@@ -99,11 +85,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
     }
     match style {
         ThinkingStyle::ThinkingType => {
-            let kind = if request.thinking {
-                "enabled"
-            } else {
-                "disabled"
-            };
+            let kind = if request.thinking { "enabled" } else { "disabled" };
             body["thinking"] = json!({"type": kind});
             body["max_tokens"] = endpoint.model.max_output.into();
         }
@@ -132,10 +114,7 @@ fn user_content(parts: &[Part]) -> Value {
         .iter()
         .map(|part| match part {
             Part::Text(text) => json!({"type": "text", "text": text}),
-            Part::Image {
-                media_type,
-                data_base64,
-            } => json!({"type": "image_url", "image_url": {
+            Part::Image { media_type, data_base64 } => json!({"type": "image_url", "image_url": {
                 "url": format!("data:{media_type};base64,{data_base64}"),
             }}),
         })
@@ -253,10 +232,7 @@ impl Stream {
         let thinking = if self.reasoning.is_empty() {
             Vec::new()
         } else {
-            vec![ThinkingBlock::Thinking {
-                text: std::mem::take(&mut self.reasoning),
-                signature: None,
-            }]
+            vec![ThinkingBlock::Thinking { text: std::mem::take(&mut self.reasoning), signature: None }]
         };
         Completion {
             thinking,
@@ -284,24 +260,17 @@ impl Stream {
 }
 
 impl ProtocolStream for Stream {
-    fn accept(
-        &mut self,
-        data: &str,
-        sink: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<Flow, ProviderError> {
+    fn accept(&mut self, data: &str, sink: &mut dyn FnMut(StreamEvent<'_>)) -> Result<Flow, ProviderError> {
         if data.trim() == "[DONE]" {
             return Ok(Flow::Done);
         }
-        let chunk: Value = serde_json::from_str(data)
-            .map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
+        let chunk: Value =
+            serde_json::from_str(data).map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
         if let Some(message) = chunk.pointer("/error/message").and_then(Value::as_str) {
             let code = chunk
                 .pointer("/error/code")
                 .or_else(|| chunk.pointer("/error/type"))
-                .map(|code| {
-                    code.as_str()
-                        .map_or_else(|| code.to_string(), str::to_owned)
-                })
+                .map(|code| code.as_str().map_or_else(|| code.to_string(), str::to_owned))
                 .unwrap_or_default();
             return Err(ProviderError::new(
                 super::error::classify(None, &code, message),
@@ -323,10 +292,7 @@ impl ProtocolStream for Stream {
             return Ok(Flow::Continue);
         };
         let delta = &choice["delta"];
-        if let Some(reasoning) = delta["reasoning_content"]
-            .as_str()
-            .filter(|text| !text.is_empty())
-        {
+        if let Some(reasoning) = delta["reasoning_content"].as_str().filter(|text| !text.is_empty()) {
             sink(StreamEvent::Thinking(reasoning));
             self.reasoning.push_str(reasoning);
         }
@@ -335,19 +301,13 @@ impl ProtocolStream for Stream {
             self.text.push_str(text);
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
-            let index = call["index"]
-                .as_u64()
-                .and_then(|index| usize::try_from(index).ok())
-                .unwrap_or(self.calls.len());
+            let index =
+                call["index"].as_u64().and_then(|index| usize::try_from(index).ok()).unwrap_or(self.calls.len());
             if index > self.calls.len() {
                 return Err(ProviderError::fatal("the model stream skipped a tool call"));
             }
             if index == self.calls.len() {
-                self.calls.push(PendingCall {
-                    id: String::new(),
-                    name: String::new(),
-                    arguments: String::new(),
-                });
+                self.calls.push(PendingCall { id: String::new(), name: String::new(), arguments: String::new() });
             }
             let pending = &mut self.calls[index];
             if let Some(id) = call["id"].as_str() {
@@ -355,10 +315,7 @@ impl ProtocolStream for Stream {
             }
             if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
                 pending.name.push_str(name);
-                sink(StreamEvent::ToolCall {
-                    id: &pending.id,
-                    name: &pending.name,
-                });
+                sink(StreamEvent::ToolCall { id: &pending.id, name: &pending.name });
             }
             if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
                 pending.arguments.push_str(arguments);
@@ -377,16 +334,9 @@ impl ProtocolStream for Stream {
                 self.completion(thinking_ms),
             ));
         }
-        if let Some(call) = self
-            .calls
-            .iter()
-            .find(|call| call.id.is_empty() || call.name.is_empty())
-        {
+        if let Some(call) = self.calls.iter().find(|call| call.id.is_empty() || call.name.is_empty()) {
             let message = format!("the model sent an incomplete tool call {:?}", call.name);
-            return Err(ProviderError::retryable(
-                message,
-                self.completion(thinking_ms),
-            ));
+            return Err(ProviderError::retryable(message, self.completion(thinking_ms)));
         }
         Ok(self.completion(thinking_ms))
     }
@@ -414,12 +364,7 @@ mod tests {
     }
 
     fn endpoint(model: &ModelSpec) -> Endpoint<'_> {
-        Endpoint {
-            protocol: Protocol::Openai,
-            base_url: "https://api.deepseek.com",
-            api_key: "k",
-            model,
-        }
+        Endpoint { protocol: Protocol::Openai, base_url: "https://api.deepseek.com", api_key: "k", model }
     }
 
     fn feed(stream: &mut Stream, lines: &[&str]) -> (Vec<String>, bool) {
@@ -440,10 +385,7 @@ mod tests {
         let messages = [
             Message::User(vec![Part::Text("look".into())]),
             Message::Assistant {
-                thinking: vec![ThinkingBlock::Thinking {
-                    text: "need a screenshot".into(),
-                    signature: None,
-                }],
+                thinking: vec![ThinkingBlock::Thinking { text: "need a screenshot".into(), signature: None }],
                 text: String::new(),
                 tool_calls: vec![ToolCall {
                     id: "c1".into(),
@@ -455,57 +397,27 @@ mod tests {
                 call_id: "c1".into(),
                 content: vec![
                     Part::Text("3 nodes".into()),
-                    Part::Image {
-                        media_type: "image/png".into(),
-                        data_base64: "AAAA".into(),
-                    },
+                    Part::Image { media_type: "image/png".into(), data_base64: "AAAA".into() },
                 ],
                 is_error: false,
             }]),
         ];
-        let tools = [ToolSpec {
-            name: "visual".into(),
-            description: "screen".into(),
-            input_schema: json!({"type": "object"}),
-        }];
+        let tools =
+            [ToolSpec { name: "visual".into(), description: "screen".into(), input_schema: json!({"type": "object"}) }];
         let body = body(
             &endpoint(&model),
-            &ChatRequest {
-                session_id: "s",
-                system: "sys",
-                messages: &messages,
-                tools: &tools,
-                thinking: true,
-            },
+            &ChatRequest { session_id: "s", system: "sys", messages: &messages, tools: &tools, thinking: true },
         );
         assert_eq!(body["thinking"], json!({"type": "enabled"}));
         assert_eq!(body["max_tokens"], 32_000);
-        assert_eq!(
-            body["messages"][0],
-            json!({"role": "system", "content": "sys"})
-        );
-        assert_eq!(
-            body["messages"][1],
-            json!({"role": "user", "content": "look"})
-        );
-        assert_eq!(
-            body["messages"][2]["reasoning_content"],
-            "need a screenshot"
-        );
+        assert_eq!(body["messages"][0], json!({"role": "system", "content": "sys"}));
+        assert_eq!(body["messages"][1], json!({"role": "user", "content": "look"}));
+        assert_eq!(body["messages"][2]["reasoning_content"], "need a screenshot");
         assert_eq!(body["messages"][2]["content"], Value::Null);
-        assert_eq!(
-            body["messages"][2]["tool_calls"][0]["function"]["arguments"],
-            "{\"action\":\"observe\"}"
-        );
-        assert_eq!(
-            body["messages"][3],
-            json!({"role": "tool", "tool_call_id": "c1", "content": "3 nodes"})
-        );
+        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["arguments"], "{\"action\":\"observe\"}");
+        assert_eq!(body["messages"][3], json!({"role": "tool", "tool_call_id": "c1", "content": "3 nodes"}));
         assert_eq!(body["messages"][4]["role"], "user");
-        assert_eq!(
-            body["messages"][4]["content"][1]["image_url"]["url"],
-            "data:image/png;base64,AAAA"
-        );
+        assert_eq!(body["messages"][4]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
         assert_eq!(body["tools"][0]["function"]["name"], "visual");
     }
 
@@ -513,22 +425,13 @@ mod tests {
     fn reasoning_effort_uses_completion_token_limit_and_no_reasoning_echo() {
         let model = model(ThinkingStyle::ReasoningEffort);
         let messages = [Message::Assistant {
-            thinking: vec![ThinkingBlock::Thinking {
-                text: "x".into(),
-                signature: None,
-            }],
+            thinking: vec![ThinkingBlock::Thinking { text: "x".into(), signature: None }],
             text: "hi".into(),
             tool_calls: vec![],
         }];
         let body = body(
             &endpoint(&model),
-            &ChatRequest {
-                session_id: "s",
-                system: "s",
-                messages: &messages,
-                tools: &[],
-                thinking: false,
-            },
+            &ChatRequest { session_id: "s", system: "s", messages: &messages, tools: &[], thinking: false },
         );
         assert_eq!(body["reasoning_effort"], "low");
         assert_eq!(body["max_completion_tokens"], 32_000);
@@ -564,33 +467,17 @@ mod tests {
             ]
         );
         let completion = stream.finish(Some(5)).unwrap();
-        assert_eq!(
-            completion.thinking,
-            [ThinkingBlock::Thinking {
-                text: "think more".into(),
-                signature: None
-            }]
-        );
+        assert_eq!(completion.thinking, [ThinkingBlock::Thinking { text: "think more".into(), signature: None }]);
         assert_eq!(completion.text, "ok");
         assert_eq!(completion.tool_calls[0].arguments, json!({"action": "run"}));
         assert_eq!(completion.stop, Some(StopReason::ToolUse));
-        assert_eq!(
-            completion.usage,
-            Some(Usage {
-                input_tokens: 100,
-                output_tokens: 20,
-                cache_read_tokens: 64
-            })
-        );
+        assert_eq!(completion.usage, Some(Usage { input_tokens: 100, output_tokens: 20, cache_read_tokens: 64 }));
     }
 
     #[test]
     fn a_stream_without_finish_reason_is_retryable_with_its_partial_text() {
         let mut stream = Stream::default();
-        feed(
-            &mut stream,
-            &[r#"{"choices":[{"index":0,"delta":{"content":"par"}}]}"#],
-        );
+        feed(&mut stream, &[r#"{"choices":[{"index":0,"delta":{"content":"par"}}]}"#]);
         let error = stream.finish(None).unwrap_err();
         assert!(error.retryable);
         assert_eq!(error.partial.text, "par");
@@ -605,10 +492,7 @@ mod tests {
                 r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"x","arguments":"{oops"}}]},"finish_reason":"tool_calls"}]}"#,
             ],
         );
-        assert_eq!(
-            stream.finish(None).unwrap().tool_calls[0].arguments,
-            json!("{oops")
-        );
+        assert_eq!(stream.finish(None).unwrap().tool_calls[0].arguments, json!("{oops"));
     }
 
     #[test]
@@ -630,17 +514,8 @@ mod tests {
             completion.tool_calls[0].arguments,
             json!({"action": "run", "input": {"command": "uname -a | grep Linux"}})
         );
-        assert_eq!(
-            completion.tool_calls[1].arguments,
-            json!({"action": "run", "input": {"command": "id"}})
-        );
-        assert_eq!(
-            completion.tool_calls[2].arguments,
-            json!({"action": "run", "input": {"command": "echo hi"}})
-        );
-        assert_eq!(
-            completion.tool_calls[3].arguments,
-            json!({"action": "run", "input": {"command": "cat <in.txt"}})
-        );
+        assert_eq!(completion.tool_calls[1].arguments, json!({"action": "run", "input": {"command": "id"}}));
+        assert_eq!(completion.tool_calls[2].arguments, json!({"action": "run", "input": {"command": "echo hi"}}));
+        assert_eq!(completion.tool_calls[3].arguments, json!({"action": "run", "input": {"command": "cat <in.txt"}}));
     }
 }

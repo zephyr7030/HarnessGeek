@@ -22,10 +22,7 @@ fn request_and_response_envelopes_are_exclusive_and_versioned() {
         "input": {"detail": "compact"},
     })))
     .expect("valid request");
-    assert_eq!(
-        serde_json::to_value(&parsed).unwrap()["protocol_version"],
-        1
-    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap()["protocol_version"], 1);
 
     assert!(
         serde_json::from_value::<PublicRequest>(request(json!({
@@ -58,16 +55,10 @@ fn request_and_response_envelopes_are_exclusive_and_versioned() {
     assert!(serde_json::from_value::<PublicResponse<Value>>(success.clone()).is_ok());
     assert!(serde_json::from_value::<PublicResponse<Value>>(error.clone()).is_ok());
     let mut invalid_success = success;
-    invalid_success
-        .as_object_mut()
-        .unwrap()
-        .insert("error".into(), json!({}));
+    invalid_success.as_object_mut().unwrap().insert("error".into(), json!({}));
     assert!(serde_json::from_value::<PublicResponse<Value>>(invalid_success).is_err());
     let mut invalid_error = error;
-    invalid_error
-        .as_object_mut()
-        .unwrap()
-        .insert("result".into(), json!({}));
+    invalid_error.as_object_mut().unwrap().insert("result".into(), json!({}));
     assert!(serde_json::from_value::<PublicResponse<Value>>(invalid_error).is_err());
     assert!(
         serde_json::from_value::<PublicRequest>(request(json!({
@@ -85,10 +76,7 @@ fn dispatch_and_nested_domain_unions_are_unambiguous() {
         }
     })))
     .unwrap();
-    assert_eq!(
-        serde_json::to_value(coordinate).unwrap()["payload"]["input"]["operation"],
-        "tap"
-    );
+    assert_eq!(serde_json::to_value(coordinate).unwrap()["payload"]["input"]["operation"], "tap");
     assert!(
         serde_json::from_value::<PublicRequest>(request(json!({
             "tool":"visual","action":"interact","input":{
@@ -177,9 +165,7 @@ fn dispatch_and_nested_domain_unions_are_unambiguous() {
 /// every visual-interaction alternative therefore stands alone and is told apart by constants.
 #[test]
 fn visual_interaction_alternatives_are_flat_and_disjoint() {
-    let alternatives = tool_schema::definitions()["VisualInteractInput"]["oneOf"]
-        .as_array()
-        .unwrap();
+    let alternatives = tool_schema::definitions()["VisualInteractInput"]["oneOf"].as_array().unwrap();
     let mut keys = BTreeSet::new();
     for alternative in alternatives {
         assert!(alternative.get("oneOf").is_none() && alternative.get("anyOf").is_none());

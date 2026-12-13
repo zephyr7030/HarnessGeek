@@ -146,10 +146,7 @@ impl Providers {
     pub fn resolve(&self, reference: &str) -> Option<(&ProviderConfig, &ModelSpec)> {
         let (provider, model) = reference.split_once('/')?;
         let provider = self.0.iter().find(|candidate| candidate.name == provider)?;
-        let model = provider
-            .models
-            .iter()
-            .find(|candidate| candidate.name == model && candidate.has_limits())?;
+        let model = provider.models.iter().find(|candidate| candidate.name == model && candidate.has_limits())?;
         Some((provider, model))
     }
 
@@ -170,34 +167,21 @@ impl Providers {
             if provider.name.is_empty() || provider.name.contains('/') {
                 return Err(invalid("a provider name is empty or contains '/'"));
             }
-            if self.0[..index]
-                .iter()
-                .any(|other| other.name == provider.name)
-            {
+            if self.0[..index].iter().any(|other| other.name == provider.name) {
                 return Err(invalid("two providers share a name"));
             }
-            if !(provider.base_url.starts_with("https://")
-                || provider.base_url.starts_with("http://"))
-            {
+            if !(provider.base_url.starts_with("https://") || provider.base_url.starts_with("http://")) {
                 return Err(invalid("a provider address is not an http(s) URL"));
             }
             for (position, model) in provider.models.iter().enumerate() {
-                if model.name.is_empty()
-                    || provider.models[..position]
-                        .iter()
-                        .any(|other| other.name == model.name)
-                {
+                if model.name.is_empty() || provider.models[..position].iter().any(|other| other.name == model.name) {
                     return Err(invalid("a model name is empty or repeated"));
                 }
                 if !model.thinking.fits(provider.protocol) {
-                    return Err(invalid(
-                        "a model's thinking style does not fit its protocol",
-                    ));
+                    return Err(invalid("a model's thinking style does not fit its protocol"));
                 }
                 if model.context_window > 0 && model.max_output > 0 && !model.has_limits() {
-                    return Err(invalid(
-                        "a model needs a context window larger than its maximum output",
-                    ));
+                    return Err(invalid("a model needs a context window larger than its maximum output"));
                 }
             }
         }
@@ -213,10 +197,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     pub fn new(base: &Path) -> Self {
-        Self {
-            base: base.to_path_buf(),
-            config: base.join("config"),
-        }
+        Self { base: base.to_path_buf(), config: base.join("config") }
     }
 
     pub fn settings(&self) -> Result<Settings, ToolError> {
@@ -241,10 +222,7 @@ impl ConfigStore {
         match crate::agent::store::read_json(&path) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => Ok(T::default()),
-            Err(_) => Err(ToolError::new(
-                ErrorCode::IoError,
-                "a configuration file is corrupt",
-            )),
+            Err(_) => Err(ToolError::new(ErrorCode::IoError, "a configuration file is corrupt")),
         }
     }
 
@@ -277,27 +255,16 @@ mod tests {
 
     #[test]
     fn settings_and_providers_round_trip_with_defaults() {
-        let base = std::env::temp_dir().join(format!(
-            "harnessgeek-config-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let base = std::env::temp_dir().join(format!("harnessgeek-config-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&base).unwrap();
         let store = ConfigStore::new(&base);
         assert_eq!(store.settings().unwrap(), Settings::default());
         std::fs::create_dir_all(base.join("config")).unwrap();
-        std::fs::write(
-            base.join("config/settings.json"),
-            br#"{"keep_tool_results": 5}"#,
-        )
-        .unwrap();
+        std::fs::write(base.join("config/settings.json"), br#"{"keep_tool_results": 5}"#).unwrap();
         let settings = store.settings().unwrap();
         assert_eq!(settings.keep_tool_results, 5);
         assert_eq!(settings.foreground_wait_seconds, 120);
-        let providers = Providers(vec![provider(
-            "ds",
-            Protocol::Openai,
-            ThinkingStyle::ThinkingType,
-        )]);
+        let providers = Providers(vec![provider("ds", Protocol::Openai, ThinkingStyle::ThinkingType)]);
         store.save_providers(&providers).unwrap();
         assert_eq!(store.providers().unwrap(), providers);
         assert_eq!(providers.first().as_deref(), Some("ds/m"));

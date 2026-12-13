@@ -6,9 +6,9 @@
 //! text, so a row is split only at the exact `, <next column>=` boundary of the requested
 //! projection, and a row in which that boundary is ambiguous is refused instead of guessed.
 
-use crate::platform::subprocess::spawn;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::platform::subprocess::spawn;
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,
@@ -26,13 +26,7 @@ const READ_LIMIT_BYTES: u64 = 64 * 1_024 * 1_024;
 const MAX_PEER_REASON_BYTES: usize = 512;
 const MIME_TYPE_DIR: &str = "vnd.android.document/directory";
 /// The document columns, with the free-text ones last so each boundary is checked once.
-const DOCUMENT_COLUMNS: [&str; 5] = [
-    "mime_type",
-    "_size",
-    "last_modified",
-    "document_id",
-    "_display_name",
-];
+const DOCUMENT_COLUMNS: [&str; 5] = ["mime_type", "_size", "last_modified", "document_id", "_display_name"];
 const OPENABLE_COLUMNS: [&str; 2] = ["_size", "_display_name"];
 
 fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolError> {
@@ -50,21 +44,11 @@ fn query(uri: &str, columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolEr
 
 pub(crate) fn metadata(uri: &ContentUri) -> Result<ContentMetadata, ToolError> {
     if uri.is_tree() || uri.is_document() {
-        let target = if uri.is_tree() {
-            uri.tree_document_uri()?
-        } else {
-            uri.value.clone()
-        };
-        let row = query(&target, &DOCUMENT_COLUMNS)?
-            .into_iter()
-            .next()
-            .ok_or_else(not_found)?;
+        let target = if uri.is_tree() { uri.tree_document_uri()? } else { uri.value.clone() };
+        let row = query(&target, &DOCUMENT_COLUMNS)?.into_iter().next().ok_or_else(not_found)?;
         return document_metadata(row);
     }
-    let mut row = query(&uri.value, &OPENABLE_COLUMNS)?
-        .into_iter()
-        .next()
-        .ok_or_else(not_found)?;
+    let mut row = query(&uri.value, &OPENABLE_COLUMNS)?.into_iter().next().ok_or_else(not_found)?;
     Ok(ContentMetadata {
         document_id: None,
         name: row.pop().flatten().unwrap_or_default(),
@@ -81,25 +65,12 @@ pub(crate) fn open(target: &str, base: &Path) -> Result<File, ToolError> {
     std::fs::create_dir_all(&directory)
         .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot create tmp", &error))?;
     let path = directory.join(format!("content-{}", uuid::Uuid::new_v4().simple()));
-    let created = |error: std::io::Error| {
-        ToolError::os(ErrorCode::IoError, "cannot create a content file", &error)
-    };
-    let writer = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(created)?;
+    let created = |error: std::io::Error| ToolError::os(ErrorCode::IoError, "cannot create a content file", &error);
+    let writer = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(created)?;
     let reader = File::open(&path).map_err(created);
     let _ = std::fs::remove_file(&path);
     let reader = reader?;
-    let ran = spawn(
-        "/system/bin/content",
-        &["read", "--uri", &uri.value],
-        TIMEOUT,
-        READ_LIMIT_BYTES,
-        Some(&writer),
-    )?;
+    let ran = spawn("/system/bin/content", &["read", "--uri", &uri.value], TIMEOUT, READ_LIMIT_BYTES, Some(&writer))?;
     provider_verdict(&ran.stderr)?;
     Ok(reader)
 }
@@ -111,25 +82,14 @@ fn provider_verdict(stderr: &[u8]) -> Result<(), ToolError> {
     if text.is_empty() {
         return Ok(());
     }
-    let (code, reason) = if text.contains("java.io.FileNotFoundException")
-        || text.contains("Could not find provider")
-    {
+    let (code, reason) = if text.contains("java.io.FileNotFoundException") || text.contains("Could not find provider") {
         (ErrorCode::NotFound, "content provider has no such target")
     } else if text.contains("java.lang.SecurityException") {
-        (
-            ErrorCode::PermissionDenied,
-            "content provider refused the root caller",
-        )
+        (ErrorCode::PermissionDenied, "content provider refused the root caller")
     } else if text.contains("java.lang.UnsupportedOperationException") {
-        (
-            ErrorCode::Unsupported,
-            "content provider does not support the operation",
-        )
+        (ErrorCode::Unsupported, "content provider does not support the operation")
     } else if text.contains("java.lang.IllegalArgumentException") {
-        (
-            ErrorCode::InvalidArgument,
-            "content provider rejected the URI",
-        )
+        (ErrorCode::InvalidArgument, "content provider rejected the URI")
     } else {
         (ErrorCode::IoError, "content command failed")
     };
@@ -140,11 +100,7 @@ fn provider_verdict(stderr: &[u8]) -> Result<(), ToolError> {
 
 fn bounded_reason(text: &str) -> String {
     // The exception names the cause; the command's own banner only names the provider.
-    let line = text
-        .lines()
-        .find(|line| line.contains("Exception"))
-        .unwrap_or(text)
-        .trim();
+    let line = text.lines().find(|line| line.contains("Exception")).unwrap_or(text).trim();
     let mut end = line.len().min(MAX_PEER_REASON_BYTES);
     while !line.is_char_boundary(end) {
         end -= 1;
@@ -154,8 +110,7 @@ fn bounded_reason(text: &str) -> String {
 
 /// Splits the command's rows into the requested columns, `None` for a null value.
 fn parse_rows(stdout: &[u8], columns: &[&str]) -> Result<Vec<Vec<Option<String>>>, ToolError> {
-    let text =
-        std::str::from_utf8(stdout).map_err(|_| io_error("content query output is not UTF-8"))?;
+    let text = std::str::from_utf8(stdout).map_err(|_| io_error("content query output is not UTF-8"))?;
     let text = text.strip_suffix('\n').unwrap_or(text);
     if text.trim() == "No result found." || text.is_empty() {
         return Ok(Vec::new());
@@ -166,10 +121,7 @@ fn parse_rows(stdout: &[u8], columns: &[&str]) -> Result<Vec<Vec<Option<String>>
         match line.strip_prefix(&prefix) {
             Some(row) => rows.push(row.to_owned()),
             // A value with a line break continues on the next line.
-            None => rows
-                .last_mut()
-                .ok_or_else(|| io_error("content query output has no row"))?
-                .extend(["\n", line]),
+            None => rows.last_mut().ok_or_else(|| io_error("content query output has no row"))?.extend(["\n", line]),
         }
     }
     rows.iter().map(|row| split_row(row, columns)).collect()
@@ -183,9 +135,7 @@ fn split_row(row: &str, columns: &[&str]) -> Result<Vec<Option<String>>, ToolErr
     for next in &columns[1..] {
         let boundary = format!(", {next}=");
         let mut found = rest.match_indices(&boundary);
-        let (index, _) = found
-            .next()
-            .ok_or_else(|| io_error("content row does not match its projection"))?;
+        let (index, _) = found.next().ok_or_else(|| io_error("content row does not match its projection"))?;
         if found.next().is_some() {
             return Err(io_error("content row is ambiguous"));
         }
@@ -223,13 +173,7 @@ fn document_metadata(mut row: Vec<Option<String>>) -> Result<ContentMetadata, To
         .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let size = row.pop().flatten().and_then(|value| size(&value));
     let directory = row.pop().flatten().as_deref() == Some(MIME_TYPE_DIR);
-    Ok(ContentMetadata {
-        document_id,
-        name,
-        directory,
-        size,
-        modified_at,
-    })
+    Ok(ContentMetadata { document_id, name, directory, size, modified_at })
 }
 
 fn size(value: &str) -> Option<u64> {
@@ -268,16 +212,9 @@ impl ContentUri {
         if authority.is_empty() {
             return Err(ToolError::invalid("content URI has no authority"));
         }
-        let segments = path
-            .split('/')
-            .filter(|segment| !segment.is_empty())
-            .map(percent_decode)
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            value: value.to_owned(),
-            authority: authority.to_owned(),
-            segments,
-        })
+        let segments =
+            path.split('/').filter(|segment| !segment.is_empty()).map(percent_decode).collect::<Result<_, _>>()?;
+        Ok(Self { value: value.to_owned(), authority: authority.to_owned(), segments })
     }
 
     pub(crate) fn is_tree(&self) -> bool {
@@ -291,9 +228,7 @@ impl ContentUri {
     /// `DocumentsContract.getDocumentId`, falling back to the tree's own document.
     pub(crate) fn tree_document_id(&self) -> Result<String, ToolError> {
         match self.segments.as_slice() {
-            [tree, _, document, id, ..] if tree == "tree" && document == "document" => {
-                Ok(id.clone())
-            }
+            [tree, _, document, id, ..] if tree == "tree" && document == "document" => Ok(id.clone()),
             [tree, id, ..] if tree == "tree" => Ok(id.clone()),
             _ => Err(ToolError::invalid("content URI is not a document tree")),
         }
@@ -312,9 +247,7 @@ impl ContentUri {
         &self,
         document_id: &str,
     ) -> Result<impl Iterator<Item = Result<ContentMetadata, ToolError>>, ToolError> {
-        Ok(query(&self.children_uri(document_id)?, &DOCUMENT_COLUMNS)?
-            .into_iter()
-            .map(document_metadata))
+        Ok(query(&self.children_uri(document_id)?, &DOCUMENT_COLUMNS)?.into_iter().map(document_metadata))
     }
 
     fn children_uri(&self, document_id: &str) -> Result<String, ToolError> {
@@ -396,38 +329,25 @@ mod tests {
             ]
         );
         assert_eq!(rows[1][4].as_deref(), Some("two\nlines"));
-        assert!(
-            parse_rows(b"No result found.\n", &DOCUMENT_COLUMNS)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(parse_rows(b"No result found.\n", &DOCUMENT_COLUMNS).unwrap().is_empty());
     }
 
     #[test]
     fn an_ambiguous_row_is_refused() {
         let output = b"Row: 0 mime_type=x, _size=1, last_modified=2, document_id=a, _display_name=b, _display_name=c\n";
-        assert_eq!(
-            parse_rows(output, &DOCUMENT_COLUMNS).unwrap_err().code,
-            ErrorCode::IoError
-        );
+        assert_eq!(parse_rows(output, &DOCUMENT_COLUMNS).unwrap_err().code, ErrorCode::IoError);
     }
 
     #[test]
     fn provider_failures_keep_their_meaning() {
         assert!(provider_verdict(b"").is_ok());
-        let missing = provider_verdict(
-            b"Error while accessing provider:media\njava.io.FileNotFoundException: No item\n",
-        )
-        .unwrap_err();
+        let missing =
+            provider_verdict(b"Error while accessing provider:media\njava.io.FileNotFoundException: No item\n")
+                .unwrap_err();
         assert_eq!(missing.code, ErrorCode::NotFound);
+        assert_eq!(missing.peer_reason.as_deref(), Some("java.io.FileNotFoundException: No item"));
         assert_eq!(
-            missing.peer_reason.as_deref(),
-            Some("java.io.FileNotFoundException: No item")
-        );
-        assert_eq!(
-            provider_verdict(b"java.lang.SecurityException: denied")
-                .unwrap_err()
-                .code,
+            provider_verdict(b"java.lang.SecurityException: denied").unwrap_err().code,
             ErrorCode::PermissionDenied
         );
     }

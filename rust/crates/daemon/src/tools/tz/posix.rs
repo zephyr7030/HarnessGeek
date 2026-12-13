@@ -21,11 +21,7 @@ struct Transition {
 enum DateRule {
     JulianNoLeap(u32),
     Julian(u32),
-    Week {
-        month: u32,
-        week: u32,
-        sunday_based_day: u32,
-    },
+    Week { month: u32, week: u32, sunday_based_day: u32 },
 }
 
 impl PosixRule {
@@ -35,10 +31,7 @@ impl PosixRule {
         // POSIX offsets count west from UTC.
         let standard = FixedOffset::west_opt(cursor.clock(24)?)?;
         if cursor.0.is_empty() {
-            return Some(Self {
-                standard,
-                daylight: None,
-            });
+            return Some(Self { standard, daylight: None });
         }
         cursor.designation()?;
         let offset = if cursor.0.starts_with(',') {
@@ -50,10 +43,7 @@ impl PosixRule {
         let start = cursor.transition()?;
         cursor.take(",")?;
         let end = cursor.transition()?;
-        cursor.0.is_empty().then_some(Self {
-            standard,
-            daylight: Some(Daylight { offset, start, end }),
-        })
+        cursor.0.is_empty().then_some(Self { standard, daylight: Some(Daylight { offset, start, end }) })
     }
 
     pub(super) fn offsets(&self) -> impl Iterator<Item = FixedOffset> {
@@ -70,22 +60,14 @@ impl PosixRule {
         let latest = (year - 1..=year + 1)
             .flat_map(|year| {
                 [
-                    rule.start
-                        .utc_seconds(year, self.standard)
-                        .map(|tick| (tick, true)),
-                    rule.end
-                        .utc_seconds(year, rule.offset)
-                        .map(|tick| (tick, false)),
+                    rule.start.utc_seconds(year, self.standard).map(|tick| (tick, true)),
+                    rule.end.utc_seconds(year, rule.offset).map(|tick| (tick, false)),
                 ]
             })
             .flatten()
             .filter(|&(transition, _)| transition <= tick)
             .max();
-        if matches!(latest, Some((_, true))) {
-            rule.offset
-        } else {
-            self.standard
-        }
+        if matches!(latest, Some((_, true))) { rule.offset } else { self.standard }
     }
 }
 
@@ -97,19 +79,12 @@ impl Transition {
                 let day = day + u32::from(leap && day >= 60);
                 NaiveDate::from_yo_opt(year, day)?
             }
-            DateRule::Julian(day) => {
-                NaiveDate::from_yo_opt(year, 1)?.checked_add_days(Days::new(day.into()))?
-            }
-            DateRule::Week {
-                month,
-                week,
-                sunday_based_day,
-            } => {
+            DateRule::Julian(day) => NaiveDate::from_yo_opt(year, 1)?.checked_add_days(Days::new(day.into()))?,
+            DateRule::Week { month, week, sunday_based_day } => {
                 let first = NaiveDate::from_ymd_opt(year, month, 1)?;
                 let first_day = first.weekday().num_days_from_sunday();
                 let day = 1 + (7 + sunday_based_day - first_day) % 7 + 7 * (week - 1);
-                NaiveDate::from_ymd_opt(year, month, day)
-                    .or_else(|| NaiveDate::from_ymd_opt(year, month, day - 7))?
+                NaiveDate::from_ymd_opt(year, month, day).or_else(|| NaiveDate::from_ymd_opt(year, month, day - 7))?
             }
         };
         Some(
@@ -139,11 +114,8 @@ impl Cursor<'_> {
         if self.take("<").is_some() {
             let (name, rest) = self.0.split_once('>')?;
             self.0 = rest;
-            return (name.len() >= 3
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-')))
-            .then_some(());
+            return (name.len() >= 3 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-')))
+                .then_some(());
         }
         let len = self.0.bytes().take_while(u8::is_ascii_alphabetic).count();
         self.0 = &self.0[len..];
@@ -175,21 +147,13 @@ impl Cursor<'_> {
             let week = self.number(1, 5)?;
             self.take(".")?;
             let sunday_based_day = self.number(0, 6)?;
-            DateRule::Week {
-                month,
-                week,
-                sunday_based_day,
-            }
+            DateRule::Week { month, week, sunday_based_day }
         } else if self.take("J").is_some() {
             DateRule::JulianNoLeap(self.number(1, 365)?)
         } else {
             DateRule::Julian(self.number(0, 365)?)
         };
-        let seconds = if self.take("/").is_some() {
-            self.clock(167)?
-        } else {
-            7200
-        };
+        let seconds = if self.take("/").is_some() { self.clock(167)? } else { 7200 };
         Some(Transition { date, seconds })
     }
 }

@@ -3,10 +3,10 @@
 //! ends, times out or is cancelled.
 
 use super::{Tools, tasks::Control};
-use crate::tools::command_types::{CommandRunInput, RunAs};
 use crate::error::ErrorCode;
-use crate::tools::task_types::MotherTool;
 use crate::error::ToolError;
+use crate::tools::command_types::{CommandRunInput, RunAs};
+use crate::tools::task_types::MotherTool;
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -35,21 +35,16 @@ pub(super) fn run(tools: &Arc<Tools>, input: CommandRunInput) -> Result<Value, T
     validate(&input)?;
     if input.as_task {
         let runner = Arc::clone(tools);
-        let task_id = tools
-            .tasks
-            .start(MotherTool::Command, "run", move |_, control, group| {
-                execute(&runner, &input, Some(control), group)
-            })?;
+        let task_id = tools.tasks.start(MotherTool::Command, "run", move |_, control, group| {
+            execute(&runner, &input, Some(control), group)
+        })?;
         return Ok(json!({"task_id": task_id}));
     }
     execute(tools, &input, None, &|_, _| {})
 }
 
 fn validate(input: &CommandRunInput) -> Result<(), ToolError> {
-    if input.command.is_empty()
-        || input.command.len() > MAX_COMMAND_BYTES
-        || input.command.contains('\0')
-    {
+    if input.command.is_empty() || input.command.len() > MAX_COMMAND_BYTES || input.command.contains('\0') {
         return Err(ToolError::invalid("command.run command is out of bounds"));
     }
     if let Some(cwd) = &input.cwd
@@ -57,27 +52,15 @@ fn validate(input: &CommandRunInput) -> Result<(), ToolError> {
     {
         return Err(ToolError::invalid("command.run cwd is out of bounds"));
     }
-    if input
-        .stdin
-        .as_ref()
-        .is_some_and(|stdin| stdin.len() > MAX_STDIN_BYTES)
-    {
+    if input.stdin.as_ref().is_some_and(|stdin| stdin.len() > MAX_STDIN_BYTES) {
         return Err(ToolError::invalid("command.run stdin is out of bounds"));
     }
     if !(1_024..=1_048_576).contains(&input.max_output_bytes) {
-        return Err(ToolError::invalid(
-            "command.run max_output_bytes is out of bounds",
-        ));
+        return Err(ToolError::invalid("command.run max_output_bytes is out of bounds"));
     }
-    let timeout_max = if input.run_as == RunAs::Root {
-        3_600_000
-    } else {
-        150_000
-    };
+    let timeout_max = if input.run_as == RunAs::Root { 3_600_000 } else { 150_000 };
     if !(1_000..=timeout_max).contains(&input.timeout_ms) {
-        return Err(ToolError::invalid(
-            "command.run timeout_ms is out of bounds",
-        ));
+        return Err(ToolError::invalid("command.run timeout_ms is out of bounds"));
     }
     if input.run_as != RunAs::Root {
         return Err(ToolError::new(
@@ -114,19 +97,13 @@ fn execute(
     let failed = |reason| ToolError::new(ErrorCode::ExecutionFailed, reason);
     let (status_read, status_write) = pipe()?;
     let (lifetime_read, lifetime_write) = pipe()?;
-    let mut command = Command::new(
-        std::env::current_exe().map_err(|_| failed("cannot find the daemon executable"))?,
-    );
+    let mut command = Command::new(std::env::current_exe().map_err(|_| failed("cannot find the daemon executable"))?);
     command
         .arg("guard")
         .arg(status_write.as_raw_fd().to_string())
         .arg(lifetime_read.as_raw_fd().to_string())
         .args(["--", "/system/bin/sh", "-c", &input.command])
-        .stdin(if input.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("PATH", PATH)
@@ -150,23 +127,15 @@ fn execute(
             Ok(())
         });
     }
-    let mut child = command.spawn().map_err(|error| {
-        ToolError::os(
-            ErrorCode::ExecutionFailed,
-            "cannot launch the root execution guard",
-            &error,
-        )
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| ToolError::os(ErrorCode::ExecutionFailed, "cannot launch the root execution guard", &error))?;
     drop(command);
     drop((status_write, lifetime_read));
-    let writer = child
-        .stdin
-        .take()
-        .zip(input.stdin.clone())
-        .map(|(mut pipe, text)| {
-            // A command that closes its input early is not a failure.
-            thread::spawn(move || drop(pipe.write_all(text.as_bytes())))
-        });
+    let writer = child.stdin.take().zip(input.stdin.clone()).map(|(mut pipe, text)| {
+        // A command that closes its input early is not a failure.
+        thread::spawn(move || drop(pipe.write_all(text.as_bytes())))
+    });
     let limit = input.max_output_bytes as usize;
     let drain = |pipe: Option<Box<dyn Read + Send>>, stderr: bool| {
         let control = control.cloned();
@@ -190,20 +159,8 @@ fn execute(
             stream
         })
     };
-    let stdout = drain(
-        child
-            .stdout
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        false,
-    );
-    let stderr = drain(
-        child
-            .stderr
-            .take()
-            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        true,
-    );
+    let stdout = drain(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>), false);
+    let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>), true);
     let mut status = BufReader::new(status_read);
     let mut started_line = String::new();
     if status.read_line(&mut started_line).is_ok()
@@ -219,31 +176,19 @@ fn execute(
     if let Some(writer) = writer {
         let _ = writer.join();
     }
-    let (stdout, stderr) = (
-        stdout.join().unwrap_or_default(),
-        stderr.join().unwrap_or_default(),
-    );
+    let (stdout, stderr) = (stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default());
     let duration_ms = started.elapsed().as_millis() as u64;
     let (cause, code) = status_lines.trim().split_once(' ').unwrap_or_default();
     if !verified_exit || cause.is_empty() {
         tools.unclean.store(true, Ordering::Release);
-        return Err(ToolError::new(
-            ErrorCode::IoError,
-            "command process cleanup is unverified",
-        ));
+        return Err(ToolError::new(ErrorCode::IoError, "command process cleanup is unverified"));
     }
     let (state, failure_code, exit_code) = match cause {
         "cancelled" => {
-            return Err(ToolError::new(
-                ErrorCode::Cancelled,
-                "the command was cancelled",
-            ));
+            return Err(ToolError::new(ErrorCode::Cancelled, "the command was cancelled"));
         }
         "owner_lost" => {
-            return Err(ToolError::new(
-                ErrorCode::IoError,
-                "command process lost its owner before verified cleanup",
-            ));
+            return Err(ToolError::new(ErrorCode::IoError, "command process lost its owner before verified cleanup"));
         }
         "timeout" => ("failed", Some("TIMEOUT"), None),
         _ => match code.parse::<i32>().ok() {
@@ -298,20 +243,10 @@ fn reap(
         }
         let now = Instant::now();
         if signalled.is_none() {
-            let cancelled = resetting.load(Ordering::Acquire)
-                || control.is_some_and(|control| control.cancelled());
+            let cancelled = resetting.load(Ordering::Acquire) || control.is_some_and(|control| control.cancelled());
             if cancelled || now >= deadline {
                 // SAFETY: signals the guard this function started.
-                unsafe {
-                    libc::kill(
-                        pid,
-                        if cancelled {
-                            libc::SIGTERM
-                        } else {
-                            libc::SIGALRM
-                        },
-                    )
-                };
+                unsafe { libc::kill(pid, if cancelled { libc::SIGTERM } else { libc::SIGALRM }) };
                 signalled = Some(now);
             }
         }
@@ -336,11 +271,8 @@ fn preview(bytes: &[u8], budget: usize) -> (String, bool) {
     let half_budget = budget.saturating_sub(GAP.len() + 2) / 2;
     let head = super::json_prefix(&text, half, half_budget);
     let rest = &text[head.len()..];
-    let tail_start = rest.len()
-        - super::json_prefix(&rest.chars().rev().collect::<String>(), half, half_budget).len();
-    let tail_start = (tail_start..=rest.len())
-        .find(|at| rest.is_char_boundary(*at))
-        .unwrap_or(rest.len());
+    let tail_start = rest.len() - super::json_prefix(&rest.chars().rev().collect::<String>(), half, half_budget).len();
+    let tail_start = (tail_start..=rest.len()).find(|at| rest.is_char_boundary(*at)).unwrap_or(rest.len());
     (format!("{head}{GAP}{}", &rest[tail_start..]), true)
 }
 

@@ -2,13 +2,17 @@
 //! their runs are held in memory and written whole to `automations.json`; each run is a task.
 
 use super::{Tools, rrule::occurrence_after, tasks::Control};
-use crate::platform::netlink::DefaultNetwork;
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use crate::platform::visual_types::VisualNode;
-use crate::tools::automation_types::{Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput, AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger, AutomationVisualCall, ConditionSource, ElementMatch, ElementOperation, ScalarValue};
 use crate::error::ErrorCode;
-use crate::tools::task_types::MotherTool;
 use crate::error::ToolError;
+use crate::platform::netlink::DefaultNetwork;
+use crate::platform::visual_types::VisualNode;
+use crate::tools::automation_types::{
+    Automation, AutomationAction, AutomationCall, AutomationCompatibleCall, AutomationElementInput,
+    AutomationExecutionState, AutomationExecutionSummary, AutomationSaveInput, AutomationTrigger, AutomationVisualCall,
+    ConditionSource, ElementMatch, ElementOperation, ScalarValue,
+};
+use crate::tools::task_types::MotherTool;
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -73,7 +77,6 @@ struct Execution {
     summary: AutomationExecutionSummary,
 }
 
-
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Store {
     automations: Vec<Record>,
@@ -115,16 +118,10 @@ fn import(base: &Path, mut store: Store) -> Result<Store, ToolError> {
 
 /// Drops settled runs that ended 7 days ago or earlier, then the oldest beyond the newest 200.
 fn prune_history(store: &mut Store, now: DateTime<Utc>) {
-    let ended = |execution: &Execution| {
-        execution
-            .summary
-            .ended_at
-            .as_deref()
-            .and_then(|ended| parse_instant(ended).ok())
-    };
+    let ended =
+        |execution: &Execution| execution.summary.ended_at.as_deref().and_then(|ended| parse_instant(ended).ok());
     store.automation_executions.retain(|execution| {
-        !terminal(execution.summary.state)
-            || ended(execution).is_none_or(|ended| now - ended < HISTORY_RETENTION)
+        !terminal(execution.summary.state) || ended(execution).is_none_or(|ended| now - ended < HISTORY_RETENTION)
     });
     let mut settled = store
         .automation_executions
@@ -134,14 +131,8 @@ fn prune_history(store: &mut Store, now: DateTime<Utc>) {
         .collect::<Vec<_>>();
     settled.sort();
     let excess = settled.len().saturating_sub(MAX_TERMINAL_HISTORY);
-    let removed = settled
-        .into_iter()
-        .take(excess)
-        .map(|(_, id)| id)
-        .collect::<std::collections::BTreeSet<_>>();
-    store
-        .automation_executions
-        .retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
+    let removed = settled.into_iter().take(excess).map(|(_, id)| id).collect::<std::collections::BTreeSet<_>>();
+    store.automation_executions.retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
 }
 
 /// One admitted run: the definition it runs and the facts its trigger gave.
@@ -195,10 +186,7 @@ impl Automations {
             settle(
                 &mut store,
                 &execution_id,
-                Err(ToolError::new(
-                    ErrorCode::IoError,
-                    "the daemon ended while the run ran",
-                )),
+                Err(ToolError::new(ErrorCode::IoError, "the daemon ended while the run ran")),
                 &now,
                 true,
             );
@@ -251,10 +239,7 @@ impl Automations {
 
     /// A run was asked for and not yet started, which keeps the daemon awake.
     pub(crate) fn run_requested(&self) -> bool {
-        lock(&self.store)
-            .automations
-            .iter()
-            .any(|record| record.run_requested_at.is_some())
+        lock(&self.store).automations.iter().any(|record| record.run_requested_at.is_some())
     }
 
     /// Serializes the last idle check with admission of runs from alarms and network events.
@@ -283,18 +268,11 @@ impl Automations {
             AutomationCall::Save(AutomationSaveInput::Create(input)) => {
                 require_runnable_automation_action(&input.action)?;
                 if store.automations.len() >= MAX_DEFINITIONS {
-                    return Err(ToolError::new(
-                        ErrorCode::ResourceLimit,
-                        "Automation definition capacity is full",
-                    ));
+                    return Err(ToolError::new(ErrorCode::ResourceLimit, "Automation definition capacity is full"));
                 }
                 let automation = Automation {
-                    automation_id: crate::id::UuidV4::parse(
-                        uuid::Uuid::new_v4().hyphenated().to_string(),
-                    )
-                    .map_err(|_| {
-                        ToolError::new(ErrorCode::InternalError, "UUID generation failed")
-                    })?,
+                    automation_id: crate::id::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
+                        .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))?,
                     name: input.name,
                     enabled: input.enabled,
                     trigger: input.trigger,
@@ -361,10 +339,7 @@ impl Automations {
                 let record = &mut store.automations[index];
                 require_runnable_automation_action(&record.automation.action)?;
                 if record.active_execution_id.is_some() || record.run_requested_at.is_some() {
-                    return Err(ToolError::new(
-                        ErrorCode::AlreadyExists,
-                        "Automation is already running",
-                    ));
+                    return Err(ToolError::new(ErrorCode::AlreadyExists, "Automation is already running"));
                 }
                 record.run_requested_at = Some(timestamp.clone());
                 json!({"automation_id": input.automation_id, "run_requested": true})
@@ -381,11 +356,7 @@ impl Automations {
     /// due to arm, leaving out an expired due whose admission was refused.
     /// Time triggers wait while `timed` is false, as they do without a wake alarm.
     /// Runs start only once their admission is written; a failed write admits nothing.
-    pub(crate) fn admit_due(
-        &self,
-        tools: &Arc<Tools>,
-        timed: bool,
-    ) -> Result<Option<DateTime<Utc>>, ToolError> {
+    pub(crate) fn admit_due(&self, tools: &Arc<Tools>, timed: bool) -> Result<Option<DateTime<Utc>>, ToolError> {
         let timestamp = now();
         let wall_now = parse_instant(&timestamp).unwrap_or_else(|_| Utc::now());
         let mut live = lock(&self.store);
@@ -418,10 +389,7 @@ impl Automations {
                 continue;
             }
             // A due the bounded search cannot advance is removed rather than admitted again.
-            let next = next_due_after(&record.automation.trigger, due, wall_now)
-                .ok()
-                .flatten()
-                .map(format_instant);
+            let next = next_due_after(&record.automation.trigger, due, wall_now).ok().flatten().map(format_instant);
             let triggered = record.next_due_at.clone().unwrap_or_default();
             match create(&mut store, index, triggered, BTreeMap::new()) {
                 Ok(run) => {
@@ -438,9 +406,7 @@ impl Automations {
             .automations
             .iter()
             .enumerate()
-            .filter_map(|(index, record)| {
-                armable(record).filter(|due| *due > wall_now || !blocked.contains(&index))
-            })
+            .filter_map(|(index, record)| armable(record).filter(|due| *due > wall_now || !blocked.contains(&index)))
             .min();
         if !admitted.is_empty() || cleared {
             self.persist(&mut store)?;
@@ -452,12 +418,7 @@ impl Automations {
     }
 
     /// Admits every enabled automation of `event` whose `match` accepts `facts`.
-    pub(crate) fn admit_event(
-        &self,
-        tools: &Arc<Tools>,
-        event: &str,
-        facts: &BTreeMap<String, ScalarValue>,
-    ) {
+    pub(crate) fn admit_event(&self, tools: &Arc<Tools>, event: &str, facts: &BTreeMap<String, ScalarValue>) {
         let timestamp = now();
         let mut live = lock(&self.store);
         let mut store = live.clone();
@@ -490,14 +451,8 @@ impl Automations {
         if self.first_in_boot {
             let generation = lock(&self.store).host_generation;
             let facts = BTreeMap::from([
-                (
-                    "host".to_owned(),
-                    ScalarValue::String("magisk_backend".to_owned()),
-                ),
-                (
-                    "host_generation".to_owned(),
-                    ScalarValue::Integer(generation as i64),
-                ),
+                ("host".to_owned(), ScalarValue::String("magisk_backend".to_owned())),
+                ("host_generation".to_owned(), ScalarValue::Integer(generation as i64)),
             ]);
             self.admit_event(tools, READY_EVENT, &facts);
         }
@@ -531,13 +486,10 @@ impl Automations {
             changed
         };
         if changed {
-            let facts = [
-                ("network_id", observed.network_id),
-                ("transport", observed.transport),
-            ]
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.to_owned(), ScalarValue::String(value?))))
-            .collect();
+            let facts = [("network_id", observed.network_id), ("transport", observed.transport)]
+                .into_iter()
+                .filter_map(|(name, value)| Some((name.to_owned(), ScalarValue::String(value?))))
+                .collect();
             self.admit_event(tools, NETWORK_EVENT, &facts);
         }
     }
@@ -557,27 +509,17 @@ impl Automations {
             .find(|record| record.automation.automation_id.as_str() == automation_id)
             .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Automation not found"))?;
         if record.active_execution_id.as_deref() != Some(execution_id) {
-            return Err(ToolError::new(
-                ErrorCode::StaleAuthority,
-                "execution does not own this Automation state",
-            ));
+            return Err(ToolError::new(ErrorCode::StaleAuthority, "execution does not own this Automation state"));
         }
         if key.is_empty() || key.len() > 64 || key.contains('\0') {
-            return Err(ToolError::invalid(
-                "Automation state key is out of bounds",
-            ));
+            return Err(ToolError::invalid("Automation state key is out of bounds"));
         }
         if matches!(value, ScalarValue::String(text) if text.len() > 4_096) {
-            return Err(ToolError::invalid(
-                "Automation state value is out of bounds",
-            ));
+            return Err(ToolError::invalid("Automation state value is out of bounds"));
         }
         let state = &mut record.automation.state;
         if !state.contains_key(key) && state.len() >= 64 {
-            return Err(ToolError::new(
-                ErrorCode::ResourceLimit,
-                "Automation state capacity is full",
-            ));
+            return Err(ToolError::new(ErrorCode::ResourceLimit, "Automation state capacity is full"));
         }
         state.insert(key.to_owned(), value.clone());
         self.persist(&mut store)?;
@@ -613,14 +555,9 @@ impl Automations {
     }
 }
 
-fn list(
-    store: &Store,
-    input: &crate::tools::automation_types::AutomationListInput,
-) -> Result<Value, ToolError> {
+fn list(store: &Store, input: &crate::tools::automation_types::AutomationListInput) -> Result<Value, ToolError> {
     if !(1..=500).contains(&input.limit) {
-        return Err(ToolError::invalid(
-            "Automation list limit is out of bounds",
-        ));
+        return Err(ToolError::invalid("Automation list limit is out of bounds"));
     }
     let mut automations = store
         .automations
@@ -635,34 +572,23 @@ fn list(
                 "revision": automation.revision,
                 "updated_at": automation.updated_at,
             });
-            if let Some(last) = history(store, automation.automation_id.as_str())
-                .into_iter()
-                .next()
-            {
+            if let Some(last) = history(store, automation.automation_id.as_str()).into_iter().next() {
                 summary["last_execution"] = json!(last);
             }
             summary
         })
         .collect::<Vec<_>>();
     automations.sort_by(|left, right| {
-        (
-            right["updated_at"].as_str(),
-            right["automation_id"].as_str(),
-        )
+        (right["updated_at"].as_str(), right["automation_id"].as_str())
             .cmp(&(left["updated_at"].as_str(), left["automation_id"].as_str()))
     });
     automations.truncate(input.limit as usize);
     Ok(json!({"automations": automations}))
 }
 
-fn get(
-    store: &Store,
-    input: &crate::tools::automation_types::AutomationGetInput,
-) -> Result<Value, ToolError> {
+fn get(store: &Store, input: &crate::tools::automation_types::AutomationGetInput) -> Result<Value, ToolError> {
     if !(1..=100).contains(&input.history_limit) {
-        return Err(ToolError::invalid(
-            "Automation history limit is out of bounds",
-        ));
+        return Err(ToolError::invalid("Automation history limit is out of bounds"));
     }
     let index = visible(store, input.automation_id.as_str())?;
     let mut history = history(store, input.automation_id.as_str());
@@ -671,21 +597,12 @@ fn get(
 }
 
 fn terminal(state: AutomationExecutionState) -> bool {
-    !matches!(
-        state,
-        AutomationExecutionState::Queued | AutomationExecutionState::Running
-    )
+    !matches!(state, AutomationExecutionState::Queued | AutomationExecutionState::Running)
 }
 
 /// Settles one run, releases its automation and keeps its newest 100 settled runs; the last run
 /// of a deleted automation takes its tombstone and history with it.
-fn settle(
-    store: &mut Store,
-    execution_id: &str,
-    outcome: Result<(), ToolError>,
-    timestamp: &str,
-    interrupted: bool,
-) {
+fn settle(store: &mut Store, execution_id: &str, outcome: Result<(), ToolError>, timestamp: &str, interrupted: bool) {
     let Some(execution) = store
         .automation_executions
         .iter_mut()
@@ -701,48 +618,29 @@ fn settle(
         Err(error) if error.code == ErrorCode::Cancelled => AutomationExecutionState::Cancelled,
         Err(_) => AutomationExecutionState::Failed,
     };
-    summary.error_code = outcome
-        .err()
-        .map(|error| json!(error.code).as_str().unwrap_or_default().to_owned());
+    summary.error_code = outcome.err().map(|error| json!(error.code).as_str().unwrap_or_default().to_owned());
     let automation_id = execution.automation_id.clone();
-    let Some(index) = store
-        .automations
-        .iter()
-        .position(|record| record.automation.automation_id.as_str() == automation_id)
+    let Some(index) =
+        store.automations.iter().position(|record| record.automation.automation_id.as_str() == automation_id)
     else {
         return;
     };
     if store.automations[index].deleted_at.is_some() {
         store.automations.remove(index);
-        store
-            .automation_executions
-            .retain(|execution| execution.automation_id != automation_id);
+        store.automation_executions.retain(|execution| execution.automation_id != automation_id);
         return;
     }
     store.automations[index].active_execution_id = None;
     let mut own = store
         .automation_executions
         .iter()
-        .filter(|execution| {
-            execution.automation_id == automation_id && terminal(execution.summary.state)
-        })
-        .map(|execution| {
-            (
-                execution.summary.triggered_at.clone(),
-                execution.summary.execution_id.as_str().to_owned(),
-            )
-        })
+        .filter(|execution| execution.automation_id == automation_id && terminal(execution.summary.state))
+        .map(|execution| (execution.summary.triggered_at.clone(), execution.summary.execution_id.as_str().to_owned()))
         .collect::<Vec<_>>();
     own.sort();
     let excess = own.len().saturating_sub(MAX_HISTORY_PER_AUTOMATION);
-    let removed = own
-        .into_iter()
-        .take(excess)
-        .map(|(_, id)| id)
-        .collect::<std::collections::BTreeSet<_>>();
-    store
-        .automation_executions
-        .retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
+    let removed = own.into_iter().take(excess).map(|(_, id)| id).collect::<std::collections::BTreeSet<_>>();
+    store.automation_executions.retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
 }
 
 /// Makes a queued run the automation's one active run.
@@ -754,17 +652,8 @@ fn create(
 ) -> Result<Admitted, ToolError> {
     let automation = store.automations[index].automation.clone();
     require_runnable_automation_action(&automation.action)?;
-    if store
-        .automation_executions
-        .iter()
-        .filter(|execution| !terminal(execution.summary.state))
-        .count()
-        >= MAX_ACTIVE
-    {
-        return Err(ToolError::new(
-            ErrorCode::ResourceLimit,
-            "Automation admission capacity is full",
-        ));
+    if store.automation_executions.iter().filter(|execution| !terminal(execution.summary.state)).count() >= MAX_ACTIVE {
+        return Err(ToolError::new(ErrorCode::ResourceLimit, "Automation admission capacity is full"));
     }
     let id = || {
         crate::id::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
@@ -813,7 +702,8 @@ fn start(tools: &Arc<Tools>, run: Admitted) {
         let outcome = execution.visit(&run.action, &mut state, &run.facts, &mut result);
         drop(execution);
         runner.automations.finished(&run.execution_id, &outcome);
-        outcome.map(|()| json!({"automation_id": run.automation_id, "execution_id": run.execution_id, "completed": true}))
+        outcome
+            .map(|()| json!({"automation_id": run.automation_id, "execution_id": run.execution_id, "completed": true}))
     });
     if let Err(error) = started {
         tools.automations.finished(&execution_id, &Err(error));
@@ -849,10 +739,7 @@ impl Run<'_> {
             return Err(cancelled());
         }
         if self.remaining().is_zero() {
-            return Err(ToolError::new(
-                ErrorCode::Timeout,
-                "Automation execution budget expired",
-            ));
+            return Err(ToolError::new(ErrorCode::Timeout, "Automation execution budget expired"));
         }
         Ok(())
     }
@@ -876,11 +763,9 @@ impl Run<'_> {
             AutomationAction::LegacyVisual { .. } => require_runnable_automation_action(action),
             AutomationAction::Call { call, on_failure } => {
                 let (failure, exit_code) = match self.call(call) {
-                    Ok((failure, exit_code)) => (
-                        failure
-                            .map(|code| ToolError::new(code, "Automation Call did not succeed")),
-                        exit_code,
-                    ),
+                    Ok((failure, exit_code)) => {
+                        (failure.map(|code| ToolError::new(code, "Automation Call did not succeed")), exit_code)
+                    }
                     Err(error) => (Some(error), None),
                 };
                 // Cancellation and the budget end the run whatever the step allows.
@@ -896,14 +781,10 @@ impl Run<'_> {
                 *result = facts(None, None);
                 self.checkpoint()
             }
-            AutomationAction::Sequence { children } => children
-                .iter()
-                .try_for_each(|child| self.visit(child, state, trigger, result)),
-            AutomationAction::Conditional {
-                condition,
-                then,
-                else_action,
-            } => {
+            AutomationAction::Sequence { children } => {
+                children.iter().try_for_each(|child| self.visit(child, state, trigger, result))
+            }
+            AutomationAction::Conditional { condition, then, else_action } => {
                 let values = match condition.source {
                     ConditionSource::State => &*state,
                     ConditionSource::Trigger => trigger,
@@ -917,11 +798,7 @@ impl Run<'_> {
                     Ok(())
                 }
             }
-            AutomationAction::Repeat {
-                count,
-                action,
-                delay_ms,
-            } => {
+            AutomationAction::Repeat { count, action, delay_ms } => {
                 for index in 0..*count {
                     self.visit(action, state, trigger, result)?;
                     if index + 1 < *count && *delay_ms > 0 {
@@ -932,12 +809,7 @@ impl Run<'_> {
             }
             AutomationAction::Delay { duration_ms } => self.delay(*duration_ms),
             AutomationAction::SetState { key, value } => {
-                self.tools.automations.set_state(
-                    self.automation_id,
-                    self.execution_id,
-                    key,
-                    value,
-                )?;
+                self.tools.automations.set_state(self.automation_id, self.execution_id, key, value)?;
                 state.insert(key.clone(), value.clone());
                 Ok(())
             }
@@ -949,20 +821,14 @@ impl Run<'_> {
         let over = duration > self.remaining();
         self.sleep(duration)?;
         if over {
-            return Err(ToolError::new(
-                ErrorCode::Timeout,
-                "Automation execution budget expired",
-            ));
+            return Err(ToolError::new(ErrorCode::Timeout, "Automation execution budget expired"));
         }
         Ok(())
     }
 
     /// One saved call through the ordinary tool path; a call that starts a task is awaited. Its
     /// failure code when it answered without succeeding, and a command's exit code.
-    fn call(
-        &mut self,
-        call: &AutomationCompatibleCall,
-    ) -> Result<(Option<ErrorCode>, Option<i32>), ToolError> {
+    fn call(&mut self, call: &AutomationCompatibleCall) -> Result<(Option<ErrorCode>, Option<i32>), ToolError> {
         let lease_id = if matches!(call, AutomationCompatibleCall::Visual { .. }) {
             if self.screen.is_none() {
                 self.screen = Some(self.hold_screen()?);
@@ -971,19 +837,12 @@ impl Run<'_> {
         } else {
             None
         };
-        if let AutomationCompatibleCall::Visual {
-            call: AutomationVisualCall::Element(input),
-        } = call
-        {
-            return self
-                .element(input, lease_id.unwrap_or_default())
-                .map(|()| (None, None));
+        if let AutomationCompatibleCall::Visual { call: AutomationVisualCall::Element(input) } = call {
+            return self.element(input, lease_id.unwrap_or_default()).map(|()| (None, None));
         }
         let mut payload = serde_json::to_value(call).map_err(|_| call_encoding_failed())?;
-        let mut input = payload
-            .as_object_mut()
-            .and_then(|object| object.remove("args"))
-            .ok_or_else(call_encoding_failed)?;
+        let mut input =
+            payload.as_object_mut().and_then(|object| object.remove("args")).ok_or_else(call_encoding_failed)?;
         let tool = payload["tool"].as_str().ok_or_else(call_encoding_failed)?;
         let action = payload["action"].as_str().ok_or_else(call_encoding_failed)?;
         if let Some(lease_id) = lease_id
@@ -997,16 +856,9 @@ impl Run<'_> {
         }
         if result.get("execution_class").is_some() && result.get("requested_run_as").is_some() {
             let failure = (result["state"] == "failed").then(|| {
-                if result["failure_code"] == "TIMEOUT" {
-                    ErrorCode::Timeout
-                } else {
-                    ErrorCode::ExecutionFailed
-                }
+                if result["failure_code"] == "TIMEOUT" { ErrorCode::Timeout } else { ErrorCode::ExecutionFailed }
             });
-            return Ok((
-                failure,
-                result["exit_code"].as_i64().map(|code| code as i32),
-            ));
+            return Ok((failure, result["exit_code"].as_i64().map(|code| code as i32)));
         }
         Ok((None, None))
     }
@@ -1021,31 +873,22 @@ impl Run<'_> {
                 Some(crate::tools::error::ErrorDetailValue::String(reason)) => Some(reason),
                 _ => None,
             };
-            ToolError {
-                peer_reason,
-                ..ToolError::new(error.code, "Automation Call failed")
-            }
+            ToolError { peer_reason, ..ToolError::new(error.code, "Automation Call failed") }
         })
     }
 
     /// Waits for a task the run started; stopping the run cancels it first.
     fn await_task(&self, task_id: &str) -> Result<Value, ToolError> {
         loop {
-            let task = self
-                .tools
-                .tasks
-                .get(task_id)
-                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Task not found"))?;
+            let task =
+                self.tools.tasks.get(task_id).ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Task not found"))?;
             match task["state"].as_str() {
                 Some("completed") => return Ok(task["result"].clone()),
                 Some("failed") if task.get("result").is_some() => return Ok(task["result"].clone()),
                 Some("failed" | "cancelled" | "interrupted") => {
-                    let code = serde_json::from_value(task["error"]["code"].clone())
-                        .unwrap_or(ErrorCode::ExecutionFailed);
-                    return Err(ToolError::new(
-                        code,
-                        "Automation child Task did not complete",
-                    ));
+                    let code =
+                        serde_json::from_value(task["error"]["code"].clone()).unwrap_or(ErrorCode::ExecutionFailed);
+                    return Err(ToolError::new(code, "Automation child Task did not complete"));
                 }
                 _ => {}
             }
@@ -1086,9 +929,13 @@ impl Run<'_> {
                 return Err(absent);
             }
             first = false;
-            let observed = self.call_tool("visual", "observe", json!({
-                "include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES,
-            }));
+            let observed = self.call_tool(
+                "visual",
+                "observe",
+                json!({
+                    "include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES,
+                }),
+            );
             match observed {
                 Ok(observation) if observation.get("nodes").is_some() => {
                     if let Some(interactions) = interactions(&observation, input) {
@@ -1098,10 +945,7 @@ impl Run<'_> {
                                 self.sleep(FOCUS_SETTLE)?;
                             }
                             if input.wait_ms > 0 && Instant::now() >= deadline {
-                                return Err(ToolError::new(
-                                    ErrorCode::Timeout,
-                                    "element interaction exceeded wait_ms",
-                                ));
+                                return Err(ToolError::new(ErrorCode::Timeout, "element interaction exceeded wait_ms"));
                             }
                             let mut interaction = interaction;
                             interaction["lease_id"] = lease_id.clone();
@@ -1110,12 +954,7 @@ impl Run<'_> {
                         return Ok(());
                     }
                 }
-                Ok(_) => {
-                    absent = ToolError::new(
-                        ErrorCode::CapabilityUnavailable,
-                        "screen nodes are unavailable",
-                    )
-                }
+                Ok(_) => absent = ToolError::new(ErrorCode::CapabilityUnavailable, "screen nodes are unavailable"),
                 Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Timeout) => {
                     return Err(error);
                 }
@@ -1134,10 +973,7 @@ impl Run<'_> {
 }
 
 fn facts(failure: Option<&ToolError>, exit_code: Option<i32>) -> BTreeMap<String, ScalarValue> {
-    let mut facts = BTreeMap::from([(
-        "succeeded".to_owned(),
-        ScalarValue::Boolean(failure.is_none()),
-    )]);
+    let mut facts = BTreeMap::from([("succeeded".to_owned(), ScalarValue::Boolean(failure.is_none()))]);
     if let Some(error) = failure {
         facts.insert(
             "error_code".to_owned(),
@@ -1145,10 +981,7 @@ fn facts(failure: Option<&ToolError>, exit_code: Option<i32>) -> BTreeMap<String
         );
     }
     if let Some(exit_code) = exit_code {
-        facts.insert(
-            "exit_code".to_owned(),
-            ScalarValue::Integer(i64::from(exit_code)),
-        );
+        facts.insert("exit_code".to_owned(), ScalarValue::Integer(i64::from(exit_code)));
     }
     facts
 }
@@ -1167,29 +1000,19 @@ fn interactions(observation: &Value, input: &AutomationElementInput) -> Option<V
             && matches(node, input.by, &input.value)
     })?;
     let point = |low: i32, high: i32, size: &Value| {
-        u32::try_from(low + (high - low) / 2)
-            .unwrap_or(0)
-            .min(size.as_u64().unwrap_or(1).saturating_sub(1) as u32)
+        u32::try_from(low + (high - low) / 2).unwrap_or(0).min(size.as_u64().unwrap_or(1).saturating_sub(1) as u32)
     };
-    let x = point(
-        node.bounds.left,
-        node.bounds.right,
-        &observation["display"]["width"],
-    );
-    let y = point(
-        node.bounds.top,
-        node.bounds.bottom,
-        &observation["display"]["height"],
-    );
+    let x = point(node.bounds.left, node.bounds.right, &observation["display"]["width"]);
+    let y = point(node.bounds.top, node.bounds.bottom, &observation["display"]["height"]);
     let observation_id = &observation["observation_id"];
     Some(match input.operation {
         ElementOperation::Text => vec![
             json!({"operation": "tap", "observation_id": observation_id, "x": x, "y": y}),
             json!({"operation": "text", "text": input.text.clone().unwrap_or_default()}),
         ],
-        ElementOperation::LongPress => vec![
-            json!({"operation": "long_press", "observation_id": observation_id, "x": x, "y": y}),
-        ],
+        ElementOperation::LongPress => {
+            vec![json!({"operation": "long_press", "observation_id": observation_id, "x": x, "y": y})]
+        }
         ElementOperation::Tap => {
             vec![json!({"operation": "tap", "observation_id": observation_id, "x": x, "y": y})]
         }
@@ -1199,24 +1022,16 @@ fn interactions(observation: &Value, input: &AutomationElementInput) -> Option<V
 fn matches(node: &VisualNode, by: ElementMatch, value: &str) -> bool {
     let value = value.trim();
     match by {
-        ElementMatch::Text => node
-            .text
-            .as_deref()
-            .is_some_and(|text| text.trim() == value),
+        ElementMatch::Text => node.text.as_deref().is_some_and(|text| text.trim() == value),
         ElementMatch::TextContains => [node.text.as_deref(), node.content_description.as_deref()]
             .into_iter()
             .flatten()
             .any(|text| text.contains(value)),
-        ElementMatch::Description => node
-            .content_description
+        ElementMatch::Description => node.content_description.as_deref().is_some_and(|text| text.trim() == value),
+        ElementMatch::ResourceId => node
+            .resource_id
             .as_deref()
-            .is_some_and(|text| text.trim() == value),
-        ElementMatch::ResourceId => node.resource_id.as_deref().is_some_and(|id| {
-            id == value
-                || id
-                    .rsplit_once(":id/")
-                    .is_some_and(|(_, name)| name == value)
-        }),
+            .is_some_and(|id| id == value || id.rsplit_once(":id/").is_some_and(|(_, name)| name == value)),
     }
 }
 
@@ -1224,9 +1039,7 @@ fn visible(store: &Store, automation_id: &str) -> Result<usize, ToolError> {
     store
         .automations
         .iter()
-        .position(|record| {
-            record.deleted_at.is_none() && record.automation.automation_id.as_str() == automation_id
-        })
+        .position(|record| record.deleted_at.is_none() && record.automation.automation_id.as_str() == automation_id)
         .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "Automation not found"))
 }
 
@@ -1234,8 +1047,7 @@ fn next_revision(automation: &Automation, expected: u64) -> Result<u64, ToolErro
     if automation.revision != expected {
         return Err(ToolError::new(ErrorCode::RevisionConflict, "Automation revision does not match"));
     }
-    expected.checked_add(1)
-        .ok_or_else(|| ToolError::new(ErrorCode::ResourceLimit, "revision exhausted"))
+    expected.checked_add(1).ok_or_else(|| ToolError::new(ErrorCode::ResourceLimit, "revision exhausted"))
 }
 
 fn apply(record: &mut Record, updated: Automation, commit: DateTime<Utc>) -> Result<Value, ToolError> {
@@ -1266,18 +1078,15 @@ fn scheduled_due(
         AutomationTrigger::At { at } => {
             let at = parse_instant(at)?;
             if at <= commit {
-                return Err(ToolError::invalid(
-                    "Automation at instant is not after the commit instant",
-                ));
+                return Err(ToolError::invalid("Automation at instant is not after the commit instant"));
             }
             Some(at)
         }
         AutomationTrigger::Interval { every_ms } => Some(add_millis(commit, *every_ms)?),
-        AutomationTrigger::Rrule { rrule, timezone } => {
-            Some(occurrence_after(rrule, timezone, commit)?.ok_or_else(|| {
-                ToolError::invalid("Automation RRULE has no occurrence after the commit instant")
-            })?)
-        }
+        AutomationTrigger::Rrule { rrule, timezone } => Some(
+            occurrence_after(rrule, timezone, commit)?
+                .ok_or_else(|| ToolError::invalid("Automation RRULE has no occurrence after the commit instant"))?,
+        ),
         AutomationTrigger::Event { .. } => None,
     };
     Ok(due.map(format_instant))
@@ -1293,8 +1102,8 @@ fn next_due_after(
     match trigger {
         AutomationTrigger::At { .. } | AutomationTrigger::Event { .. } => Ok(None),
         AutomationTrigger::Interval { every_ms } => {
-            let every = i64::try_from(*every_ms)
-                .map_err(|_| ToolError::invalid("Automation interval is out of bounds"))?;
+            let every =
+                i64::try_from(*every_ms).map_err(|_| ToolError::invalid("Automation interval is out of bounds"))?;
             let elapsed = (now - due).num_milliseconds();
             let steps = if elapsed < 0 { 1 } else { elapsed / every + 1 };
             steps
@@ -1335,8 +1144,7 @@ fn history(store: &Store, automation_id: &str) -> Vec<AutomationExecutionSummary
         .map(|execution| execution.summary.clone())
         .collect::<Vec<_>>();
     summaries.sort_by(|left, right| {
-        (&right.triggered_at, right.execution_id.as_str())
-            .cmp(&(&left.triggered_at, left.execution_id.as_str()))
+        (&right.triggered_at, right.execution_id.as_str()).cmp(&(&left.triggered_at, left.execution_id.as_str()))
     });
     summaries
 }
@@ -1364,9 +1172,7 @@ fn now() -> String {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Admits runs as their triggers come: on every change to the table, at each alarm the
@@ -1388,14 +1194,7 @@ impl Scheduler {
         wake: Option<crate::platform::supervisor::SupervisorAlarmWake>,
         helper: std::sync::Arc<crate::platform::helper::FrameworkProvider>,
     ) -> Self {
-        Self {
-            tools,
-            wake,
-            helper,
-            armed: None,
-            watch: None,
-            retry: false,
-        }
+        Self { tools, wake, helper, armed: None, watch: None, retry: false }
     }
 
     /// One pass: admits what is due, arms the next due and keeps the network watch as needed.
@@ -1418,10 +1217,7 @@ impl Scheduler {
             self.armed = match wake.project(next) {
                 Ok(()) => Some(next),
                 Err(error) => {
-                    eprintln!(
-                        "harnessgeekd: cannot arm the automation alarm: {}",
-                        error.reason
-                    );
+                    eprintln!("harnessgeekd: cannot arm the automation alarm: {}", error.reason);
                     None
                 }
             };
@@ -1435,10 +1231,7 @@ impl Scheduler {
             let tools = Arc::clone(&self.tools);
             let sink = move |observed: DefaultNetwork| {
                 let facts = [&observed.network_id, &observed.transport];
-                if facts.iter().any(|fact| {
-                    fact.as_ref()
-                        .is_some_and(|fact| fact.is_empty() || fact.len() > 128)
-                }) {
+                if facts.iter().any(|fact| fact.as_ref().is_some_and(|fact| fact.is_empty() || fact.len() > 128)) {
                     eprintln!("harnessgeekd: a default-network fact is out of bounds");
                     return;
                 }
@@ -1447,10 +1240,7 @@ impl Scheduler {
             match crate::platform::netlink::watch_default_network(self.helper.clone(), sink) {
                 Ok(watch) => self.watch = Some(watch),
                 Err(error) => {
-                    eprintln!(
-                        "harnessgeekd: cannot watch the default network: {}",
-                        error.reason
-                    );
+                    eprintln!("harnessgeekd: cannot watch the default network: {}", error.reason);
                     self.retry = true;
                 }
             }
@@ -1619,9 +1409,7 @@ mod tests {
             run_requested_at: None,
         });
         for minute in (1..=100).rev() {
-            store
-                .automation_executions
-                .push(settled(id.as_str(), now - TimeDelta::minutes(minute)));
+            store.automation_executions.push(settled(id.as_str(), now - TimeDelta::minutes(minute)));
         }
         store.automation_executions.push(settled("other", now - TimeDelta::days(1)));
         let mut last = settled(id.as_str(), now);
@@ -1636,8 +1424,9 @@ mod tests {
             .filter(|execution| execution.automation_id == id.as_str())
             .collect::<Vec<_>>();
         assert_eq!(own.len(), 100);
-        assert!(own.iter().all(|execution| execution.summary.triggered_at
-            != format_instant(now - TimeDelta::minutes(100))));
+        assert!(
+            own.iter().all(|execution| execution.summary.triggered_at != format_instant(now - TimeDelta::minutes(100)))
+        );
         assert_eq!(store.automation_executions.len(), 101);
         assert!(store.automations[0].active_execution_id.is_none());
     }
@@ -1654,19 +1443,13 @@ mod tests {
         store.automation_executions.push(running);
         for minute in 0..250 {
             let automation = if minute % 2 == 0 { "b" } else { "c" };
-            store
-                .automation_executions
-                .push(settled(automation, now - TimeDelta::minutes(minute)));
+            store.automation_executions.push(settled(automation, now - TimeDelta::minutes(minute)));
         }
         prune_history(&mut store, now);
         let executions = &store.automation_executions;
         assert_eq!(executions.len(), 201);
         assert!(executions.iter().any(|execution| !terminal(execution.summary.state)));
-        let oldest = executions
-            .iter()
-            .filter_map(|execution| execution.summary.ended_at.as_deref())
-            .min()
-            .unwrap();
+        let oldest = executions.iter().filter_map(|execution| execution.summary.ended_at.as_deref()).min().unwrap();
         assert_eq!(oldest, format_instant(now - TimeDelta::minutes(199)));
     }
 }

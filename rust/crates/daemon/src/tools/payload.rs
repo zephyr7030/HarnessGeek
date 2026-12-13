@@ -56,22 +56,16 @@ pub enum PublicPayload {
 impl<'de> Deserialize<'de> for PublicPayload {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = serde_json::Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| de::Error::custom("payload must be an object"))?;
+        let object = value.as_object_mut().ok_or_else(|| de::Error::custom("payload must be an object"))?;
         if object.len() != 3
             || !object.contains_key("tool")
             || !object.contains_key("action")
             || !object.contains_key("input")
         {
-            return Err(de::Error::custom(
-                "payload must contain exactly tool, action, and input",
-            ));
+            return Err(de::Error::custom("payload must contain exactly tool, action, and input"));
         }
         let tool = object.remove("tool").expect("checked for tool above");
-        let tool = tool
-            .as_str()
-            .ok_or_else(|| de::Error::custom("tool must be a string"))?;
+        let tool = tool.as_str().ok_or_else(|| de::Error::custom("tool must be a string"))?;
         Self::decode(tool, &value).map_err(de::Error::custom)
     }
 }

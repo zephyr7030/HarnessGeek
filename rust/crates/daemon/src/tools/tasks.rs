@@ -2,9 +2,9 @@
 //! `tasks.json` on every change; a task that was running when the daemon ended is interrupted.
 
 use crate::error::ErrorCode;
+use crate::error::ToolError;
 use crate::tools::error::PublicError;
 use crate::tools::task_types::{MotherTool, TaskState};
-use crate::error::ToolError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -63,12 +63,7 @@ impl Control {
             if left.is_zero() {
                 return false;
             }
-            guard = self
-                .wake
-                .1
-                .wait_timeout(guard, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            guard = self.wake.1.wait_timeout(guard, left).unwrap_or_else(std::sync::PoisonError::into_inner).0;
         }
         true
     }
@@ -117,10 +112,7 @@ struct Task {
 
 impl Task {
     fn terminal(&self) -> bool {
-        !matches!(
-            self.state,
-            TaskState::Created | TaskState::Queued | TaskState::Running
-        )
+        !matches!(self.state, TaskState::Created | TaskState::Queued | TaskState::Running)
     }
 
     fn summary(&self) -> Value {
@@ -146,11 +138,9 @@ impl Task {
             && let Some(control) = &self.control
         {
             let tails = lock(&control.tail);
-            let text = |tail: &VecDeque<u8>| {
-                String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned()
-            };
-            snapshot["command_output"] =
-                json!({"stdout": text(&tails[0]), "stderr": text(&tails[1])});
+            let text =
+                |tail: &VecDeque<u8>| String::from_utf8_lossy(&tail.iter().copied().collect::<Vec<_>>()).into_owned();
+            snapshot["command_output"] = json!({"stdout": text(&tails[0]), "stderr": text(&tails[1])});
         }
         strip_nulls(snapshot)
     }
@@ -191,12 +181,7 @@ impl Tasks {
                 &task.operation(),
             ));
         }
-        let tasks = Self {
-            path,
-            table: Mutex::new(table),
-            settled: Condvar::new(),
-            changed,
-        };
+        let tasks = Self { path, table: Mutex::new(table), settled: Condvar::new(), changed };
         tasks.record(&mut lock(&tasks.table));
         Ok(tasks)
     }
@@ -206,9 +191,7 @@ impl Tasks {
         self: &Arc<Self>,
         tool: MotherTool,
         action: &str,
-        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
-        + Send
-        + 'static,
+        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError> + Send + 'static,
     ) -> Result<String, ToolError> {
         let task_id = uuid::Uuid::new_v4().hyphenated().to_string();
         self.start_as(task_id.clone(), tool, action, work)?;
@@ -221,9 +204,7 @@ impl Tasks {
         task_id: String,
         tool: MotherTool,
         action: &str,
-        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
-        + Send
-        + 'static,
+        work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError> + Send + 'static,
     ) -> Result<(), ToolError> {
         let now = timestamp(SystemTime::now());
         let control = Arc::new(Control::default());
@@ -275,11 +256,8 @@ impl Tasks {
                         task.result = Some(result);
                     }
                     Err(error) => {
-                        task.state = if error.code == ErrorCode::Cancelled {
-                            TaskState::Cancelled
-                        } else {
-                            TaskState::Failed
-                        };
+                        task.state =
+                            if error.code == ErrorCode::Cancelled { TaskState::Cancelled } else { TaskState::Failed };
                         let mut error = public_error(&error, &operation);
                         if task.state == TaskState::Cancelled {
                             error.details = None;
@@ -298,27 +276,15 @@ impl Tasks {
         lock(&self.table).get(task_id).map(Task::snapshot)
     }
 
-    pub(crate) fn list(
-        &self,
-        states: Option<&[TaskState]>,
-        limit: u32,
-    ) -> Result<Value, ToolError> {
+    pub(crate) fn list(&self, states: Option<&[TaskState]>, limit: u32) -> Result<Value, ToolError> {
         if !(1..=500).contains(&limit) || states.is_some_and(|states| states.len() > 7) {
             return Err(ToolError::invalid("Task list input is out of bounds"));
         }
         let table = lock(&self.table);
-        let mut tasks = table
-            .values()
-            .filter(|task| states.is_none_or(|states| states.contains(&task.state)))
-            .collect::<Vec<_>>();
-        tasks.sort_by(|left, right| {
-            (&right.created_at, &right.task_id).cmp(&(&left.created_at, &left.task_id))
-        });
-        let tasks = tasks
-            .into_iter()
-            .take(limit as usize)
-            .map(|task| strip_nulls(task.summary()))
-            .collect::<Vec<_>>();
+        let mut tasks =
+            table.values().filter(|task| states.is_none_or(|states| states.contains(&task.state))).collect::<Vec<_>>();
+        tasks.sort_by(|left, right| (&right.created_at, &right.task_id).cmp(&(&left.created_at, &left.task_id)));
+        let tasks = tasks.into_iter().take(limit as usize).map(|task| strip_nulls(task.summary())).collect::<Vec<_>>();
         Ok(json!({"tasks": tasks}))
     }
 
@@ -339,9 +305,7 @@ impl Tasks {
         let deadline = Instant::now() + CANCEL_WAIT;
         loop {
             let snapshot = self.get(task_id)?;
-            if lock(&self.table).get(task_id).is_none_or(Task::terminal)
-                || Instant::now() >= deadline
-            {
+            if lock(&self.table).get(task_id).is_none_or(Task::terminal) || Instant::now() >= deadline {
                 return Some(snapshot);
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -350,10 +314,7 @@ impl Tasks {
 
     /// Asks a running capture to end and keep what it captured.
     pub(crate) fn stop(&self, task_id: &str) {
-        if let Some(control) = lock(&self.table)
-            .get(task_id)
-            .and_then(|task| task.control.as_ref())
-        {
+        if let Some(control) = lock(&self.table).get(task_id).and_then(|task| task.control.as_ref()) {
             control.stopping.store(true, Ordering::Release);
         }
     }
@@ -373,10 +334,9 @@ impl Tasks {
     }
 
     pub(crate) fn wait_until_settled(&self) -> Result<(), ToolError> {
-        let (table, _) = self.settled
-            .wait_timeout_while(lock(&self.table), CANCEL_WAIT, |table| {
-                table.values().any(|task| !task.terminal())
-            })
+        let (table, _) = self
+            .settled
+            .wait_timeout_while(lock(&self.table), CANCEL_WAIT, |table| table.values().any(|task| !task.terminal()))
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if table.values().any(|task| !task.terminal()) {
             return Err(ToolError::new(ErrorCode::CancelFailed, "not all tasks stopped"));
@@ -389,31 +349,19 @@ impl Tasks {
         let now = SystemTime::now();
         let cutoff = timestamp(now.checked_sub(RETENTION).unwrap_or(SystemTime::UNIX_EPOCH));
         table.retain(|_, task| {
-            !task.terminal()
-                || task
-                    .ended_at
-                    .as_deref()
-                    .is_some_and(|ended| ended >= cutoff.as_str())
+            !task.terminal() || task.ended_at.as_deref().is_some_and(|ended| ended >= cutoff.as_str())
         });
         let mut terminal = table
             .values()
             .filter(|task| task.terminal())
-            .map(|task| {
-                (
-                    task.ended_at.clone().unwrap_or_default(),
-                    task.task_id.clone(),
-                )
-            })
+            .map(|task| (task.ended_at.clone().unwrap_or_default(), task.task_id.clone()))
             .collect::<Vec<_>>();
         terminal.sort();
-        for (_, id) in terminal
-            .iter()
-            .take(terminal.len().saturating_sub(MAX_TERMINAL))
-        {
+        for (_, id) in terminal.iter().take(terminal.len().saturating_sub(MAX_TERMINAL)) {
             table.remove(id);
         }
-        let bytes = serde_json::to_vec(&*table)
-            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode tasks"))?;
+        let bytes =
+            serde_json::to_vec(&*table).map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode tasks"))?;
         crate::tools::write_atomically(&self.path, &bytes)
     }
 
@@ -431,10 +379,7 @@ impl Task {
     fn operation(&self) -> String {
         format!(
             "{}.{}",
-            serde_json::to_value(self.tool)
-                .ok()
-                .and_then(|tool| tool.as_str().map(str::to_owned))
-                .unwrap_or_default(),
+            serde_json::to_value(self.tool).ok().and_then(|tool| tool.as_str().map(str::to_owned)).unwrap_or_default(),
             self.action
         )
     }
@@ -449,9 +394,7 @@ pub(crate) fn timestamp(time: SystemTime) -> String {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

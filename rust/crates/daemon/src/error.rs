@@ -20,12 +20,7 @@ pub struct ToolError {
 
 impl ToolError {
     pub const fn new(code: ErrorCode, reason: &'static str) -> Self {
-        Self {
-            code,
-            reason,
-            os_error: None,
-            peer_reason: None,
-        }
+        Self { code, reason, os_error: None, peer_reason: None }
     }
 
     pub const fn invalid(reason: &'static str) -> Self {
@@ -67,16 +62,12 @@ impl std::error::Error for ToolError {}
 
 #[cfg(test)]
 mod tests {
-    use super::ToolError;
     use super::ErrorCode;
+    use super::ToolError;
 
     #[test]
     fn os_failures_keep_their_step_and_errno() {
-        let error = ToolError::os(
-            ErrorCode::ExecutionFailed,
-            "cannot launch",
-            &std::io::Error::from_raw_os_error(2),
-        );
+        let error = ToolError::os(ErrorCode::ExecutionFailed, "cannot launch", &std::io::Error::from_raw_os_error(2));
         assert_eq!(error.code, ErrorCode::ExecutionFailed);
         assert_eq!(error.reason, "cannot launch");
         assert_eq!(error.os_error, Some(2));
@@ -88,11 +79,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn exhausted_descriptors_or_storage_are_a_resource_limit() {
         for errno in [12, 23, 24, 28, 122] {
-            let error = ToolError::os(
-                ErrorCode::IoError,
-                "x",
-                &std::io::Error::from_raw_os_error(errno),
-            );
+            let error = ToolError::os(ErrorCode::IoError, "x", &std::io::Error::from_raw_os_error(errno));
             assert_eq!(error.code, ErrorCode::ResourceLimit);
             assert_eq!(error.os_error, Some(errno));
         }

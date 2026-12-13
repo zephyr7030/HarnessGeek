@@ -11,15 +11,12 @@ const LIST_LIMIT: usize = 512;
 
 /// One folder for the App's file picker (ui.md §2.2): folders first, then files, each by name.
 /// The daemon runs as root, so the picker sees the same files as the agent.
-pub(crate) fn list_directory(
-    path: &Path,
-    after: Option<FileListCursor>,
-) -> Result<Value, ToolError> {
+pub(crate) fn list_directory(path: &Path, after: Option<FileListCursor>) -> Result<Value, ToolError> {
     if !path.is_absolute() {
         return Err(ToolError::invalid("path must be absolute"));
     }
-    let read = std::fs::read_dir(path)
-        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
+    let read =
+        std::fs::read_dir(path).map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the folder", &error))?;
     let order = |dir: bool, name: &str| (!dir, name.to_lowercase(), name.to_owned());
     let after = after.map(|cursor| order(cursor.dir, &cursor.name));
     let mut entries = std::collections::BTreeMap::new();
@@ -41,9 +38,7 @@ pub(crate) fn list_directory(
             .and_then(|metadata| metadata.modified().ok())
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis() as u64);
-        let size = (!folder)
-            .then(|| metadata.as_ref().map(std::fs::Metadata::len))
-            .flatten();
+        let size = (!folder).then(|| metadata.as_ref().map(std::fs::Metadata::len)).flatten();
         entries.insert(key, (folder, name, size, modified_ms));
         if entries.len() > LIST_LIMIT + 1 {
             entries.pop_last();
@@ -54,12 +49,7 @@ pub(crate) fn list_directory(
         entries.pop_last();
     }
     let next = if more {
-        entries
-            .last_key_value()
-            .map(|(_, (dir, name, _, _))| FileListCursor {
-                dir: *dir,
-                name: name.clone(),
-            })
+        entries.last_key_value().map(|(_, (dir, name, _, _))| FileListCursor { dir: *dir, name: name.clone() })
     } else {
         None
     };

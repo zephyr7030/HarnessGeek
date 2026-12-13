@@ -1,6 +1,6 @@
-use crate::id::UuidV4;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -34,38 +34,21 @@ impl ScreenQueue {
         let id = UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string())
             .map_err(|_| ToolError::new(ErrorCode::InternalError, "UUID generation failed"))?;
         let permit = Arc::new(ScreenPermit { id, _guard: guard });
-        *self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&permit);
+        *self.lease.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&permit);
         Ok(permit)
     }
 
     /// Holds the lock until the admitted input returns, even if its caller stops waiting.
     pub(crate) fn admit(&self, presented: Option<&UuidV4>) -> Result<AdmittedInput, ToolError> {
-        let held = self
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upgrade();
-        let denied = || {
-            ToolError::new(
-                ErrorCode::PermissionDenied,
-                "screen input is leased to another caller",
-            )
-        };
+        let held = self.lease.lock().unwrap_or_else(std::sync::PoisonError::into_inner).upgrade();
+        let denied = || ToolError::new(ErrorCode::PermissionDenied, "screen input is leased to another caller");
         match (held, presented) {
             (None, None) => Arc::clone(&self.queue)
                 .try_lock_owned()
                 .map(|guard| AdmittedInput::Direct { _guard: guard })
                 .map_err(|_| denied()),
-            (None, Some(_)) => Err(ToolError::new(
-                ErrorCode::StaleReference,
-                "visual lease expired or was not issued",
-            )),
-            (Some(held), Some(presented)) if held.id() == presented => {
-                Ok(AdmittedInput::Leased { _permit: held })
-            }
+            (None, Some(_)) => Err(ToolError::new(ErrorCode::StaleReference, "visual lease expired or was not issued")),
+            (Some(held), Some(presented)) if held.id() == presented => Ok(AdmittedInput::Leased { _permit: held }),
             (Some(_), _) => Err(denied()),
         }
     }
@@ -81,11 +64,7 @@ mod tests {
     };
 
     fn enqueue(waiter: Pin<&mut impl Future>) {
-        assert!(
-            waiter
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
+        assert!(waiter.poll(&mut Context::from_waker(Waker::noop())).is_pending());
     }
 
     #[tokio::test]
@@ -100,12 +79,7 @@ mod tests {
 
         enqueue(second.as_mut());
         drop(first.await.unwrap());
-        assert!(
-            second
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_ready()
-        );
+        assert!(second.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
     }
 
     #[tokio::test]
@@ -119,12 +93,7 @@ mod tests {
         drop(cancelled);
         drop(held);
 
-        assert!(
-            successor
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_ready()
-        );
+        assert!(successor.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
     }
 
     #[tokio::test]
@@ -132,18 +101,12 @@ mod tests {
         let screen = ScreenQueue::default();
         let held = screen.hold().await.unwrap();
         let id = held.id().clone();
-        assert_eq!(
-            screen.admit(None).err().unwrap().code,
-            ErrorCode::PermissionDenied
-        );
+        assert_eq!(screen.admit(None).err().unwrap().code, ErrorCode::PermissionDenied);
         let input = screen.admit(Some(&id)).unwrap();
         drop(held);
         assert!(screen.admit(None).is_err());
         drop(input);
-        assert_eq!(
-            screen.admit(Some(&id)).err().unwrap().code,
-            ErrorCode::StaleReference
-        );
+        assert_eq!(screen.admit(Some(&id)).err().unwrap().code, ErrorCode::StaleReference);
         assert!(screen.admit(None).is_ok());
     }
 }

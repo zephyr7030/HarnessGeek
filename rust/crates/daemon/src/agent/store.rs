@@ -2,9 +2,9 @@
 //! `transcript.jsonl` and `blobs/`.
 
 use crate::agent::records::{RecordBody, TranscriptRecord};
-use crate::id::UuidV4;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
+use crate::id::UuidV4;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,7 +14,10 @@ use std::{
 };
 
 #[cfg(any(unix, test))]
-use std::{io::Read, time::{Duration, SystemTime}};
+use std::{
+    io::Read,
+    time::{Duration, SystemTime},
+};
 
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
@@ -23,17 +26,11 @@ const BLOBS: &str = "blobs";
 #[cfg(any(unix, test))]
 const IMAGE_CHUNK_BYTES: u64 = 512 * 1024;
 #[cfg(any(unix, test))]
-const SCREENSHOT_FORMATS: [(&str, &str); 3] = [
-    ("image/png", "png"),
-    ("image/jpeg", "jpg"),
-    ("image/webp", "webp"),
-];
+const SCREENSHOT_FORMATS: [(&str, &str); 3] = [("image/png", "png"), ("image/jpeg", "jpg"), ("image/webp", "webp")];
 
 #[cfg(any(unix, test))]
 pub(crate) fn screenshot_extension(mime: &str) -> Option<&'static str> {
-    SCREENSHOT_FORMATS
-        .iter()
-        .find_map(|&(format, extension)| (format == mime).then_some(extension))
+    SCREENSHOT_FORMATS.iter().find_map(|&(format, extension)| (format == mime).then_some(extension))
 }
 
 #[cfg(any(unix, test))]
@@ -42,12 +39,8 @@ pub(crate) fn is_screenshot_blob(name: &str) -> bool {
         return false;
     };
     stem.len() == 32
-        && stem
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && SCREENSHOT_FORMATS
-            .iter()
-            .any(|&(_, candidate)| extension == candidate)
+        && stem.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && SCREENSHOT_FORMATS.iter().any(|&(_, candidate)| extension == candidate)
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -101,11 +94,7 @@ pub struct SessionStore {
 impl SessionStore {
     /// `base` is the data root from `domain`; `sessions/` is created under it on first use.
     pub fn new(base: &Path) -> Self {
-        Self {
-            base: base.to_path_buf(),
-            sessions: base.join("sessions"),
-            meta_writes: Mutex::default(),
-        }
+        Self { base: base.to_path_buf(), sessions: base.join("sessions"), meta_writes: Mutex::default() }
     }
 
     pub fn create(&self, meta: &SessionMeta) -> Result<UuidV4, ToolError> {
@@ -123,20 +112,10 @@ impl SessionStore {
     }
 
     /// Serializes metadata writes so an asynchronous title cannot overwrite a rename.
-    pub fn change_meta(
-        &self,
-        id: &UuidV4,
-        change: impl FnOnce(&mut SessionMeta) -> bool,
-    ) -> Result<bool, ToolError> {
-        let _write = self
-            .meta_writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+    pub fn change_meta(&self, id: &UuidV4, change: impl FnOnce(&mut SessionMeta) -> bool) -> Result<bool, ToolError> {
+        let _write = self.meta_writes.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.directory(id).join(META).is_file() {
-            return Err(ToolError::new(
-                ErrorCode::NotFound,
-                "session does not exist",
-            ));
+            return Err(ToolError::new(ErrorCode::NotFound, "session does not exist"));
         }
         let mut meta = self.meta(id)?;
         if !change(&mut meta) {
@@ -167,11 +146,7 @@ impl SessionStore {
         let mut sessions = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|error| io_error("cannot list sessions", &error))?;
-            let Some(id) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| UuidV4::parse(name).ok())
-            else {
+            let Some(id) = entry.file_name().to_str().and_then(|name| UuidV4::parse(name).ok()) else {
                 continue;
             };
             if let Ok(meta) = self.meta(&id) {
@@ -182,29 +157,19 @@ impl SessionStore {
     }
 
     pub fn delete(&self, id: &UuidV4) -> Result<(), ToolError> {
-        let _write = self
-            .meta_writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        fs::remove_dir_all(self.directory(id))
-            .map_err(|error| io_error("cannot delete session", &error))
+        let _write = self.meta_writes.lock().unwrap_or_else(PoisonError::into_inner);
+        fs::remove_dir_all(self.directory(id)).map_err(|error| io_error("cannot delete session", &error))
     }
 
     pub fn open_transcript(&self, id: &UuidV4) -> Result<Transcript, ToolError> {
         let directory = self.directory(id);
         if !directory.join(META).is_file() {
-            return Err(ToolError::new(
-                ErrorCode::NotFound,
-                "session does not exist",
-            ));
+            return Err(ToolError::new(ErrorCode::NotFound, "session does not exist"));
         }
         let transcript = Transcript::open(&directory.join(TRANSCRIPT))?;
         // Opening may cut a torn last line, the one way a transcript shrinks; it could then grow
         // back to a cached length with other records, so the cache goes (see `derived`).
-        let _write = self
-            .meta_writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _write = self.meta_writes.lock().unwrap_or_else(PoisonError::into_inner);
         match fs::remove_file(directory.join(DERIVED)) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 Err(io_error("cannot drop the session summary", &error))
@@ -236,20 +201,11 @@ impl SessionStore {
         }
         // Held from reading to writing, so neither an opening (which drops the cache) nor a
         // deletion can fall between them and leave a summary of other records or a stray file.
-        let _write = self
-            .meta_writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _write = self.meta_writes.lock().unwrap_or_else(PoisonError::into_inner);
         let transcript_len = transcript_len()?;
         let value = derive(&self.read_records(id)?);
         if directory.join(META).is_file() {
-            write_json(
-                &directory.join(DERIVED),
-                &Derived {
-                    transcript_len,
-                    value: &value,
-                },
-            )?;
+            write_json(&directory.join(DERIVED), &Derived { transcript_len, value: &value })?;
         }
         Ok(value)
     }
@@ -272,10 +228,7 @@ impl SessionStore {
                 }
                 _ if lines.peek().is_none() => break,
                 _ => {
-                    return Err(ToolError::new(
-                        ErrorCode::IoError,
-                        "transcript has a corrupt record",
-                    ));
+                    return Err(ToolError::new(ErrorCode::IoError, "transcript has a corrupt record"));
                 }
             }
         }
@@ -300,10 +253,7 @@ impl SessionStore {
     }
 
     #[cfg(any(unix, test))]
-    pub(crate) fn next_screenshot_expiry(
-        &self,
-        retention: Duration,
-    ) -> Result<Option<SystemTime>, ToolError> {
+    pub(crate) fn next_screenshot_expiry(&self, retention: Duration) -> Result<Option<SystemTime>, ToolError> {
         let mut earliest = None;
         for (id, _) in self.list()? {
             self.visit_screenshots(&id, |_, modified| {
@@ -350,12 +300,7 @@ impl SessionStore {
 
     /// Reads a chunk of an image whose name was validated by the caller against the transcript.
     #[cfg(any(unix, test))]
-    pub(crate) fn read_image(
-        &self,
-        id: &UuidV4,
-        name: &str,
-        offset: u64,
-    ) -> Result<(u64, Vec<u8>), ToolError> {
+    pub(crate) fn read_image(&self, id: &UuidV4, name: &str, offset: u64) -> Result<(u64, Vec<u8>), ToolError> {
         let path = self.blobs(id).join(name);
         let readable = |error: std::io::Error| {
             if error.kind() == ErrorKind::NotFound {
@@ -365,10 +310,7 @@ impl SessionStore {
             }
         };
         if !fs::symlink_metadata(&path).map_err(readable)?.is_file() {
-            return Err(ToolError::new(
-                ErrorCode::NotFound,
-                "the image is not a regular file",
-            ));
+            return Err(ToolError::new(ErrorCode::NotFound, "the image is not a regular file"));
         }
         let mut file = File::open(&path).map_err(readable)?;
         let total_bytes = file.metadata().map_err(readable)?.len();
@@ -417,18 +359,15 @@ impl Transcript {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options
-            .open(path)
-            .map_err(|error| io_error("cannot open transcript", &error))?;
+        let mut file = options.open(path).map_err(|error| io_error("cannot open transcript", &error))?;
         let mut records: Vec<TranscriptRecord> = Vec::new();
         let mut good_length = 0_u64;
         let mut reader = BufReader::new(&file);
         let mut line = Vec::new();
         loop {
             line.clear();
-            let read = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|error| io_error("cannot read transcript", &error))?;
+            let read =
+                reader.read_until(b'\n', &mut line).map_err(|error| io_error("cannot read transcript", &error))?;
             if read == 0 {
                 break;
             }
@@ -444,35 +383,23 @@ impl Transcript {
                 _ => {
                     // Only the last line may be torn.
                     let mut rest = Vec::new();
-                    reader
-                        .read_until(b'\n', &mut rest)
-                        .map_err(|error| io_error("cannot read transcript", &error))?;
+                    reader.read_until(b'\n', &mut rest).map_err(|error| io_error("cannot read transcript", &error))?;
                     if !rest.is_empty() {
-                        return Err(ToolError::new(
-                            ErrorCode::IoError,
-                            "transcript has a corrupt record",
-                        ));
+                        return Err(ToolError::new(ErrorCode::IoError, "transcript has a corrupt record"));
                     }
                     break;
                 }
             }
         }
         drop(reader);
-        let length = file
-            .seek(SeekFrom::End(0))
-            .map_err(|error| io_error("cannot read transcript", &error))?;
+        let length = file.seek(SeekFrom::End(0)).map_err(|error| io_error("cannot read transcript", &error))?;
         if length != good_length {
             file.set_len(good_length)
                 .and_then(|()| file.sync_all())
                 .and_then(|()| file.seek(SeekFrom::End(0)).map(drop))
                 .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
         }
-        Ok(Self {
-            file,
-            records,
-            length: good_length,
-            torn: false,
-        })
+        Ok(Self { file, records, length: good_length, torn: false })
     }
 
     pub fn records(&self) -> &[TranscriptRecord] {
@@ -490,25 +417,14 @@ impl Transcript {
         model: Option<String>,
         body: RecordBody,
     ) -> Result<&TranscriptRecord, ToolError> {
-        let record = TranscriptRecord {
-            seq: self.next_seq(),
-            at_ms,
-            model,
-            body,
-        };
+        let record = TranscriptRecord { seq: self.next_seq(), at_ms, model, body };
         if self.torn {
-            self.cut_torn_tail()
-                .map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
+            self.cut_torn_tail().map_err(|error| io_error("cannot cut a torn transcript line", &error))?;
         }
-        let mut line = serde_json::to_vec(&record).map_err(|_| {
-            ToolError::new(ErrorCode::InternalError, "record serialization failed")
-        })?;
+        let mut line = serde_json::to_vec(&record)
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "record serialization failed"))?;
         line.push(b'\n');
-        if let Err(error) = self
-            .file
-            .write_all(&line)
-            .and_then(|()| self.file.sync_data())
-        {
+        if let Err(error) = self.file.write_all(&line).and_then(|()| self.file.sync_data()) {
             // Whatever part of the line reached the file is cut, so the next record starts on
             // a line of its own; if that fails too, the next append cuts it first.
             self.torn = self.cut_torn_tail().is_err();
@@ -552,8 +468,8 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<O
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), ToolError> {
-    let bytes = serde_json::to_vec(value)
-        .map_err(|_| ToolError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
+    let bytes =
+        serde_json::to_vec(value).map_err(|_| ToolError::new(ErrorCode::InternalError, "JSON serialization failed"))?;
     write_bytes(path, &bytes)
 }
 
@@ -582,10 +498,7 @@ mod tests {
     use crate::agent::records::{TurnEndStatus, UserSource};
 
     fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "harnessgeek-store-{name}-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = std::env::temp_dir().join(format!("harnessgeek-store-{name}-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&path).unwrap();
         path
     }
@@ -619,11 +532,7 @@ mod tests {
                 true
             })
             .unwrap();
-        assert!(
-            !store
-                .set_generated_title(&id, "Late result".into())
-                .unwrap()
-        );
+        assert!(!store.set_generated_title(&id, "Late result".into()).unwrap());
         assert_eq!(store.meta(&id).unwrap().title, "User title");
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -681,10 +590,7 @@ mod tests {
         assert!(store.blobs(&id).is_dir());
         fs::create_dir_all(base.join("sessions/not-a-session")).unwrap();
         assert_eq!(store.list().unwrap(), vec![(id.clone(), meta.clone())]);
-        let renamed = SessionMeta {
-            title: "renamed".into(),
-            ..meta
-        };
+        let renamed = SessionMeta { title: "renamed".into(), ..meta };
         store
             .change_meta(&id, |meta| {
                 *meta = renamed.clone();
@@ -709,11 +615,7 @@ mod tests {
             .append(
                 2,
                 Some("p/m".into()),
-                RecordBody::TurnEnd {
-                    status: TurnEndStatus::Completed,
-                    error: None,
-                    cause: None,
-                },
+                RecordBody::TurnEnd { status: TurnEndStatus::Completed, error: None, cause: None },
             )
             .unwrap();
         drop(transcript);
@@ -765,36 +667,22 @@ mod tests {
         // "garbage" was the torn tail at the first reopen and was cut, so this file is clean.
         assert_eq!(Transcript::open(&path).unwrap().records().len(), 2);
         let mut file = OpenOptions::new().append(true).open(&path).unwrap();
-        file.write_all(
-            b"garbage\n{\"seq\":9,\"at_ms\":9,\"body\":{\"kind\":\"rewind\",\"to_seq\":1}}\n",
-        )
-        .unwrap();
+        file.write_all(b"garbage\n{\"seq\":9,\"at_ms\":9,\"body\":{\"kind\":\"rewind\",\"to_seq\":1}}\n").unwrap();
         drop(file);
-        assert_eq!(
-            Transcript::open(&path).err().unwrap().reason,
-            "transcript has a corrupt record"
-        );
+        assert_eq!(Transcript::open(&path).err().unwrap().reason, "transcript has a corrupt record");
         fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn rewinds_void_later_records() {
-        let record = |seq, body| TranscriptRecord {
-            seq,
-            at_ms: 0,
-            model: None,
-            body,
-        };
+        let record = |seq, body| TranscriptRecord { seq, at_ms: 0, model: None, body };
         let records = [
             record(1, user("a")),
             record(2, user("b")),
             record(3, RecordBody::Rewind { to_seq: 1 }),
             record(4, user("c")),
         ];
-        let seqs: Vec<u64> = effective(&records)
-            .iter()
-            .map(|record| record.seq)
-            .collect();
+        let seqs: Vec<u64> = effective(&records).iter().map(|record| record.seq).collect();
         assert_eq!(seqs, [1, 4]);
     }
 

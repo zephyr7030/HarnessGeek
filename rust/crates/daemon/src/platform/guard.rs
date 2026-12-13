@@ -28,10 +28,7 @@ pub fn main(arguments: &[String]) -> ExitCode {
             return None;
         };
         let status: RawFd = status.parse().ok().filter(|fd| *fd >= 3)?;
-        let lifetime: RawFd = lifetime
-            .parse()
-            .ok()
-            .filter(|fd| *fd >= 3 && *fd != status)?;
+        let lifetime: RawFd = lifetime.parse().ok().filter(|fd| *fd >= 3 && *fd != status)?;
         (separator == "--" && !program.is_empty()).then_some((status, lifetime, program, rest))
     })();
     let Some((status, lifetime, program, rest)) = parsed else {
@@ -40,21 +37,13 @@ pub fn main(arguments: &[String]) -> ExitCode {
     match run(status, lifetime, program, rest) {
         Ok(()) => ExitCode::SUCCESS,
         Err(step) => {
-            eprintln!(
-                "harnessgeekd guard: {step}: {}",
-                std::io::Error::last_os_error()
-            );
+            eprintln!("harnessgeekd guard: {step}: {}", std::io::Error::last_os_error());
             ExitCode::from(125)
         }
     }
 }
 
-fn run(
-    status: RawFd,
-    lifetime: RawFd,
-    program: &str,
-    arguments: &[String],
-) -> Result<(), &'static str> {
+fn run(status: RawFd, lifetime: RawFd, program: &str, arguments: &[String]) -> Result<(), &'static str> {
     // SAFETY: plain prctl, signal and fcntl calls on this process and its own descriptors.
     unsafe {
         if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0 {
@@ -80,8 +69,7 @@ fn run(
         }
     }
     // SAFETY: the daemon passed these descriptors for this process alone.
-    let (mut status, mut lifetime) =
-        unsafe { (File::from_raw_fd(status), File::from_raw_fd(lifetime)) };
+    let (mut status, mut lifetime) = unsafe { (File::from_raw_fd(status), File::from_raw_fd(lifetime)) };
     let mut command = Command::new(program);
     command.args(arguments);
     // SAFETY: only async-signal-safe calls between fork and exec.
@@ -109,11 +97,7 @@ fn run(
         }
         match child.try_wait() {
             Ok(Some(exit)) => {
-                break Ok((
-                    "exited",
-                    exit.code()
-                        .or_else(|| exit.signal().map(|signal| 128 + signal)),
-                ));
+                break Ok(("exited", exit.code().or_else(|| exit.signal().map(|signal| 128 + signal))));
             }
             Ok(None) => {}
             Err(_) => break Err("cannot wait for the command"),
@@ -124,12 +108,8 @@ fn run(
         return Err("the command's group outlived SIGKILL");
     }
     let (cause, exit_code) = ended?;
-    writeln!(
-        status,
-        "{cause} {}",
-        exit_code.map_or_else(|| "-".to_owned(), |code| code.to_string())
-    )
-    .map_err(|_| "cannot write the status")
+    writeln!(status, "{cause} {}", exit_code.map_or_else(|| "-".to_owned(), |code| code.to_string()))
+        .map_err(|_| "cannot write the status")
 }
 
 extern "C" fn on_signal(signal: i32) {
@@ -156,8 +136,7 @@ fn stop_group(group: i32) -> Result<bool, ()> {
 
 fn signal_group(group: i32, signal: i32) -> Result<(), ()> {
     // SAFETY: a signal to this guard's own process group.
-    if unsafe { libc::kill(-group, signal) } != 0
-        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    if unsafe { libc::kill(-group, signal) } != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     {
         return Err(());
     }
@@ -208,11 +187,7 @@ fn closed(lifetime: &mut File) -> bool {
 /// The kernel start time of `pid`, which tells it apart from a later process with its number.
 pub(crate) fn start_ticks(pid: i32) -> Option<u64> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.get(stat.rfind(')')? + 2..)?
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
+    stat.get(stat.rfind(')')? + 2..)?.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// A seccomp filter that makes setpgid and setsid fail with EPERM, so nothing the command starts
@@ -240,10 +215,7 @@ fn confine() -> std::io::Result<()> {
         rule(RETURN, 0, 0, deny),
         rule(RETURN, 0, 0, ALLOW),
     ];
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
+    let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
     // SAFETY: installs a filter on this (child) process before exec.
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0
         || unsafe { libc::prctl(libc::PR_SET_SECCOMP, 2, std::ptr::addr_of!(program)) } != 0

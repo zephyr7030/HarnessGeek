@@ -11,16 +11,10 @@ use std::{
 };
 
 pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
-    if name.is_empty()
-        || name.len() + 1 > size_of::<libc::sockaddr_un>() - offset_of!(libc::sockaddr_un, sun_path)
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "invalid abstract socket name",
-        ));
+    if name.is_empty() || name.len() + 1 > size_of::<libc::sockaddr_un>() - offset_of!(libc::sockaddr_un, sun_path) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid abstract socket name"));
     }
-    let descriptor =
-        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
     if descriptor < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -29,15 +23,8 @@ pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
     for (target, source) in address.sun_path[1..].iter_mut().zip(name.as_bytes()) {
         *target = *source as libc::c_char;
     }
-    let address_length =
-        (offset_of!(libc::sockaddr_un, sun_path) + 1 + name.len()) as libc::socklen_t;
-    let result = unsafe {
-        libc::connect(
-            descriptor,
-            std::ptr::addr_of!(address).cast(),
-            address_length,
-        )
-    };
+    let address_length = (offset_of!(libc::sockaddr_un, sun_path) + 1 + name.len()) as libc::socklen_t;
+    let result = unsafe { libc::connect(descriptor, std::ptr::addr_of!(address).cast(), address_length) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
         unsafe { libc::close(descriptor) };
@@ -66,8 +53,8 @@ pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
 }
 
 pub fn send_json<T: Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), ToolError> {
-    let body = serde_json::to_vec(value)
-        .map_err(|_| ToolError::new(ErrorCode::InternalError, "IPC JSON encoding failed"))?;
+    let body =
+        serde_json::to_vec(value).map_err(|_| ToolError::new(ErrorCode::InternalError, "IPC JSON encoding failed"))?;
     send_body(stream, &body)
 }
 
@@ -87,10 +74,7 @@ pub fn receive_json_cancellable<T: DeserializeOwned>(
 
 fn send_body(stream: &mut UnixStream, body: &[u8]) -> Result<(), ToolError> {
     if body.is_empty() || body.len() > MAX_FRAME_BYTES {
-        return Err(ToolError::new(
-            ErrorCode::ResourceLimit,
-            "IPC frame exceeds its bound",
-        ));
+        return Err(ToolError::new(ErrorCode::ResourceLimit, "IPC frame exceeds its bound"));
     }
     let header = u32::try_from(body.len())
         .map_err(|_| ToolError::new(ErrorCode::ResourceLimit, "IPC frame length overflow"))?
@@ -149,23 +133,15 @@ fn read_exact_until(
     while offset < buf.len() {
         on_idle()?;
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(io_error(std::io::Error::new(
-                ErrorKind::TimedOut,
-                "IPC response timed out",
-            )));
+            return Err(io_error(std::io::Error::new(ErrorKind::TimedOut, "IPC response timed out")));
         };
-        stream
-            .set_read_timeout(Some(slice.min(remaining).max(Duration::from_millis(1))))
-            .map_err(io_error)?;
+        stream.set_read_timeout(Some(slice.min(remaining).max(Duration::from_millis(1)))).map_err(io_error)?;
         match stream.read(&mut buf[offset..]) {
             Ok(0) => {
                 if eof_is_disconnect && offset == 0 {
                     return Err(ToolError::new(ErrorCode::IoError, "IPC peer disconnected"));
                 }
-                return Err(io_error(std::io::Error::new(
-                    ErrorKind::UnexpectedEof,
-                    "IPC frame truncated",
-                )));
+                return Err(io_error(std::io::Error::new(ErrorKind::UnexpectedEof, "IPC frame truncated")));
             }
             Ok(n) => offset += n,
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {

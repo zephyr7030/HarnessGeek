@@ -4,9 +4,9 @@
 //! is the same on every request until the next batch.
 
 use crate::agent::provider::{ChatRequest, Message, Part};
+use crate::agent::records::{RecordBody, TranscriptRecord};
 use crate::agent::runner::Model;
 use crate::agent::store::effective;
-use crate::agent::records::{RecordBody, TranscriptRecord};
 
 /// Thresholds of one model, from settings and the model's window (agent.md §6).
 #[derive(Clone, Copy, Debug)]
@@ -25,9 +25,7 @@ impl Thresholds {
             clear_trigger: settings.clear_trigger_tokens,
             keep_results: settings.keep_tool_results as usize,
             clear_at_least: settings.clear_at_least_tokens,
-            summary_trigger: settings
-                .summary_trigger_tokens
-                .min(context_window / 100 * 85),
+            summary_trigger: settings.summary_trigger_tokens.min(context_window / 100 * 85),
             summary_keep: settings.summary_keep_tokens,
         }
     }
@@ -61,16 +59,10 @@ pub fn cleared_through(records: &[TranscriptRecord], thresholds: &Thresholds) ->
                 watermark = watermark.max(*last_seq);
                 results.retain(|(seq, _)| seq > last_seq);
             }
-            RecordBody::Assistant {
-                usage: Some(usage), ..
-            } if usage.input_tokens >= thresholds.clear_trigger => {
+            RecordBody::Assistant { usage: Some(usage), .. } if usage.input_tokens >= thresholds.clear_trigger => {
                 let eligible = results.len().saturating_sub(thresholds.keep_results);
                 let candidates = &results[..eligible];
-                let freed: u64 = candidates
-                    .iter()
-                    .filter(|(seq, _)| *seq > watermark)
-                    .map(|(_, tokens)| tokens)
-                    .sum();
+                let freed: u64 = candidates.iter().filter(|(seq, _)| *seq > watermark).map(|(_, tokens)| tokens).sum();
                 if freed >= thresholds.clear_at_least
                     && let Some((seq, _)) = candidates.last()
                 {
@@ -106,20 +98,12 @@ fn uncovered<'a>(records: &[&'a TranscriptRecord]) -> Vec<&'a TranscriptRecord> 
 /// The input size of the next request: the last reported size plus what came after it.
 pub fn estimated_input(records: &[TranscriptRecord], system: &str, cleared: u64) -> u64 {
     let records = effective(records);
-    let latest_summary = records
-        .iter()
-        .rposition(|record| matches!(record.body, RecordBody::Summary { .. }));
-    let last_usage = records
-        .iter()
-        .rposition(|record| matches!(record.body, RecordBody::Assistant { usage: Some(_), .. }));
+    let latest_summary = records.iter().rposition(|record| matches!(record.body, RecordBody::Summary { .. }));
+    let last_usage =
+        records.iter().rposition(|record| matches!(record.body, RecordBody::Assistant { usage: Some(_), .. }));
     match last_usage {
         Some(index) if latest_summary.is_none_or(|summary| summary < index) => {
-            let RecordBody::Assistant {
-                usage: Some(usage), ..
-            } = &records[index].body
-            else {
-                unreachable!()
-            };
+            let RecordBody::Assistant { usage: Some(usage), .. } = &records[index].body else { unreachable!() };
             usage.input_tokens
                 + records[index..]
                     .iter()
@@ -154,16 +138,8 @@ pub fn fallback_boundary(records: &[TranscriptRecord], keep: u64) -> Option<(u64
     let mut cut = None;
     for (index, record) in records.iter().enumerate().rev() {
         tail += record_tokens(record);
-        let opens = matches!(
-            record.body,
-            RecordBody::User { .. } | RecordBody::Assistant { complete: true, .. }
-        ) && !matches!(
-            record.body,
-            RecordBody::User {
-                source: crate::agent::records::UserSource::Answer,
-                ..
-            }
-        );
+        let opens = matches!(record.body, RecordBody::User { .. } | RecordBody::Assistant { complete: true, .. })
+            && !matches!(record.body, RecordBody::User { source: crate::agent::records::UserSource::Answer, .. });
         if opens && index > 0 {
             cut = Some(index);
             if tail >= keep {
@@ -179,11 +155,7 @@ pub fn fallback_boundary(records: &[TranscriptRecord], keep: u64) -> Option<(u64
 /// already covers it.
 pub fn summary_end(records: &[TranscriptRecord], last: u64) -> Option<u64> {
     let records = effective(records);
-    uncovered(&records)
-        .into_iter()
-        .rev()
-        .find(|record| record.seq <= last)
-        .map(|record| record.seq)
+    uncovered(&records).into_iter().rev().find(|record| record.seq <= last).map(|record| record.seq)
 }
 
 const SUMMARY_PROMPT: &str = "\
@@ -201,20 +173,11 @@ pub fn render(records: &[TranscriptRecord], last: u64) -> String {
     if let Some((summary, _)) = summary_in_effect(&records) {
         text.push_str(&format!("Earlier summary:\n{summary}\n\n"));
     }
-    for record in uncovered(&records)
-        .into_iter()
-        .filter(|record| record.seq <= last)
-    {
+    for record in uncovered(&records).into_iter().filter(|record| record.seq <= last) {
         let line = match &record.body {
             RecordBody::User { text, .. } => format!("User: {text}"),
-            RecordBody::Assistant {
-                text,
-                complete: true,
-                ..
-            } if !text.is_empty() => format!("Assistant: {text}"),
-            RecordBody::ToolCall {
-                tool, arguments, ..
-            } => format!("Tool call {tool}: {arguments}"),
+            RecordBody::Assistant { text, complete: true, .. } if !text.is_empty() => format!("Assistant: {text}"),
+            RecordBody::ToolCall { tool, arguments, .. } => format!("Tool call {tool}: {arguments}"),
             RecordBody::ToolResult { output, .. } => {
                 let output = crate::agent::context::output_text(output);
                 let mut end = output.len().min(RESULT_LIMIT);
@@ -232,12 +195,7 @@ pub fn render(records: &[TranscriptRecord], last: u64) -> String {
 }
 
 /// A summary of `text`, split into parts that fit `part_tokens` and merged when it is longer.
-pub async fn summarize(
-    model: &dyn Model,
-    session_id: &str,
-    text: &str,
-    part_tokens: u64,
-) -> Result<String, String> {
+pub async fn summarize(model: &dyn Model, session_id: &str, text: &str, part_tokens: u64) -> Result<String, String> {
     let parts = split(text, part_tokens);
     let mut summaries = Vec::new();
     for part in &parts {
@@ -260,23 +218,15 @@ async fn ask(model: &dyn Model, session_id: &str, text: &str) -> Result<String, 
     let completion = loop {
         let result = model
             .complete(
-                ChatRequest {
-                    session_id,
-                    system: SUMMARY_PROMPT,
-                    messages: &messages,
-                    tools: &[],
-                    thinking: false,
-                },
+                ChatRequest { session_id, system: SUMMARY_PROMPT, messages: &messages, tools: &[], thinking: false },
                 &mut ignore,
             )
             .await;
         match result {
             Ok(completion) => break completion,
             Err(error) if error.never_ran && attempt < ASK_RETRY_LIMIT => {
-                let wait = error
-                    .retry_after
-                    .unwrap_or(std::time::Duration::from_secs(2 << attempt))
-                    .min(ASK_RETRY_WAIT_CAP);
+                let wait =
+                    error.retry_after.unwrap_or(std::time::Duration::from_secs(2 << attempt)).min(ASK_RETRY_WAIT_CAP);
                 attempt += 1;
                 tokio::time::sleep(wait).await;
             }
@@ -297,10 +247,7 @@ fn split(text: &str, part_tokens: u64) -> Vec<String> {
         if !current.is_empty() && current.len() + block.len() > limit {
             parts.push(String::new());
         }
-        parts
-            .last_mut()
-            .expect("parts is never empty")
-            .push_str(block);
+        parts.last_mut().expect("parts is never empty").push_str(block);
     }
     parts
 }
@@ -315,12 +262,7 @@ mod tests {
         bodies
             .into_iter()
             .enumerate()
-            .map(|(index, body)| TranscriptRecord {
-                seq: index as u64 + 1,
-                at_ms: 0,
-                model: None,
-                body,
-            })
+            .map(|(index, body)| TranscriptRecord { seq: index as u64 + 1, at_ms: 0, model: None, body })
             .collect()
     }
 
@@ -330,11 +272,7 @@ mod tests {
             text: String::new(),
             complete: true,
             thinking_ms: None,
-            usage: Some(Usage {
-                input_tokens,
-                output_tokens: 1,
-                cache_read_tokens: 0,
-            }),
+            usage: Some(Usage { input_tokens, output_tokens: 1, cache_read_tokens: 0 }),
         }
     }
 
@@ -368,44 +306,20 @@ mod tests {
     #[test]
     fn results_are_cleared_in_batches_once_the_trigger_is_reached() {
         // Below the trigger nothing is cleared.
-        let quiet = records(vec![
-            user("a"),
-            assistant(50),
-            result(300),
-            assistant(60),
-            result(300),
-        ]);
+        let quiet = records(vec![user("a"), assistant(50), result(300), assistant(60), result(300)]);
         assert_eq!(cleared_through(&quiet, &THRESHOLDS), 0);
         // A request at the trigger clears all but the newest result.
-        let busy = records(vec![
-            user("a"),
-            assistant(50),
-            result(300),
-            assistant(150),
-            result(300),
-            assistant(200),
-        ]);
+        let busy = records(vec![user("a"), assistant(50), result(300), assistant(150), result(300), assistant(200)]);
         assert_eq!(cleared_through(&busy, &THRESHOLDS), 3);
         // A batch smaller than clear_at_least is not worth it.
-        let small = records(vec![
-            user("a"),
-            assistant(50),
-            result(3),
-            assistant(150),
-            result(3),
-            assistant(200),
-        ]);
+        let small = records(vec![user("a"), assistant(50), result(3), assistant(150), result(3), assistant(200)]);
         assert_eq!(cleared_through(&small, &THRESHOLDS), 0);
         // The watermark holds between batches.
         let mut longer = busy.clone();
-        longer.extend(
-            records(vec![result(300), assistant(80)])
-                .into_iter()
-                .map(|mut record| {
-                    record.seq += 6;
-                    record
-                }),
-        );
+        longer.extend(records(vec![result(300), assistant(80)]).into_iter().map(|mut record| {
+            record.seq += 6;
+            record
+        }));
         assert_eq!(cleared_through(&longer, &THRESHOLDS), 3);
     }
 
@@ -428,11 +342,7 @@ mod tests {
             result(300),
             user("newer"),
             assistant(10),
-            RecordBody::ToolCall {
-                call_id: "c".into(),
-                tool: "command".into(),
-                arguments: json!({}),
-            },
+            RecordBody::ToolCall { call_id: "c".into(), tool: "command".into(), arguments: json!({}) },
             result(60),
         ]);
         let (first, last) = fallback_boundary(&transcript, 10).unwrap();
@@ -453,11 +363,7 @@ mod tests {
             assistant(10),
             result(30),
             assistant(10),
-            RecordBody::Summary {
-                text: "FIRST SUMMARY".into(),
-                first_seq: 1,
-                last_seq: 3,
-            },
+            RecordBody::Summary { text: "FIRST SUMMARY".into(), first_seq: 1, last_seq: 3 },
             user("newest question"),
             assistant(10),
         ]);

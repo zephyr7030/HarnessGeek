@@ -45,11 +45,7 @@ pub fn append(directory: &Path, bytes: &[u8]) -> io::Result<()> {
     // world-writable.
     restrict(directory, DIRECTORY_MODE)?;
     for index in 0..=LOG_BACKUP_FILES {
-        let file = if index == 0 {
-            path.clone()
-        } else {
-            backup_path(&path, index)
-        };
+        let file = if index == 0 { path.clone() } else { backup_path(&path, index) };
         if file.exists() {
             restrict(&file, FILE_MODE)?;
         }
@@ -64,9 +60,7 @@ pub fn append(directory: &Path, bytes: &[u8]) -> io::Result<()> {
             file = open_append(&path)?;
             written = 0;
         }
-        let room = remaining
-            .len()
-            .min(usize::try_from(LOG_FILE_LIMIT_BYTES - written).unwrap_or(remaining.len()));
+        let room = remaining.len().min(usize::try_from(LOG_FILE_LIMIT_BYTES - written).unwrap_or(remaining.len()));
         file.write_all(&remaining[..room])?;
         remaining = &remaining[room..];
         written += room as u64;
@@ -127,23 +121,12 @@ pub(crate) struct Stream {
 
 impl Stream {
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self {
-            directory,
-            writable: true,
-            at_line_start: true,
-            prefix: Vec::with_capacity(TIMESTAMP_PREFIX_LEN),
-        }
+        Self { directory, writable: true, at_line_start: true, prefix: Vec::with_capacity(TIMESTAMP_PREFIX_LEN) }
     }
 
     pub(crate) fn push(&mut self, bytes: &[u8]) {
-        let Self {
-            directory,
-            writable,
-            at_line_start,
-            prefix,
-        } = self;
-        let write_bytes =
-            |writable: &mut bool, bytes: &[u8]| write_bytes(directory, writable, bytes);
+        let Self { directory, writable, at_line_start, prefix } = self;
+        let write_bytes = |writable: &mut bool, bytes: &[u8]| write_bytes(directory, writable, bytes);
         let flush_prefix = |writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
             flush_prefix(directory, writable, at_line_start, prefix);
         };
@@ -195,12 +178,7 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        flush_prefix(
-            &self.directory,
-            &mut self.writable,
-            &mut self.at_line_start,
-            &mut self.prefix,
-        );
+        flush_prefix(&self.directory, &mut self.writable, &mut self.at_line_start, &mut self.prefix);
     }
 }
 
@@ -210,12 +188,7 @@ fn write_bytes(directory: &Path, writable: &mut bool, bytes: &[u8]) {
     }
 }
 
-fn flush_prefix(
-    directory: &Path,
-    writable: &mut bool,
-    at_line_start: &mut bool,
-    prefix: &mut Vec<u8>,
-) {
+fn flush_prefix(directory: &Path, writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>) {
     if prefix.is_empty() {
         return;
     }
@@ -287,28 +260,19 @@ mod tests {
     use std::{io::Cursor, path::PathBuf};
 
     fn working_directory(label: &str) -> PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "harnessgeek-supervisor-{label}-{}",
-            std::process::id()
-        ));
+        let directory = std::env::temp_dir().join(format!("harnessgeek-supervisor-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         directory
     }
 
     fn files(directory: &Path) -> Vec<PathBuf> {
-        let mut found = fs::read_dir(directory)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect::<Vec<_>>();
+        let mut found = fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
         found.sort();
         found
     }
 
     fn sizes(directory: &Path) -> Vec<u64> {
-        files(directory)
-            .iter()
-            .map(|path| fs::metadata(path).unwrap().len())
-            .collect()
+        files(directory).iter().map(|path| fs::metadata(path).unwrap().len()).collect()
     }
 
     #[test]
@@ -324,10 +288,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), first);
 
         append(&directory, &second).unwrap();
-        assert_eq!(
-            sizes(&directory),
-            [LOG_FILE_LIMIT_BYTES, LOG_FILE_LIMIT_BYTES]
-        );
+        assert_eq!(sizes(&directory), [LOG_FILE_LIMIT_BYTES, LOG_FILE_LIMIT_BYTES]);
         assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), first);
         assert_eq!(fs::read(&path).unwrap(), second);
 
@@ -344,16 +305,8 @@ mod tests {
         assert_eq!(files(&directory).len(), LOG_BACKUP_FILES + 1);
         assert_eq!(fs::read(&path).unwrap(), b"tail");
         assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), third);
-        assert!(
-            sizes(&directory)
-                .iter()
-                .all(|size| *size <= LOG_FILE_LIMIT_BYTES)
-        );
-        assert!(
-            !files(&directory)
-                .iter()
-                .any(|file| fs::read(file).unwrap() == first)
-        );
+        assert!(sizes(&directory).iter().all(|size| *size <= LOG_FILE_LIMIT_BYTES));
+        assert!(!files(&directory).iter().any(|file| fs::read(file).unwrap() == first));
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -403,17 +356,9 @@ mod tests {
         drain(Cursor::new(flood), &directory);
 
         assert_eq!(files(&directory).len(), LOG_BACKUP_FILES + 1);
-        assert!(
-            sizes(&directory)
-                .iter()
-                .all(|size| *size <= LOG_FILE_LIMIT_BYTES)
-        );
+        assert!(sizes(&directory).iter().all(|size| *size <= LOG_FILE_LIMIT_BYTES));
         assert!(fs::read(&path).unwrap().ends_with(b"tail"));
-        assert!(
-            !files(&directory)
-                .iter()
-                .any(|file| fs::read(file).unwrap().starts_with(b"head"))
-        );
+        assert!(!files(&directory).iter().any(|file| fs::read(file).unwrap().starts_with(b"head")));
 
         fs::remove_dir_all(directory).unwrap();
     }
@@ -429,28 +374,12 @@ mod tests {
         let contents = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = contents.lines().collect();
         assert_eq!(lines.len(), 4, "{contents}");
-        assert!(
-            has_utc_timestamp_prefix(lines[0].as_bytes()),
-            "{}",
-            lines[0]
-        );
+        assert!(has_utc_timestamp_prefix(lines[0].as_bytes()), "{}", lines[0]);
         assert!(lines[0].ends_with(" plain line"), "{}", lines[0]);
-        assert!(
-            has_utc_timestamp_prefix(lines[1].as_bytes()),
-            "{}",
-            lines[1]
-        );
-        assert!(
-            lines[1].ends_with(" this single line is well over twenty five bytes long"),
-            "{}",
-            lines[1]
-        );
+        assert!(has_utc_timestamp_prefix(lines[1].as_bytes()), "{}", lines[1]);
+        assert!(lines[1].ends_with(" this single line is well over twenty five bytes long"), "{}", lines[1]);
         assert_eq!(lines[2], "2026-12-04T06:00:00.123Z already timestamped");
-        assert!(
-            has_utc_timestamp_prefix(lines[3].as_bytes()),
-            "{}",
-            lines[3]
-        );
+        assert!(has_utc_timestamp_prefix(lines[3].as_bytes()), "{}", lines[3]);
         assert!(lines[3].ends_with(" partial"), "{}", lines[3]);
 
         fs::remove_dir_all(directory).unwrap();

@@ -1,8 +1,8 @@
 use super::*;
-use crate::agent::state::AgentEvents;
-use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
-use crate::agent::store::Transcript;
 use crate::agent::backend::{Backend, TestBackend, ToolCallError};
+use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
+use crate::agent::state::AgentEvents;
+use crate::agent::store::Transcript;
 use crate::tools::schema as tool_schema;
 use std::{
     collections::BTreeSet,
@@ -11,94 +11,39 @@ use std::{
     sync::{Mutex, atomic::AtomicUsize},
 };
 
-const FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../fixtures/invalid-arguments.json"
-);
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/invalid-arguments.json");
 
 fn invalid_inputs() -> Vec<(&'static str, &'static str, Value)> {
     vec![
-        (
-            "android",
-            "clipboard",
-            json!({"operation": "write", "text": false}),
-        ),
-        (
-            "android",
-            "intent",
-            json!({"operation": "view", "package_name": "example.app"}),
-        ),
-        (
-            "android",
-            "launch",
-            json!({"operation": "component", "package_name": "example.app"}),
-        ),
+        ("android", "clipboard", json!({"operation": "write", "text": false})),
+        ("android", "intent", json!({"operation": "view", "package_name": "example.app"})),
+        ("android", "launch", json!({"operation": "component", "package_name": "example.app"})),
         (
             "android",
             "notification",
             json!({"operation": "invoke_action", "notification_ref": "test", "action_index": 256}),
         ),
         ("android", "package", json!({"operation": "all"})),
-        (
-            "automation",
-            "delete",
-            json!({"automation_id": "invalid", "expected_revision": 1}),
-        ),
+        ("automation", "delete", json!({"automation_id": "invalid", "expected_revision": 1})),
         ("automation", "get", json!({"history_limit": 10})),
         ("automation", "list", json!({"limit": -1})),
         ("automation", "run", json!({"automation_id": false})),
-        (
-            "automation",
-            "save",
-            json!({"name": "Example", "enabled": true, "trigger": {"type": "missing"}}),
-        ),
+        ("automation", "save", json!({"name": "Example", "enabled": true, "trigger": {"type": "missing"}})),
         (
             "automation",
             "set_enabled",
             json!({"automation_id": "00000000-0000-4000-8000-000000000001", "expected_revision": 1, "enabled": []}),
         ),
         ("command", "run", json!({"timeout_ms": "25"})),
-        (
-            "filesystem",
-            "download",
-            json!({"destination": "/test/file"}),
-        ),
-        (
-            "filesystem",
-            "inspect",
-            json!({"target": "/test/file", "unexpected": true}),
-        ),
-        (
-            "filesystem",
-            "manage",
-            json!({"operation": "move", "target": "/test/file"}),
-        ),
-        (
-            "filesystem",
-            "read",
-            json!({"target": "/test/file", "encoding": "invalid"}),
-        ),
-        (
-            "filesystem",
-            "write",
-            json!({"mode": "edit", "target": "/test/file", "content": "example"}),
-        ),
-        (
-            "network",
-            "capture",
-            json!({"operation": "read", "capture_id": "invalid"}),
-        ),
-        (
-            "network",
-            "diagnose",
-            json!({"test": "tcp", "host": "example.invalid", "port": 65536}),
-        ),
+        ("filesystem", "download", json!({"destination": "/test/file"})),
+        ("filesystem", "inspect", json!({"target": "/test/file", "unexpected": true})),
+        ("filesystem", "manage", json!({"operation": "move", "target": "/test/file"})),
+        ("filesystem", "read", json!({"target": "/test/file", "encoding": "invalid"})),
+        ("filesystem", "write", json!({"mode": "edit", "target": "/test/file", "content": "example"})),
+        ("network", "capture", json!({"operation": "read", "capture_id": "invalid"})),
+        ("network", "diagnose", json!({"test": "tcp", "host": "example.invalid", "port": 65536})),
         ("network", "inspect", json!({"scope": "invalid"})),
-        (
-            "network",
-            "packet",
-            json!({"operation": "decode", "source": {"index": 2}}),
-        ),
+        ("network", "packet", json!({"operation": "decode", "source": {"index": 2}})),
         ("task_control", "cancel", json!({"task_id": []})),
         ("task_control", "get", json!({"task_id": "invalid"})),
         ("task_control", "list", json!({"states": ["invalid"]})),
@@ -136,19 +81,14 @@ fn malformed_calls() -> Vec<ToolCall> {
         .filter_map(|spec| tool_schema::agent_tool(&spec.name).map(|schema| (&spec.name, schema)))
         .collect();
     assert_eq!(own_tools.len(), 5);
-    let mut expected: BTreeSet<_> = runtime
-        .iter()
-        .map(|(tool, action)| (tool.to_string(), action.to_string()))
-        .collect();
+    let mut expected: BTreeSet<_> =
+        runtime.iter().map(|(tool, action)| (tool.to_string(), action.to_string())).collect();
     for (tool, schema) in own_tools {
         for action in tool_schema::actions(schema) {
             expected.insert((tool.clone(), action.to_owned()));
         }
     }
-    let covered: BTreeSet<_> = cases
-        .iter()
-        .map(|(tool, action, _)| (tool.to_string(), action.to_string()))
-        .collect();
+    let covered: BTreeSet<_> = cases.iter().map(|(tool, action, _)| (tool.to_string(), action.to_string())).collect();
     assert_eq!(covered, expected);
     assert_eq!(covered.len(), cases.len());
 
@@ -156,19 +96,11 @@ fn malformed_calls() -> Vec<ToolCall> {
         .into_iter()
         .flat_map(|(tool, action, input)| {
             let mut flat = input.clone();
-            assert!(
-                flat.as_object_mut()
-                    .unwrap()
-                    .insert("action".into(), json!(action))
-                    .is_none()
-            );
+            assert!(flat.as_object_mut().unwrap().insert("action".into(), json!(action)).is_none());
             [
                 ("object", json!({"action": action, "input": input})),
                 ("flat", flat),
-                (
-                    "string",
-                    json!({"action": action, "input": input.to_string()}),
-                ),
+                ("string", json!({"action": action, "input": input.to_string()})),
                 ("boolean", json!({"action": action, "input": false})),
             ]
             .map(|(form, arguments)| ToolCall {
@@ -235,27 +167,13 @@ impl Model for ModelProbe {
     ) -> BoxFuture<'a, Result<Completion, ProviderError>> {
         Box::pin(async move {
             if let Some(calls) = self.calls.lock().unwrap().take() {
-                return Ok(Completion {
-                    tool_calls: calls,
-                    stop: Some(StopReason::ToolUse),
-                    ..Completion::default()
-                });
+                return Ok(Completion { tool_calls: calls, stop: Some(StopReason::ToolUse), ..Completion::default() });
             }
             let Some(Message::ToolResults(results)) = request.messages.last() else {
                 panic!("expected tool results in the next model request");
             };
-            assert!(
-                self.results
-                    .lock()
-                    .unwrap()
-                    .replace(results.clone())
-                    .is_none()
-            );
-            Ok(Completion {
-                text: "Done.".into(),
-                stop: Some(StopReason::EndTurn),
-                ..Completion::default()
-            })
+            assert!(self.results.lock().unwrap().replace(results.clone()).is_none());
+            Ok(Completion { text: "Done.".into(), stop: Some(StopReason::EndTurn), ..Completion::default() })
         })
     }
 }
@@ -266,13 +184,7 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
     fs::create_dir(&path).unwrap();
     let dir = TestDir(path);
     let mut transcript = Transcript::open(&dir.0.join("transcript.jsonl")).unwrap();
-    transcript
-        .append(
-            1,
-            None,
-            user_record("Check tool arguments.".into(), UserSource::User),
-        )
-        .unwrap();
+    transcript.append(1, None, user_record("Check tool arguments.".into(), UserSource::User)).unwrap();
     let transcript = Mutex::new(transcript);
     let host = Agent::new(
         &dir.0,
@@ -281,17 +193,10 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         Backend::Fake(port.clone()),
         || unreachable!(),
         || unreachable!(),
-        AgentEvents {
-            emit: Box::new(|_, _, _, _| {}),
-            notify: Box::new(|_| {}),
-            activity_changed: Box::new(|| {}),
-        },
+        AgentEvents { emit: Box::new(|_, _, _, _| {}), notify: Box::new(|_| {}), activity_changed: Box::new(|| {}) },
     )
     .unwrap();
-    let model = ModelProbe {
-        calls: Mutex::new(Some(calls.to_vec())),
-        results: Mutex::default(),
-    };
+    let model = ModelProbe { calls: Mutex::new(Some(calls.to_vec())), results: Mutex::default() };
     let control = Control::default();
     let session = Session {
         id: id.as_str(),
@@ -323,16 +228,11 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         },
         screen: tokio::sync::Mutex::new(None),
     };
-    let outcome = host
-        .reactor
-        .block_on(runner::run_turn(&session, &setup, &model, &model, &tools));
+    let outcome = host.reactor.block_on(runner::run_turn(&session, &setup, &model, &model, &tools));
     assert_eq!(outcome.unwrap(), TurnOutcome::Completed);
     let results = model.results.into_inner().unwrap().unwrap();
     assert_eq!(results.len(), calls.len());
-    assert_eq!(
-        port.submitted.load(Ordering::Relaxed),
-        port.decoded.load(Ordering::Relaxed)
-    );
+    assert_eq!(port.submitted.load(Ordering::Relaxed), port.decoded.load(Ordering::Relaxed));
     calls
         .iter()
         .zip(results)
@@ -375,22 +275,10 @@ fn invalid_arguments() -> String {
 #[test]
 fn invalid_argument_messages_match_the_fixture() {
     let actual = invalid_arguments();
-    let expected = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/invalid-arguments.json"
-    ));
+    let expected = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/invalid-arguments.json"));
     if actual != expected {
-        let offset = actual
-            .bytes()
-            .zip(expected.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let line = actual
-            .bytes()
-            .take(offset)
-            .filter(|&byte| byte == b'\n')
-            .count()
-            + 1;
+        let offset = actual.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
+        let line = actual.bytes().take(offset).filter(|&byte| byte == b'\n').count() + 1;
         panic!(
             "invalid-arguments.json differs at line {line}, byte {offset}\nexpected: {:?}\nactual: {:?}",
             expected.lines().nth(line - 1),

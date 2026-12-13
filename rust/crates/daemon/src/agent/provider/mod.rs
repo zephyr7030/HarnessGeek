@@ -12,8 +12,8 @@ mod sse;
 pub(crate) use error::error_chain;
 pub use error::{Failure, ProviderError};
 
-use crate::agent::settings::{Endpoint, Protocol};
 use crate::agent::records::{ThinkingBlock, Usage};
+use crate::agent::settings::{Endpoint, Protocol};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -51,10 +51,7 @@ pub enum Message {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     Text(String),
-    Image {
-        media_type: String,
-        data_base64: String,
-    },
+    Image { media_type: String, data_base64: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,10 +144,7 @@ pub async fn complete(
         Protocol::Gemini => client
             .post(format!(
                 "{}?alt=sse",
-                join_url(
-                    endpoint.base_url,
-                    &format!("models/{}:streamGenerateContent", endpoint.model.name)
-                )
+                join_url(endpoint.base_url, &format!("models/{}:streamGenerateContent", endpoint.model.name))
             ))
             .header("x-goog-api-key", endpoint.api_key)
             .json(&gemini::body(endpoint, request)),
@@ -172,10 +166,7 @@ pub async fn complete(
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
             Err(error) => {
-                return Err(error::transport(
-                    &error,
-                    stream.finish_partial(clock.elapsed()),
-                ));
+                return Err(error::transport(&error, stream.finish_partial(clock.elapsed())));
             }
         };
         for data in decoder.push(&chunk) {
@@ -193,10 +184,7 @@ pub async fn complete(
             }
         }
     }
-    Err(ProviderError::retryable(
-        "the model stream ended before it finished",
-        stream.finish_partial(clock.elapsed()),
-    ))
+    Err(ProviderError::retryable("the model stream ended before it finished", stream.finish_partial(clock.elapsed())))
 }
 
 enum Flow {
@@ -206,11 +194,7 @@ enum Flow {
 
 trait ProtocolStream {
     /// One SSE `data` payload.
-    fn accept(
-        &mut self,
-        data: &str,
-        sink: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<Flow, ProviderError>;
+    fn accept(&mut self, data: &str, sink: &mut dyn FnMut(StreamEvent<'_>)) -> Result<Flow, ProviderError>;
     /// The completion of a stream that finished normally.
     fn finish(&mut self, thinking_ms: Option<u64>) -> Result<Completion, ProviderError>;
     /// What arrived before a failure.
@@ -257,18 +241,15 @@ async fn status_error(response: reqwest::Response) -> ProviderError {
     let value = serde_json::from_slice::<Value>(body).ok();
     let field = |pointers: &[&str]| {
         pointers.iter().find_map(|pointer| {
-            value
-                .as_ref()?
-                .pointer(pointer)
-                .and_then(|field| match field {
-                    Value::String(text) => Some(text.clone()),
-                    Value::Number(number) => Some(number.to_string()),
-                    _ => None,
-                })
+            value.as_ref()?.pointer(pointer).and_then(|field| match field {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
         })
     };
-    let reason = field(&["/error/message", "/message"])
-        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
+    let reason =
+        field(&["/error/message", "/message"]).unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
     let code = field(&["/error/code", "/error/type", "/code", "/type"]).unwrap_or_default();
     error::from_status(status, &headers, &code, &reason)
 }

@@ -117,14 +117,8 @@ pub fn system_prompt(
             let _ = write!(prompt, "\n- {}: {}", skill.name, skill.description);
         }
     }
-    if let Some(conventions) = workspace_agents_md
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-    {
-        let _ = write!(
-            prompt,
-            "\n\n# Conventions of the default directory (AGENTS.md)\n{conventions}"
-        );
+    if let Some(conventions) = workspace_agents_md.map(str::trim).filter(|text| !text.is_empty()) {
+        let _ = write!(prompt, "\n\n# Conventions of the default directory (AGENTS.md)\n{conventions}");
     }
     prompt
 }
@@ -145,10 +139,7 @@ pub fn environment_tail(facts: &TurnFacts<'_>) -> String {
     let source = match facts.source {
         UserSource::Automation => "an automation (ask_user is unavailable)",
         UserSource::Session => "another conversation (session.create)",
-        UserSource::User
-        | UserSource::Interjection
-        | UserSource::Answer
-        | UserSource::Continuation => "the user",
+        UserSource::User | UserSource::Interjection | UserSource::Answer | UserSource::Continuation => "the user",
     };
     let unknown = "unknown";
     format!(
@@ -215,14 +206,8 @@ mod tests {
             "- system-tools: Phone commands",
             "Use tabs.",
         ];
-        let positions: Vec<usize> = order
-            .iter()
-            .map(|part| prompt.find(part).unwrap())
-            .collect();
-        assert!(
-            positions.windows(2).all(|pair| pair[0] < pair[1]),
-            "{prompt}"
-        );
+        let positions: Vec<usize> = order.iter().map(|part| prompt.find(part).unwrap()).collect();
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{prompt}");
         assert!(BASE_RULES.is_ascii(), "model-facing text is English");
         for phrase in [
             "bounds center",

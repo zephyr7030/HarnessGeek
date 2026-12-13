@@ -52,22 +52,14 @@ impl WakeSources {
         // SAFETY: a nonnegative descriptor is freshly allocated for this caller.
         let epoll = owned(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) })?;
         let child = child_signals()?;
-        let sources = Self {
-            child,
-            network: None,
-            identity,
-            epoll,
-            listener: None,
-            alarm: None,
-        };
+        let sources = Self { child, network: None, identity, epoll, listener: None, alarm: None };
         sources.register(sources.child.as_raw_fd(), CHILD, libc::EPOLLIN)?;
         Ok(sources)
     }
 
     pub(crate) fn bind_app(&mut self) -> io::Result<()> {
         if self.listener.is_none() {
-            let address =
-                SocketAddr::from_abstract_name(format!("{}.wake", self.identity.socket_name))?;
+            let address = SocketAddr::from_abstract_name(format!("{}.wake", self.identity.socket_name))?;
             let listener = UnixListener::bind_addr(&address)?;
             listener.set_nonblocking(true)?;
             self.register(listener.as_raw_fd(), APP, libc::EPOLLIN | libc::EPOLLWAKEUP)?;
@@ -84,35 +76,17 @@ impl WakeSources {
         if self.alarm.is_none() {
             // SAFETY: the flags request a new timer and carry no pointers.
             let alarm = owned(unsafe {
-                libc::timerfd_create(
-                    libc::CLOCK_REALTIME_ALARM,
-                    libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
-                )
+                libc::timerfd_create(libc::CLOCK_REALTIME_ALARM, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC)
             })?;
             self.register(alarm.as_raw_fd(), ALARM, libc::EPOLLIN | libc::EPOLLWAKEUP)?;
             self.alarm = Some(alarm);
         }
         let millis = due.max(1);
-        let limit = || {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "alarm time exceeds system limits",
-            )
-        };
-        let zero = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
+        let limit = || io::Error::new(io::ErrorKind::InvalidInput, "alarm time exceeds system limits");
+        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
         let seconds = libc::time_t::try_from(millis.div_euclid(1_000)).map_err(|_| limit())?;
-        let nanos =
-            libc::c_long::try_from(millis.rem_euclid(1_000) * 1_000_000).map_err(|_| limit())?;
-        let spec = libc::itimerspec {
-            it_interval: zero,
-            it_value: libc::timespec {
-                tv_sec: seconds,
-                tv_nsec: nanos,
-            },
-        };
+        let nanos = libc::c_long::try_from(millis.rem_euclid(1_000) * 1_000_000).map_err(|_| limit())?;
+        let spec = libc::itimerspec { it_interval: zero, it_value: libc::timespec { tv_sec: seconds, tv_nsec: nanos } };
         // SAFETY: `alarm` is live and `spec` lives through this call.
         let result = unsafe {
             libc::timerfd_settime(
@@ -138,23 +112,11 @@ impl WakeSources {
         let flags = unsafe { libc::fcntl(pipe, libc::F_GETFL) };
         status(flags)?;
         status(unsafe { libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
-        self.register(
-            pipe,
-            if stderr { STDERR } else { STDOUT },
-            libc::EPOLLIN | libc::EPOLLHUP,
-        )
+        self.register(pipe, if stderr { STDERR } else { STDOUT }, libc::EPOLLIN | libc::EPOLLHUP)
     }
 
-    pub(crate) fn poll_child(
-        &self,
-        stdout: Option<RawFd>,
-        stderr: Option<RawFd>,
-    ) -> io::Result<Signal> {
-        let mut descriptors = [
-            poll_fd(stdout),
-            poll_fd(stderr),
-            poll_fd(Some(self.child.as_raw_fd())),
-        ];
+    pub(crate) fn poll_child(&self, stdout: Option<RawFd>, stderr: Option<RawFd>) -> io::Result<Signal> {
+        let mut descriptors = [poll_fd(stdout), poll_fd(stderr), poll_fd(Some(self.child.as_raw_fd()))];
         poll(&mut descriptors, -1)?;
         if descriptors[0].revents != 0 {
             Ok(Signal::Stdout)
@@ -186,11 +148,7 @@ impl WakeSources {
                     size_of::<libc::sockaddr_nl>() as libc::socklen_t,
                 )
             })?;
-            self.register(
-                socket.as_raw_fd(),
-                NETWORK,
-                libc::EPOLLIN | libc::EPOLLWAKEUP,
-            )?;
+            self.register(socket.as_raw_fd(), NETWORK, libc::EPOLLIN | libc::EPOLLWAKEUP)?;
             self.network = Some(socket);
         }
         Ok(())
@@ -217,17 +175,12 @@ impl WakeSources {
 
     /// Poll the raw fds during debounce so the epoll wake source remains held.
     pub(crate) fn debounce_network(&self) -> io::Result<Signal> {
-        let network = self
-            .network
-            .as_ref()
-            .ok_or_else(|| io::Error::other("route socket missing"))?;
+        let network = self.network.as_ref().ok_or_else(|| io::Error::other("route socket missing"))?;
         let start = Instant::now();
         let mut debounce = NetworkDebounce::new(start);
         drain_network(network)?;
         loop {
-            let timeout = debounce
-                .deadline()
-                .saturating_duration_since(Instant::now());
+            let timeout = debounce.deadline().saturating_duration_since(Instant::now());
             if timeout.is_zero() {
                 return Ok(Signal::Network);
             }
@@ -252,22 +205,13 @@ impl WakeSources {
 
     fn child_signal(&self) -> io::Result<Signal> {
         let mut signal = [0_u8; size_of::<libc::signalfd_siginfo>()];
-        let read = unsafe {
-            libc::read(
-                self.child.as_raw_fd(),
-                signal.as_mut_ptr().cast(),
-                signal.len(),
-            )
-        };
+        let read = unsafe { libc::read(self.child.as_raw_fd(), signal.as_mut_ptr().cast(), signal.len()) };
         if read == signal.len() as isize {
             return Ok(Signal::Child);
         }
         if read < 0 {
             let error = io::Error::last_os_error();
-            return if matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) {
+            return if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) {
                 Ok(Signal::Ignored)
             } else {
                 Err(error)
@@ -277,22 +221,16 @@ impl WakeSources {
     }
 
     fn register(&self, fd: RawFd, tag: u64, flags: libc::c_int) -> io::Result<()> {
-        let mut event = libc::epoll_event {
-            events: flags as u32,
-            u64: tag,
-        };
+        let mut event = libc::epoll_event { events: flags as u32, u64: tag };
         // SAFETY: both descriptors and the event pointer are valid for the duration of this call.
-        status(unsafe {
-            libc::epoll_ctl(self.epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event)
-        })
+        status(unsafe { libc::epoll_ctl(self.epoll.as_raw_fd(), libc::EPOLL_CTL_ADD, fd, &mut event) })
     }
 
     pub(crate) fn wait(&self, timeout_ms: i32) -> io::Result<Signal> {
         let mut event = libc::epoll_event { events: 0, u64: 0 };
         loop {
             // SAFETY: `event` is writable for the one requested entry and the descriptor is live.
-            let count =
-                unsafe { libc::epoll_wait(self.epoll.as_raw_fd(), &mut event, 1, timeout_ms) };
+            let count = unsafe { libc::epoll_wait(self.epoll.as_raw_fd(), &mut event, 1, timeout_ms) };
             if count == 0 {
                 return Ok(Signal::Timeout);
             }
@@ -315,10 +253,7 @@ impl WakeSources {
     }
 
     fn app_signal(&self) -> io::Result<Signal> {
-        let listener = self
-            .listener
-            .as_ref()
-            .ok_or_else(|| io::Error::other("wake socket missing"))?;
+        let listener = self.listener.as_ref().ok_or_else(|| io::Error::other("wake socket missing"))?;
         let (stream, _) = match listener.accept() {
             Ok(value) => value,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(Signal::Ignored),
@@ -333,19 +268,10 @@ impl WakeSources {
     }
 
     fn alarm_signal(&self) -> io::Result<Signal> {
-        let alarm = self
-            .alarm
-            .as_ref()
-            .ok_or_else(|| io::Error::other("wake timer missing"))?;
+        let alarm = self.alarm.as_ref().ok_or_else(|| io::Error::other("wake timer missing"))?;
         let mut expirations = 0_u64;
         // SAFETY: the timer is live and the count is a writable eight-byte slot.
-        let bytes = unsafe {
-            libc::read(
-                alarm.as_raw_fd(),
-                (&mut expirations as *mut u64).cast(),
-                size_of::<u64>(),
-            )
-        };
+        let bytes = unsafe { libc::read(alarm.as_raw_fd(), (&mut expirations as *mut u64).cast(), size_of::<u64>()) };
         if bytes == size_of::<u64>() as isize || bytes == 0 {
             return Ok(Signal::Alarm);
         }
@@ -368,10 +294,7 @@ struct NetworkDebounce {
 
 impl NetworkDebounce {
     fn new(now: Instant) -> Self {
-        Self {
-            first: now,
-            last: now,
-        }
+        Self { first: now, last: now }
     }
 
     fn observe(&mut self, now: Instant) {
@@ -387,14 +310,7 @@ fn drain_network(socket: &OwnedFd) -> io::Result<()> {
     let mut buffer = [0_u8; 8192];
     // Bound each batch so a steady stream cannot push the absolute deadline back.
     for _ in 0..32 {
-        let read = unsafe {
-            libc::recv(
-                socket.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                0,
-            )
-        };
+        let read = unsafe { libc::recv(socket.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
         if read < 0 {
             let error = io::Error::last_os_error();
             match error.raw_os_error() {
@@ -413,16 +329,8 @@ fn child_signals() -> io::Result<OwnedFd> {
     unsafe {
         status(libc::sigemptyset(&mut signals))?;
         status(libc::sigaddset(&mut signals, libc::SIGCHLD))?;
-        status(libc::sigprocmask(
-            libc::SIG_BLOCK,
-            &signals,
-            std::ptr::null_mut(),
-        ))?;
-        owned(libc::signalfd(
-            -1,
-            &signals,
-            libc::SFD_NONBLOCK | libc::SFD_CLOEXEC,
-        ))
+        status(libc::sigprocmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut()))?;
+        owned(libc::signalfd(-1, &signals, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC))
     }
 }
 
@@ -431,30 +339,16 @@ pub(crate) fn unblock_child_signal() -> io::Result<()> {
     unsafe {
         status(libc::sigemptyset(&mut signals))?;
         status(libc::sigaddset(&mut signals, libc::SIGCHLD))?;
-        status(libc::sigprocmask(
-            libc::SIG_UNBLOCK,
-            &signals,
-            std::ptr::null_mut(),
-        ))
+        status(libc::sigprocmask(libc::SIG_UNBLOCK, &signals, std::ptr::null_mut()))
     }
 }
 
 fn poll_fd(fd: Option<RawFd>) -> libc::pollfd {
-    libc::pollfd {
-        fd: fd.unwrap_or(-1),
-        events: libc::POLLIN,
-        revents: 0,
-    }
+    libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 }
 }
 
 fn poll(descriptors: &mut [libc::pollfd], timeout: i32) -> io::Result<()> {
-    let result = unsafe {
-        libc::poll(
-            descriptors.as_mut_ptr(),
-            descriptors.len() as libc::nfds_t,
-            timeout,
-        )
-    };
+    let result = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as libc::nfds_t, timeout) };
     if result < 0 {
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -465,11 +359,7 @@ fn poll(descriptors: &mut [libc::pollfd], timeout: i32) -> io::Result<()> {
 }
 
 fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    let mut peer = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
+    let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut length = size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: the stream is live and the output slots are writable and correctly sized.
     status(unsafe {
@@ -488,11 +378,7 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 }
 
 fn status(code: libc::c_int) -> io::Result<()> {
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if code == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn owned(fd: RawFd) -> io::Result<OwnedFd> {
@@ -526,8 +412,7 @@ mod tests {
         };
         let mut sources = WakeSources::new(identity).unwrap();
         sources.bind_app().unwrap();
-        let address =
-            SocketAddr::from_abstract_name(format!("{}.wake", identity.socket_name)).unwrap();
+        let address = SocketAddr::from_abstract_name(format!("{}.wake", identity.socket_name)).unwrap();
         let client = UnixStream::connect_addr(&address).unwrap();
         assert!(matches!(sources.wait(1_000).unwrap(), Signal::Ignored));
         drop(client);

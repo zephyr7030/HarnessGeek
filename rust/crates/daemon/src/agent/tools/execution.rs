@@ -1,6 +1,6 @@
 use super::{
-    COMMAND_TIMEOUT_MS, DESCRIBE, TEXT_LIMIT_BYTES, call_input, coerce_input, cut, describe,
-    input_shape, string_input, tool_schema,
+    COMMAND_TIMEOUT_MS, DESCRIBE, TEXT_LIMIT_BYTES, call_input, coerce_input, cut, describe, input_shape, string_input,
+    tool_schema,
 };
 use crate::agent::{
     backend::{Backend, ToolCallError},
@@ -59,9 +59,7 @@ impl BackendTools {
         control: &Control,
         screen: Option<&UuidV4>,
     ) -> Result<ToolOutput, String> {
-        let model = tool_schema::model_tools()
-            .iter()
-            .find(|tool| tool.name == call.name);
+        let model = tool_schema::model_tools().iter().find(|tool| tool.name == call.name);
         let Some((model, schema)) = model.zip(tool_schema::backend_tool(&call.name)) else {
             return Err(format!("unknown tool {:?}", call.name));
         };
@@ -76,10 +74,7 @@ impl BackendTools {
             None => "",
         };
         if action == DESCRIBE && model.describe_on_demand {
-            let only = call_input(arguments)
-                .get("action")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let only = call_input(arguments).get("action").and_then(Value::as_str).map(str::to_owned);
             return Ok(ToolOutput {
                 outcome: ToolOutcome::Ok,
                 output: describe(&call.name, &actions, only.as_deref())?,
@@ -88,10 +83,7 @@ impl BackendTools {
             });
         }
         if !actions.contains(&action) {
-            return Err(format!(
-                "{} has no action {action:?}; use one of {actions:?}",
-                call.name
-            ));
+            return Err(format!("{} has no action {action:?}; use one of {actions:?}", call.name));
         }
         let mut input = call_input(arguments);
         if let Value::String(text) = &input
@@ -101,10 +93,7 @@ impl BackendTools {
         }
         if !input.is_object() {
             return Err(match input_shape(&call.name, action) {
-                Some(shape) => format!(
-                    "input must be a JSON object; {}.{action} input: {shape}",
-                    call.name
-                ),
+                Some(shape) => format!("input must be a JSON object; {}.{action} input: {shape}", call.name),
                 None => "input must be a JSON object".into(),
             });
         }
@@ -123,8 +112,7 @@ impl BackendTools {
                     input["timeout_ms"] = json!(COMMAND_TIMEOUT_MS);
                 }
                 let started = self.request(&call.name, action, input).await?;
-                self.follow_task(started, control, Some(self.foreground_wait))
-                    .await
+                self.follow_task(started, control, Some(self.foreground_wait)).await
             }
             ("automation", "save") => {
                 root_commands(&mut input);
@@ -151,21 +139,16 @@ impl BackendTools {
             }
             ("filesystem", "manage") => {
                 let operation = input["operation"].as_str().unwrap_or_default().to_owned();
-                let source =
-                    target_path(&input["source"]).or_else(|| target_path(&input["target"]));
+                let source = target_path(&input["source"]).or_else(|| target_path(&input["target"]));
                 let destination = target_path(&input["destination"]);
                 let mut output = self.answer(&call.name, action, input).await?;
                 if output.outcome == ToolOutcome::Ok
                     && matches!(operation.as_str(), "move" | "copy" | "delete")
                     && let Some(source) = source
                 {
-                    output.diffs.push((
-                        source,
-                        crate::agent::records::FileChange::Operation {
-                            operation,
-                            destination,
-                        },
-                    ));
+                    output
+                        .diffs
+                        .push((source, crate::agent::records::FileChange::Operation { operation, destination }));
                 }
                 Ok(output)
             }
@@ -195,45 +178,27 @@ impl BackendTools {
     async fn answer(&self, tool: &str, action: &str, input: Value) -> Result<ToolOutput, String> {
         let result = self.request(tool, action, input).await;
         Ok(match result {
-            Ok(result) => ToolOutput {
-                outcome: ToolOutcome::Ok,
-                output: result,
-                images: Vec::new(),
-                diffs: Vec::new(),
-            },
-            Err(error) => ToolOutput {
-                outcome: ToolOutcome::Error,
-                output: json!(error),
-                images: Vec::new(),
-                diffs: Vec::new(),
-            },
+            Ok(result) => {
+                ToolOutput { outcome: ToolOutcome::Ok, output: result, images: Vec::new(), diffs: Vec::new() }
+            }
+            Err(error) => {
+                ToolOutput { outcome: ToolOutcome::Error, output: json!(error), images: Vec::new(), diffs: Vec::new() }
+            }
         })
     }
 
     /// One backend call: its result, or the error it reported as text.
-    pub(super) async fn request(
-        &self,
-        tool: &str,
-        action: &str,
-        input: Value,
-    ) -> Result<Value, String> {
+    pub(super) async fn request(&self, tool: &str, action: &str, input: Value) -> Result<Value, String> {
         // Keep the existing model input limit after removing the request envelope.
-        let size = serde_json::to_vec(&input)
-            .map_err(|error| error.to_string())?
-            .len();
+        let size = serde_json::to_vec(&input).map_err(|error| error.to_string())?.len();
         if size + tool.len() + action.len() + PUBLIC_REQUEST_OVERHEAD > FRAME_LIMIT {
-            return Err(json!(PublicError::new(
-                ErrorCode::ResourceLimit,
-                "contract.request"
-            ))
-            .to_string());
+            return Err(json!(PublicError::new(ErrorCode::ResourceLimit, "contract.request")).to_string());
         }
         let backend = self.backend.clone();
         let (tool_name, action_name) = (tool.to_owned(), action.to_owned());
-        let result =
-            tokio::task::spawn_blocking(move || backend.call(&tool_name, &action_name, input))
-                .await
-                .map_err(|_| "the Runtime call was abandoned".to_owned())?;
+        let result = tokio::task::spawn_blocking(move || backend.call(&tool_name, &action_name, input))
+            .await
+            .map_err(|_| "the Runtime call was abandoned".to_owned())?;
         match result {
             Ok(result) => Ok(result),
             #[cfg(unix)]
@@ -259,33 +224,18 @@ impl BackendTools {
         foreground_wait: Option<Duration>,
     ) -> Result<ToolOutput, String> {
         let Some(task_id) = started["task_id"].as_str().map(str::to_owned) else {
-            return Ok(ToolOutput {
-                outcome: ToolOutcome::Ok,
-                output: started,
-                images: Vec::new(),
-                diffs: Vec::new(),
-            });
+            return Ok(ToolOutput { outcome: ToolOutcome::Ok, output: started, images: Vec::new(), diffs: Vec::new() });
         };
-        let mut guard = CancelOnDrop {
-            backend: self.backend.clone(),
-            task_id: Some(task_id.clone()),
-        };
+        let mut guard = CancelOnDrop { backend: self.backend.clone(), task_id: Some(task_id.clone()) };
         let deadline = foreground_wait.map(|wait| Instant::now() + wait);
         loop {
-            let task = self
-                .request("task_control", "get", json!({"task_id": task_id}))
-                .await?;
+            let task = self.request("task_control", "get", json!({"task_id": task_id})).await?;
             let state = task["state"].as_str().unwrap_or_default();
             if TERMINAL_TASK_STATES.contains(&state) {
                 guard.task_id = None;
-                let succeeded =
-                    state == "completed" && task.pointer("/result/exit_code") == Some(&json!(0));
+                let succeeded = state == "completed" && task.pointer("/result/exit_code") == Some(&json!(0));
                 return Ok(ToolOutput {
-                    outcome: if succeeded {
-                        ToolOutcome::Ok
-                    } else {
-                        ToolOutcome::Error
-                    },
+                    outcome: if succeeded { ToolOutcome::Ok } else { ToolOutcome::Error },
                     output: command_result(&task),
                     images: Vec::new(),
                     diffs: Vec::new(),
@@ -343,8 +293,7 @@ impl BackendTools {
             .filter_map(|skill| skill.web_search.as_deref().map(|path| (skill, path)))
             .min_by_key(|(skill, _)| (skill.source, skill.name.as_str()));
         let results = if let Some((skill, script)) = provider {
-            self.search_script(skill, script, &input.query, control)
-                .await
+            self.search_script(skill, script, &input.query, control).await
         } else {
             let backend = self.backend.clone();
             tokio::select! {
@@ -358,9 +307,7 @@ impl BackendTools {
             if control.stopped() {
                 reason
             } else {
-                format!(
-                    "web search is unavailable ({reason}); you can use fetch to open a search page directly"
-                )
+                format!("web search is unavailable ({reason}); you can use fetch to open a search page directly")
             }
         })?;
         validate_search_results(results)
@@ -376,22 +323,16 @@ impl BackendTools {
         if control.stopped() {
             return Err("the user stopped the search".into());
         }
-        let root = skill
-            .dir
+        let root = skill.dir.canonicalize().map_err(|error| format!("cannot resolve search skill: {error}"))?;
+        let path = root
+            .join(script)
             .canonicalize()
-            .map_err(|error| format!("cannot resolve search skill: {error}"))?;
-        let path = root.join(script).canonicalize().map_err(|error| {
-            format!("cannot resolve search script in {:?}: {error}", skill.name)
-        })?;
+            .map_err(|error| format!("cannot resolve search script in {:?}: {error}", skill.name))?;
         if !path.starts_with(&root) || !path.is_file() {
             return Err("web_search must name a file inside the skill".into());
         }
         let path = path.to_str().ok_or("the search script path is not UTF-8")?;
-        let command = format!(
-            "exec /system/bin/sh {} {}",
-            shell_arg(path),
-            shell_arg(query)
-        );
+        let command = format!("exec /system/bin/sh {} {}", shell_arg(path), shell_arg(query));
         let task = self
             .request(
                 "command",
@@ -405,38 +346,23 @@ impl BackendTools {
                 }),
             )
             .await?;
-        let output = tokio::time::timeout(
-            SEARCH_SCRIPT_TIMEOUT + SEARCH_TASK_SETTLE,
-            self.follow_task(task, control, None),
-        )
-        .await
-        .map_err(|_| format!("search skill {:?} did not finish in time", skill.name))??;
+        let output =
+            tokio::time::timeout(SEARCH_SCRIPT_TIMEOUT + SEARCH_TASK_SETTLE, self.follow_task(task, control, None))
+                .await
+                .map_err(|_| format!("search skill {:?} did not finish in time", skill.name))??;
         if output.outcome != ToolOutcome::Ok || output.output["exit_code"] != json!(0) {
             let details = output.output["stderr"]
                 .as_str()
                 .or_else(|| output.output["error"]["message"].as_str())
                 .unwrap_or("the script did not exit successfully");
-            return Err(format!(
-                "search skill {:?} failed: {}",
-                skill.name,
-                cut(details.to_owned(), 1024)
-            ));
+            return Err(format!("search skill {:?} failed: {}", skill.name, cut(details.to_owned(), 1024)));
         }
         if output.output["stdout_truncated"] == true || output.output["stdout_path"].is_string() {
-            return Err(format!(
-                "search skill {:?} returned too much output",
-                skill.name
-            ));
+            return Err(format!("search skill {:?} returned too much output", skill.name));
         }
-        let text = output.output["stdout"]
-            .as_str()
-            .ok_or("the search script returned no standard output")?;
-        serde_json::from_str(text).map_err(|error| {
-            format!(
-                "search skill {:?} did not return a JSON array of results: {error}",
-                skill.name
-            )
-        })
+        let text = output.output["stdout"].as_str().ok_or("the search script returned no standard output")?;
+        serde_json::from_str(text)
+            .map_err(|error| format!("search skill {:?} did not return a JSON array of results: {error}", skill.name))
     }
 
     async fn copy_image(&self, image_ref: &str) -> Result<String, String> {
@@ -450,8 +376,7 @@ impl BackendTools {
             let extension = crate::agent::store::screenshot_extension(&mime)
                 .ok_or_else(|| format!("unsupported screenshot type {mime}"))?;
             let name = format!("{}.{extension}", uuid::Uuid::new_v4().simple());
-            std::fs::write(blobs.join(&name), bytes)
-                .map_err(|error| format!("cannot keep the screenshot: {error}"))?;
+            std::fs::write(blobs.join(&name), bytes).map_err(|error| format!("cannot keep the screenshot: {error}"))?;
             Ok(name)
         })
         .await
@@ -465,12 +390,8 @@ fn shell_arg(value: &str) -> String {
 
 fn validate_search_results(results: Vec<WebSearchResult>) -> Result<Value, String> {
     for result in &results {
-        let url = reqwest::Url::parse(&result.url)
-            .map_err(|_| "search returned an invalid result URL")?;
-        if result.title.trim().is_empty()
-            || !matches!(url.scheme(), "http" | "https")
-            || url.host_str().is_none()
-        {
+        let url = reqwest::Url::parse(&result.url).map_err(|_| "search returned an invalid result URL")?;
+        if result.title.trim().is_empty() || !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err("search results need a title and an HTTP(S) URL".into());
         }
     }
@@ -513,13 +434,7 @@ pub(super) fn command_result(task: &Value) -> Value {
         }
     }
     let result = &task["result"];
-    for key in [
-        "exit_code",
-        "stdout",
-        "stderr",
-        "stdout_path",
-        "stderr_path",
-    ] {
+    for key in ["exit_code", "stdout", "stderr", "stdout_path", "stderr_path"] {
         if let Some(value) = result.get(key).filter(|value| !value.is_null()) {
             out.insert(key.into(), value.clone());
         }
@@ -544,23 +459,14 @@ pub(super) fn command_result(task: &Value) -> Value {
 }
 
 /// Node flags that mean the model can act on a node.
-const ACTION_FLAGS: [&str; 5] = [
-    "clickable",
-    "long_clickable",
-    "scrollable",
-    "editable",
-    "checkable",
-];
+const ACTION_FLAGS: [&str; 5] = ["clickable", "long_clickable", "scrollable", "editable", "checkable"];
 
 /// What the model reads of a screen observation (owner, 2026-12-07): the nodes it can name or
 /// act on, flags only when set (`enabled` only when not), bounds as `[left, top, right,
 /// bottom]` and class names without their package. Layout containers with no text, id or action
 /// are left out and counted; a page of them cost about 10 KB for a few dozen nodes.
 pub(super) fn compact_observation(result: &mut Value) {
-    let foreground = result
-        .pointer("/foreground/package")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let foreground = result.pointer("/foreground/package").and_then(Value::as_str).map(str::to_owned);
     let Some(nodes) = result.get_mut("nodes").and_then(Value::as_array_mut) else {
         return;
     };
@@ -573,14 +479,8 @@ pub(super) fn compact_observation(result: &mut Value) {
             };
             let named = ["text", "content_description", "resource_id"]
                 .iter()
-                .any(|key| {
-                    node.get(*key)
-                        .and_then(Value::as_str)
-                        .is_some_and(|value| !value.is_empty())
-                });
-            let acts = ACTION_FLAGS
-                .iter()
-                .any(|flag| node.get(*flag) == Some(&Value::Bool(true)));
+                .any(|key| node.get(*key).and_then(Value::as_str).is_some_and(|value| !value.is_empty()));
+            let acts = ACTION_FLAGS.iter().any(|flag| node.get(*flag) == Some(&Value::Bool(true)));
             if !named && !acts {
                 return None;
             }
@@ -596,14 +496,10 @@ pub(super) fn compact_observation(result: &mut Value) {
                         let short = name.rsplit('.').next().unwrap_or(&name).to_owned();
                         compact.insert(key, Value::String(short));
                     }
-                    ("package_name", Value::String(package))
-                        if foreground.as_deref() == Some(package.as_str()) => {}
+                    ("package_name", Value::String(package)) if foreground.as_deref() == Some(package.as_str()) => {}
                     ("bounds", bounds) => {
                         let edge = |side: &str| bounds.get(side).cloned().unwrap_or(Value::Null);
-                        compact.insert(
-                            key,
-                            json!([edge("left"), edge("top"), edge("right"), edge("bottom")]),
-                        );
+                        compact.insert(key, json!([edge("left"), edge("top"), edge("right"), edge("bottom")]));
                     }
                     (_, value) => {
                         compact.insert(key, value);
@@ -629,11 +525,7 @@ pub(super) fn file_targets(tool: &str, input: &mut Value) {
         _ => return,
     };
     let target = |text: &str| {
-        let kind = if text.starts_with("content://") {
-            "content_uri"
-        } else {
-            "path"
-        };
+        let kind = if text.starts_with("content://") { "content_uri" } else { "path" };
         json!({"type": kind, "value": text})
     };
     for field in fields {
@@ -652,9 +544,7 @@ pub(super) fn file_targets(tool: &str, input: &mut Value) {
 /// The fields of one action's input as `name: type`, required ones marked, read from the
 /// generated definitions the model was given.
 fn target_path(target: &Value) -> Option<String> {
-    (target["type"] == "path")
-        .then(|| target["value"].as_str().map(str::to_owned))
-        .flatten()
+    (target["type"] == "path").then(|| target["value"].as_str().map(str::to_owned)).flatten()
 }
 
 /// Command steps inside an automation run as root, as the agent's own commands do. A step

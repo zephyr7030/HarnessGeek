@@ -8,18 +8,8 @@ use std::{fs, path::Path, process::Command};
 pub(crate) fn fixed() -> DeviceFacts {
     let property = |name: &str| fixed_property(name).unwrap_or_default();
     DeviceFacts {
-        device: format!(
-            "{} {}",
-            property("ro.product.manufacturer"),
-            property("ro.product.model")
-        )
-        .trim()
-        .to_owned(),
-        android: format!(
-            "{} (SDK {})",
-            property("ro.build.version.release"),
-            property("ro.build.version.sdk")
-        ),
+        device: format!("{} {}", property("ro.product.manufacturer"), property("ro.product.model")).trim().to_owned(),
+        android: format!("{} (SDK {})", property("ro.build.version.release"), property("ro.build.version.sdk")),
         system: system_build(|name| fixed_property(name).ok()),
         root_manager: root_manager().to_owned(),
         timezone: timezone(),
@@ -29,10 +19,7 @@ pub(crate) fn fixed() -> DeviceFacts {
 pub(crate) fn turn() -> TurnDeviceFacts {
     let now = chrono::Utc::now();
     let time = match tz::zone(&timezone()) {
-        Ok(zone) => now
-            .with_timezone(&zone.offset_at(now))
-            .format("%Y-%m-%d %H:%M %:z")
-            .to_string(),
+        Ok(zone) => now.with_timezone(&zone.offset_at(now)).format("%Y-%m-%d %H:%M %:z").to_string(),
         Err(error) => format!("local time unavailable ({error})"),
     };
     let window = Command::new("/system/bin/dumpsys")
@@ -74,16 +61,10 @@ fn system_build(property: impl Fn(&str) -> Option<String>) -> String {
 
 /// The focused app's package and the screen's state from `dumpsys window`.
 fn window_state(dump: &str) -> (Option<String>, Option<String>) {
-    let value = |key: &str| {
-        dump.split_whitespace()
-            .find_map(|token| token.strip_prefix(key))
-            .map(str::to_owned)
-    };
+    let value = |key: &str| dump.split_whitespace().find_map(|token| token.strip_prefix(key)).map(str::to_owned);
     let foreground = dump.lines().find_map(|line| {
         let record = line.split("mFocusedApp=ActivityRecord{").nth(1)?;
-        let component = record
-            .split_whitespace()
-            .find(|token| token.contains('/'))?;
+        let component = record.split_whitespace().find(|token| token.contains('/'))?;
         component.split('/').next().map(str::to_owned)
     });
     let screen = value("mAwake=").map(|awake| {
@@ -141,8 +122,7 @@ fn network() -> Option<String> {
     let mut mobile = false;
     for entry in fs::read_dir("/sys/class/net").ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let up = fs::read_to_string(entry.path().join("operstate"))
-            .is_ok_and(|state| state.trim() == "up");
+        let up = fs::read_to_string(entry.path().join("operstate")).is_ok_and(|state| state.trim() == "up");
         if up && name.starts_with("wlan") {
             wifi = true;
         }
@@ -170,10 +150,7 @@ mod tests {
         let dump = "  mCurrentFocus=Window{3b84f2f u0 NotificationShade}\n  \
             mFocusedApp=ActivityRecord{46846017 u0 com.example.app/.MainActivity t609}\n    \
             mAwake=false mScreenOnEarly=false mScreenOnFully=false\n    isKeyguardShowing=true\n";
-        assert_eq!(
-            window_state(dump),
-            (Some("com.example.app".into()), Some("off, locked".into()))
-        );
+        assert_eq!(window_state(dump), (Some("com.example.app".into()), Some("off, locked".into())));
         assert_eq!(window_state("mAwake=true\n"), (None, Some("on".into())));
         assert_eq!(window_state(""), (None, None));
     }

@@ -13,6 +13,6 @@ pub mod pcap;
 #[cfg(unix)]
 pub(crate) mod socket;
 #[cfg(unix)]
-pub(crate) mod supervisor;
-#[cfg(unix)]
 pub(crate) mod subprocess;
+#[cfg(unix)]
+pub(crate) mod supervisor;

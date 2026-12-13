@@ -8,11 +8,8 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 fn save(f: &Fixture, trigger: Value, action: Value) -> String {
-    let saved = f.call(
-        "automation",
-        "save",
-        json!({"name": "test", "enabled": true, "trigger": trigger, "action": action}),
-    );
+    let saved =
+        f.call("automation", "save", json!({"name": "test", "enabled": true, "trigger": trigger, "action": action}));
     saved["automation_id"].as_str().unwrap().to_owned()
 }
 
@@ -104,7 +101,10 @@ async fn a_calendar_rule_needs_a_local_start_that_exists() {
     assert_eq!(rejected(&f, rule("DTSTART:20260308T033000Z\nRRULE:FREQ=DAILY")), ErrorCode::InvalidArgument);
     assert_eq!(rejected(&f, rule("FREQ=DAILY")), ErrorCode::InvalidArgument);
     assert_eq!(
-        rejected(&f, json!({"type": "rrule", "rrule": "DTSTART:20260308T033000\nRRULE:FREQ=DAILY", "timezone": "Mars/Base"})),
+        rejected(
+            &f,
+            json!({"type": "rrule", "rrule": "DTSTART:20260308T033000\nRRULE:FREQ=DAILY", "timezone": "Mars/Base"})
+        ),
         ErrorCode::InvalidArgument
     );
     save(&f, rule("DTSTART:20260308T033000\nRRULE:FREQ=DAILY"), json!({"type": "delay", "duration_ms": 1}));
@@ -160,7 +160,8 @@ async fn a_cancelled_run_stops_before_its_next_step() {
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_a_running_automation_waits_for_its_run() {
     let f = Fixture::new();
-    let id = save(&f, json!({"type": "interval", "every_ms": 3_600_000}), json!({"type": "delay", "duration_ms": 1_000}));
+    let id =
+        save(&f, json!({"type": "interval", "every_ms": 3_600_000}), json!({"type": "delay", "duration_ms": 1_000}));
     f.call("automation", "run", json!({"automation_id": id}));
     admit(&f, false);
     history_once(&f, &id, "running");
@@ -179,7 +180,8 @@ async fn deleting_a_running_automation_waits_for_its_run() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_interrupts_an_unfinished_run() {
     let mut f = Fixture::new();
-    let id = save(&f, json!({"type": "interval", "every_ms": 3_600_000}), json!({"type": "delay", "duration_ms": 30_000}));
+    let id =
+        save(&f, json!({"type": "interval", "every_ms": 3_600_000}), json!({"type": "delay", "duration_ms": 30_000}));
     f.call("automation", "run", json!({"automation_id": id}));
     admit(&f, false);
     history_once(&f, &id, "running");

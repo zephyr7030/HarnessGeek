@@ -1,17 +1,21 @@
 //! Magisk-hosted Android mother-tool primitives (S-MAGISK-005, S-AUTH-ANDROID-001).
 
+use super::socket::{peer_uid, receive_json, receive_json_cancellable, send_json};
 use crate::{
     HelperFamily, HelperHello, HelperRegistry, SourceGeneration,
     error::{ErrorCode, ToolError},
 };
-use super::socket::{peer_uid, receive_json, receive_json_cancellable, send_json};
 use serde_json::Value;
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::{FileTypeExt, PermissionsExt}, net::{UnixListener, UnixStream}, process::CommandExt},
+        unix::{
+            fs::{FileTypeExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -38,23 +42,16 @@ pub(crate) struct HelperConnection {
 }
 
 impl HelperConnection {
-    pub(crate) fn new(
-        stream: UnixStream,
-        changed: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<Self, ToolError> {
-        let monitor = stream.try_clone().map_err(|error| {
-            ToolError::os(ErrorCode::IoError, "cannot watch helper socket", &error)
-        })?;
+    pub(crate) fn new(stream: UnixStream, changed: Arc<dyn Fn() + Send + Sync>) -> Result<Self, ToolError> {
+        let monitor = stream
+            .try_clone()
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot watch helper socket", &error))?;
         let watcher = Arc::clone(&changed);
         thread::Builder::new()
             .name("helper-disconnect".to_owned())
             .spawn(move || {
                 // A zero event mask reports hangup and errors without consuming replies.
-                let mut fd = libc::pollfd {
-                    fd: monitor.as_raw_fd(),
-                    events: 0,
-                    revents: 0,
-                };
+                let mut fd = libc::pollfd { fd: monitor.as_raw_fd(), events: 0, revents: 0 };
                 loop {
                     if unsafe { libc::poll(&mut fd, 1, -1) } >= 0
                         || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
@@ -64,18 +61,8 @@ impl HelperConnection {
                     }
                 }
             })
-            .map_err(|error| {
-                ToolError::os(
-                    ErrorCode::IoError,
-                    "cannot start helper socket watcher",
-                    &error,
-                )
-            })?;
-        Ok(Self {
-            stream: Mutex::new(stream),
-            broken: AtomicBool::new(false),
-            changed,
-        })
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot start helper socket watcher", &error))?;
+        Ok(Self { stream: Mutex::new(stream), broken: AtomicBool::new(false), changed })
     }
 
     pub(crate) fn is_broken(&self) -> bool {
@@ -83,10 +70,8 @@ impl HelperConnection {
     }
 
     pub(crate) fn request(&self, request: &Value) -> Result<Value, ToolError> {
-        let mut stream = self
-            .stream
-            .lock()
-            .map_err(|_| ToolError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
+        let mut stream =
+            self.stream.lock().map_err(|_| ToolError::new(ErrorCode::InternalError, "helper stream lock failed"))?;
         if self.is_broken() {
             return Err(helper_unavailable());
         }
@@ -105,16 +90,10 @@ impl HelperConnection {
                 (self.changed)();
                 Err(error)
             }
-            Err(error)
-                if error.code == ErrorCode::IoError
-                    || error.code == ErrorCode::ProtocolIncompatible =>
-            {
+            Err(error) if error.code == ErrorCode::IoError || error.code == ErrorCode::ProtocolIncompatible => {
                 self.broken.store(true, Ordering::Release);
                 (self.changed)();
-                Err(ToolError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "framework helper transport failed",
-                ))
+                Err(ToolError::new(ErrorCode::CapabilityUnavailable, "framework helper transport failed"))
             }
             other => other,
         }
@@ -124,16 +103,12 @@ impl HelperConnection {
 fn decode_operation_response(response: &Value) -> Result<Value, ToolError> {
     let object = response.as_object().ok_or_else(invalid_response)?;
     match object.get("ok").and_then(Value::as_bool) {
-        Some(true) if object.len() == 2 => {
-            object.get("result").cloned().ok_or_else(invalid_response)
-        }
+        Some(true) if object.len() == 2 => object.get("result").cloned().ok_or_else(invalid_response),
         Some(false) if object.len() == 2 => {
             let code = object
                 .get("code")
                 .and_then(Value::as_str)
-                .and_then(|token| {
-                    serde_json::from_value::<ErrorCode>(Value::String(token.to_owned())).ok()
-                })
+                .and_then(|token| serde_json::from_value::<ErrorCode>(Value::String(token.to_owned())).ok())
                 .ok_or_else(invalid_response)?;
             Err(ToolError::new(code, "framework helper operation failed"))
         }
@@ -146,10 +121,7 @@ fn invalid_response() -> ToolError {
 }
 
 fn helper_unavailable() -> ToolError {
-    ToolError::new(
-        ErrorCode::CapabilityUnavailable,
-        "framework helper is unavailable",
-    )
+    ToolError::new(ErrorCode::CapabilityUnavailable, "framework helper is unavailable")
 }
 
 impl FrameworkProvider {
@@ -162,11 +134,7 @@ impl FrameworkProvider {
         result
     }
 
-    pub(crate) fn clipboard(
-        self: &Arc<Self>,
-        operation: &str,
-        input: &Value,
-    ) -> Result<Value, ToolError> {
+    pub(crate) fn clipboard(self: &Arc<Self>, operation: &str, input: &Value) -> Result<Value, ToolError> {
         let usage = self.acquire(Some(HelperFamily::Clipboard))?;
         let result = run_clipboard_child(&usage.jar, operation, input);
         if matches!(&result, Err(error) if error.code == ErrorCode::PermissionDenied) {
@@ -176,30 +144,21 @@ impl FrameworkProvider {
     }
 
     /// The default display's geometry, read from the framework.
-    pub(crate) fn display_snapshot(
-        self: &Arc<Self>,
-    ) -> Result<Value, ToolError> {
-        self
-            .acquire(None)?
-            .connection
-            .request(&serde_json::json!({"operation": "display_snapshot"}))
+    pub(crate) fn display_snapshot(self: &Arc<Self>) -> Result<Value, ToolError> {
+        self.acquire(None)?.connection.request(&serde_json::json!({"operation": "display_snapshot"}))
     }
 
     /// The default network's DNS servers as `{"dns":[{"server":...}]}`.
     pub(crate) fn network_dns(self: &Arc<Self>) -> Result<Value, ToolError> {
-        self
-            .acquire(None)?
-            .connection
-            .request(&serde_json::json!({"operation": "network_dns"}))
+        self.acquire(None)?.connection.request(&serde_json::json!({"operation": "network_dns"}))
     }
 
-    pub(crate) fn default_network(self: &Arc<Self>) -> Result<crate::platform::helper_types::FrameworkDefaultNetwork, ToolError> {
-        let result = self
-            .acquire(None)?
-            .connection
-            .request(&serde_json::json!({
-                "operation": crate::platform::helper_types::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
-            }))?;
+    pub(crate) fn default_network(
+        self: &Arc<Self>,
+    ) -> Result<crate::platform::helper_types::FrameworkDefaultNetwork, ToolError> {
+        let result = self.acquire(None)?.connection.request(&serde_json::json!({
+            "operation": crate::platform::helper_types::FRAMEWORK_DEFAULT_NETWORK_OPERATION,
+        }))?;
         serde_json::from_value(result).map_err(|error| ToolError {
             code: ErrorCode::ProtocolIncompatible,
             reason: "invalid framework default-network response",
@@ -215,39 +174,26 @@ impl FrameworkProvider {
         output: &Path,
         region: Option<&crate::platform::visual_types::Region>,
     ) -> Result<Value, ToolError> {
-        self.acquire(None)?.connection.request(
-            &serde_json::json!({
-                "operation": "image_transform",
-                "source": source.to_string_lossy(),
-                "output": output.to_string_lossy(),
-                "region": region,
-            }),
-        )
+        self.acquire(None)?.connection.request(&serde_json::json!({
+            "operation": "image_transform",
+            "source": source.to_string_lossy(),
+            "output": output.to_string_lossy(),
+            "region": region,
+        }))
     }
 }
 
 /// Runs one fixed clipboard child from the API-specific jar. This native launcher clears
 /// supplementary groups and sets only GID/UID 2000 before `app_process`; the jar travels
 /// as an inherited descriptor because the module root is not traversable by UID 2000.
-pub(crate) fn run_clipboard_child(
-    jar: &Path,
-    operation: &str,
-    input: &Value,
-) -> Result<Value, ToolError> {
+pub(crate) fn run_clipboard_child(jar: &Path, operation: &str, input: &Value) -> Result<Value, ToolError> {
     let jar_file = File::open(jar).map_err(|_| child_failure())?;
     let jar_fd = jar_file.as_raw_fd();
-    let payload = serde_json::to_vec(input).map_err(|_| {
-        ToolError::new(
-            ErrorCode::InternalError,
-            "clipboard request encoding failed",
-        )
-    })?;
+    let payload = serde_json::to_vec(input)
+        .map_err(|_| ToolError::new(ErrorCode::InternalError, "clipboard request encoding failed"))?;
     let mut command = Command::new("/system/bin/app_process");
     command
-        .env(
-            "CLASSPATH",
-            format!("/proc/self/fd/{CLIPBOARD_CHILD_JAR_FD}"),
-        )
+        .env("CLASSPATH", format!("/proc/self/fd/{CLIPBOARD_CHILD_JAR_FD}"))
         .arg("/system/bin")
         .arg("com.harnessgeek.helper.HarnessGeekClipboardChild")
         .arg(operation)
@@ -278,9 +224,7 @@ pub(crate) fn run_clipboard_child(
     let mut stdout = child.stdout.take().ok_or_else(child_failure)?;
     let reader = thread::spawn(move || {
         let mut output = Vec::new();
-        let read = (&mut stdout)
-            .take(CLIPBOARD_CHILD_MAX_OUTPUT + 1)
-            .read_to_end(&mut output);
+        let read = (&mut stdout).take(CLIPBOARD_CHILD_MAX_OUTPUT + 1).read_to_end(&mut output);
         read.map(|_| output)
     });
     let deadline = Instant::now() + CLIPBOARD_CHILD_TIMEOUT;
@@ -293,18 +237,12 @@ pub(crate) fn run_clipboard_child(
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            break Err(ToolError::new(
-                ErrorCode::Timeout,
-                "clipboard child did not complete",
-            ));
+            break Err(ToolError::new(ErrorCode::Timeout, "clipboard child did not complete"));
         }
         thread::sleep(Duration::from_millis(20));
     };
     let _ = writer.join();
-    let output = reader
-        .join()
-        .map_err(|_| child_failure())?
-        .map_err(|_| child_failure())?;
+    let output = reader.join().map_err(|_| child_failure())?.map_err(|_| child_failure())?;
     let status = status?;
     if !status.success() || output.len() as u64 > CLIPBOARD_CHILD_MAX_OUTPUT {
         return Err(child_failure());
@@ -326,9 +264,7 @@ mod tests {
     fn a_request_waiting_on_a_broken_connection_cannot_consume_a_stale_reply() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
-        let connection = Arc::new(
-            HelperConnection::new(stream, Arc::new(|| {})).unwrap(),
-        );
+        let connection = Arc::new(HelperConnection::new(stream, Arc::new(|| {})).unwrap());
         let inflight = connection.stream.lock().unwrap();
         let (entered, waiting) = mpsc::sync_channel(0);
         let worker = {
@@ -358,10 +294,8 @@ fn framework_boot_completed() -> bool {
 }
 
 pub(crate) fn fixed_property(name: &str) -> Result<String, ToolError> {
-    let output = Command::new("/system/bin/getprop")
-        .arg(name)
-        .output()
-        .map_err(|_| io_error("cannot read Android property"))?;
+    let output =
+        Command::new("/system/bin/getprop").arg(name).output().map_err(|_| io_error("cannot read Android property"))?;
     if !output.status.success() {
         return Err(io_error("Android property query failed"));
     }
@@ -414,27 +348,22 @@ impl FrameworkHelper {
     ) -> Result<Self, ToolError> {
         let mut registry = HelperRegistry::new(sdk_int, generation)?;
         let run_directory = module_root.join("run");
-        fs::create_dir_all(&run_directory)
-            .map_err(|_| io_error("cannot create helper run directory"))?;
+        fs::create_dir_all(&run_directory).map_err(|_| io_error("cannot create helper run directory"))?;
         fs::set_permissions(&run_directory, fs::Permissions::from_mode(0o700))
             .map_err(|_| io_error("cannot protect helper run directory"))?;
         let socket_path = run_directory.join(format!("framework-api{sdk_int}.sock"));
         if socket_path.exists() {
-            let metadata = fs::symlink_metadata(&socket_path)
-                .map_err(|_| io_error("cannot inspect stale helper socket"))?;
+            let metadata =
+                fs::symlink_metadata(&socket_path).map_err(|_| io_error("cannot inspect stale helper socket"))?;
             if !metadata.file_type().is_socket() {
                 return Err(io_error("helper socket path is not a socket"));
             }
-            fs::remove_file(&socket_path)
-                .map_err(|_| io_error("cannot remove stale helper socket"))?;
+            fs::remove_file(&socket_path).map_err(|_| io_error("cannot remove stale helper socket"))?;
         }
-        let listener =
-            UnixListener::bind(&socket_path).map_err(|_| io_error("cannot bind helper socket"))?;
+        let listener = UnixListener::bind(&socket_path).map_err(|_| io_error("cannot bind helper socket"))?;
         fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
             .map_err(|_| io_error("cannot protect helper socket"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|_| io_error("cannot bound helper accept"))?;
+        listener.set_nonblocking(true).map_err(|_| io_error("cannot bound helper accept"))?;
         let jar = registry.jar(module_root);
         let listener_fd = listener.as_raw_fd();
         let mut command = Command::new("/system/bin/app_process");
@@ -464,32 +393,14 @@ impl FrameworkHelper {
             }
         };
         drop(listener);
-        let mut launch = FrameworkHelperLaunch {
-            child: Some(child),
-            socket_path: Some(socket_path),
-        };
+        let mut launch = FrameworkHelperLaunch { child: Some(child), socket_path: Some(socket_path) };
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut stream = loop {
-            let socket_path = launch
-                .socket_path
-                .as_ref()
-                .expect("helper socket is present");
+            let socket_path = launch.socket_path.as_ref().expect("helper socket is present");
             match UnixStream::connect(socket_path) {
                 Ok(stream) => break stream,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) =>
-                {
-                    if launch
-                        .child
-                        .as_mut()
-                        .expect("helper child is present")
-                        .try_wait()
-                        .ok()
-                        .flatten()
-                        .is_some()
+                Err(error) if matches!(error.kind(), io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound) => {
+                    if launch.child.as_mut().expect("helper child is present").try_wait().ok().flatten().is_some()
                         || Instant::now() >= deadline
                     {
                         return Err(io_error("framework helper did not accept"));
@@ -499,25 +410,15 @@ impl FrameworkHelper {
                 Err(_) => return Err(io_error("framework helper connection failed")),
             }
         };
-        let uid =
-            peer_uid(&stream).map_err(|_| io_error("cannot authenticate framework helper"))?;
+        let uid = peer_uid(&stream).map_err(|_| io_error("cannot authenticate framework helper"))?;
         stream
-            .set_read_timeout(Some(
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
-            ))
+            .set_read_timeout(Some(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))))
             .map_err(|_| io_error("cannot bound framework helper hello"))?;
         let hello: HelperHello = receive_json(&mut stream)?;
         registry.accept_hello(uid, hello)?;
         let connection = Arc::new(HelperConnection::new(stream, changed)?);
         let (child, socket_path) = launch.finish();
-        Ok(Self {
-            child,
-            connection,
-            jar,
-            socket_path,
-        })
+        Ok(Self { child, connection, jar, socket_path })
     }
 
     fn is_alive(&mut self) -> bool {
@@ -564,8 +465,7 @@ impl FrameworkUses {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.last_completed
-            .map(|completed| completed + HELPER_IDLE_PERIOD)
+        self.last_completed.map(|completed| completed + HELPER_IDLE_PERIOD)
     }
 }
 
@@ -577,21 +477,12 @@ pub(crate) struct FrameworkUse {
 }
 
 impl FrameworkProvider {
-    pub(crate) fn new(
-        module_root: &Path,
-        sdk_int: u32,
-        permitted: bool,
-        changed: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
+    pub(crate) fn new(module_root: &Path, sdk_int: u32, permitted: bool, changed: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             module_root: module_root.to_path_buf(),
             sdk_int,
             changed,
-            state: Mutex::new(FrameworkSlot {
-                permitted,
-                generation: SourceGeneration::initial(),
-                active: None,
-            }),
+            state: Mutex::new(FrameworkSlot { permitted, generation: SourceGeneration::initial(), active: None }),
         }
     }
 
@@ -600,28 +491,16 @@ impl FrameworkProvider {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, FrameworkSlot> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(crate) fn acquire(
-        self: &Arc<Self>,
-        family: Option<HelperFamily>,
-    ) -> Result<FrameworkUse, ToolError> {
+    pub(crate) fn acquire(self: &Arc<Self>, family: Option<HelperFamily>) -> Result<FrameworkUse, ToolError> {
         let usage = {
             let mut state = self.state();
             if !state.permitted {
-                return Err(ToolError::new(
-                    ErrorCode::CapabilityUnavailable,
-                    "framework provider is unavailable",
-                ));
+                return Err(ToolError::new(ErrorCode::CapabilityUnavailable, "framework provider is unavailable"));
             }
-            if state
-                .active
-                .as_mut()
-                .is_some_and(|active| !active.helper.is_alive())
-            {
+            if state.active.as_mut().is_some_and(|active| !active.helper.is_alive()) {
                 state.active = None;
             }
             if state.active.is_none() {
@@ -632,17 +511,9 @@ impl FrameworkProvider {
                     ));
                 }
                 let generation = state.generation.advance()?;
-                let helper = FrameworkHelper::start(
-                    &self.module_root,
-                    self.sdk_int,
-                    generation,
-                    Arc::clone(&self.changed),
-                )?;
-                state.active = Some(ActiveFramework {
-                    helper,
-                    uses: FrameworkUses::default(),
-                    probes: [false; 3],
-                });
+                let helper =
+                    FrameworkHelper::start(&self.module_root, self.sdk_int, generation, Arc::clone(&self.changed))?;
+                state.active = Some(ActiveFramework { helper, uses: FrameworkUses::default(), probes: [false; 3] });
             }
             let generation = state.generation.current();
             let active = state.active.as_mut().expect("framework helper started");
@@ -670,10 +541,7 @@ impl FrameworkProvider {
         if state.active.as_mut().is_some_and(|active| {
             (!permitted && active.uses.in_flight == 0)
                 || !active.helper.is_alive()
-                || active
-                    .uses
-                    .deadline()
-                    .is_some_and(|deadline| deadline <= Instant::now())
+                || active.uses.deadline().is_some_and(|deadline| deadline <= Instant::now())
         }) {
             state.active = None;
         }
@@ -690,26 +558,18 @@ impl FrameworkUse {
     fn probe(&self, family: HelperFamily) -> Result<(), ToolError> {
         {
             let mut state = self.provider.state();
-            let active = Self::active(&mut state, self.generation).ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::StaleAuthority,
-                    "framework helper generation has ended",
-                )
-            })?;
+            let active = Self::active(&mut state, self.generation)
+                .ok_or_else(|| ToolError::new(ErrorCode::StaleAuthority, "framework helper generation has ended"))?;
             if active.probes[family.index()] {
                 return Ok(());
             }
         }
         match family {
-            HelperFamily::Launch => self
-                .connection
-                .request(&serde_json::json!({"operation": "probe_launch"}))?,
-            HelperFamily::Notifications => self
-                .connection
-                .request(&serde_json::json!({"operation": "probe_notifications"}))?,
-            HelperFamily::Clipboard => {
-                run_clipboard_child(&self.jar, "probe", &serde_json::json!({}))?
+            HelperFamily::Launch => self.connection.request(&serde_json::json!({"operation": "probe_launch"}))?,
+            HelperFamily::Notifications => {
+                self.connection.request(&serde_json::json!({"operation": "probe_notifications"}))?
             }
+            HelperFamily::Clipboard => run_clipboard_child(&self.jar, "probe", &serde_json::json!({}))?,
         };
         let mut state = self.provider.state();
         if let Some(active) = Self::active(&mut state, self.generation) {

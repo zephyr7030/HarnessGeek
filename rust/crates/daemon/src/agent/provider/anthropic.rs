@@ -1,11 +1,11 @@
 //! Anthropic Messages.
 
 use super::{
-    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason,
-    StreamEvent, ToolCall, parse_arguments,
+    ChatRequest, Completion, Flow, Message, Part, ProtocolStream, ProviderError, StopReason, StreamEvent, ToolCall,
+    parse_arguments,
 };
-use crate::agent::settings::{Endpoint, ThinkingStyle};
 use crate::agent::records::{ThinkingBlock, Usage};
+use crate::agent::settings::{Endpoint, ThinkingStyle};
 use serde_json::{Value, json};
 
 pub const API_VERSION: &str = "2023-06-01";
@@ -17,24 +17,15 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
     for message in request.messages {
         let (role, blocks) = match message {
             Message::User(parts) => ("user", parts.iter().map(part_block).collect::<Vec<_>>()),
-            Message::Assistant {
-                thinking,
-                text,
-                tool_calls,
-            } => {
+            Message::Assistant { thinking, text, tool_calls } => {
                 let mut blocks = Vec::new();
                 for block in thinking {
                     match block {
                         // Only signed blocks came from this protocol; others cannot be replayed.
-                        ThinkingBlock::Thinking {
-                            text,
-                            signature: Some(signature),
-                        } => blocks.push(
-                            json!({"type": "thinking", "thinking": text, "signature": signature}),
-                        ),
-                        ThinkingBlock::Thinking {
-                            signature: None, ..
-                        } => {}
+                        ThinkingBlock::Thinking { text, signature: Some(signature) } => {
+                            blocks.push(json!({"type": "thinking", "thinking": text, "signature": signature}))
+                        }
+                        ThinkingBlock::Thinking { signature: None, .. } => {}
                         ThinkingBlock::Redacted { data } => {
                             blocks.push(json!({"type": "redacted_thinking", "data": data}));
                         }
@@ -71,19 +62,14 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
         // Tool results and an interjection after them form one user turn.
         match messages.last_mut() {
             Some(last) if last["role"] == role => {
-                last["content"]
-                    .as_array_mut()
-                    .expect("content is an array")
-                    .extend(blocks);
+                last["content"].as_array_mut().expect("content is an array").extend(blocks);
             }
             _ => messages.push(json!({"role": role, "content": blocks})),
         }
     }
     // The cache breakpoint moves with the conversation's end, so each request reads the last.
-    if let Some(block) = messages
-        .last_mut()
-        .and_then(|message| message["content"].as_array_mut())
-        .and_then(|blocks| blocks.last_mut())
+    if let Some(block) =
+        messages.last_mut().and_then(|message| message["content"].as_array_mut()).and_then(|blocks| blocks.last_mut())
     {
         block["cache_control"] = json!({"type": "ephemeral"});
     }
@@ -119,10 +105,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
 fn part_block(part: &Part) -> Value {
     match part {
         Part::Text(text) => json!({"type": "text", "text": text}),
-        Part::Image {
-            media_type,
-            data_base64,
-        } => {
+        Part::Image { media_type, data_base64 } => {
             json!({"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data_base64}})
         }
     }
@@ -130,16 +113,9 @@ fn part_block(part: &Part) -> Value {
 
 enum Block {
     Text(String),
-    Thinking {
-        text: String,
-        signature: String,
-    },
+    Thinking { text: String, signature: String },
     Redacted(String),
-    ToolUse {
-        id: String,
-        name: String,
-        json: String,
-    },
+    ToolUse { id: String, name: String, json: String },
 }
 
 #[derive(Default)]
@@ -174,11 +150,9 @@ impl Stream {
                     });
                 }
                 Block::Redacted(data) => completion.thinking.push(ThinkingBlock::Redacted { data }),
-                Block::ToolUse { id, name, json } => completion.tool_calls.push(ToolCall {
-                    id,
-                    name,
-                    arguments: parse_arguments(&json),
-                }),
+                Block::ToolUse { id, name, json } => {
+                    completion.tool_calls.push(ToolCall { id, name, arguments: parse_arguments(&json) })
+                }
             }
         }
         completion
@@ -198,13 +172,9 @@ fn count(usage: &Value, key: &str) -> u64 {
 }
 
 impl ProtocolStream for Stream {
-    fn accept(
-        &mut self,
-        data: &str,
-        sink: &mut dyn FnMut(StreamEvent<'_>),
-    ) -> Result<Flow, ProviderError> {
-        let event: Value = serde_json::from_str(data)
-            .map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
+    fn accept(&mut self, data: &str, sink: &mut dyn FnMut(StreamEvent<'_>)) -> Result<Flow, ProviderError> {
+        let event: Value =
+            serde_json::from_str(data).map_err(|_| ProviderError::fatal("the model stream sent invalid JSON"))?;
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 let usage = &event["message"]["usage"];
@@ -219,28 +189,17 @@ impl ProtocolStream for Stream {
                 self.started = true;
             }
             "content_block_start" => {
-                let index = event["index"]
-                    .as_u64()
-                    .and_then(|index| usize::try_from(index).ok());
+                let index = event["index"].as_u64().and_then(|index| usize::try_from(index).ok());
                 if index != Some(self.blocks.len()) {
-                    return Err(ProviderError::fatal(
-                        "the model stream started a block out of order",
-                    ));
+                    return Err(ProviderError::fatal("the model stream started a block out of order"));
                 }
                 let block = &event["content_block"];
                 let text = |key: &str| block[key].as_str().unwrap_or_default().to_owned();
                 let started = match block["type"].as_str().unwrap_or_default() {
                     "text" => Block::Text(text("text")),
-                    "thinking" => Block::Thinking {
-                        text: text("thinking"),
-                        signature: text("signature"),
-                    },
+                    "thinking" => Block::Thinking { text: text("thinking"), signature: text("signature") },
                     "redacted_thinking" => Block::Redacted(text("data")),
-                    "tool_use" => Block::ToolUse {
-                        id: text("id"),
-                        name: text("name"),
-                        json: String::new(),
-                    },
+                    "tool_use" => Block::ToolUse { id: text("id"), name: text("name"), json: String::new() },
                     other => {
                         return Err(ProviderError::fatal(format!(
                             "the model stream sent an unsupported block type {other:?}"
@@ -255,10 +214,7 @@ impl ProtocolStream for Stream {
             "content_block_delta" => {
                 let delta = &event["delta"];
                 let piece = |key: &str| delta[key].as_str().unwrap_or_default();
-                match (
-                    delta["type"].as_str().unwrap_or_default(),
-                    self.block(&event)?,
-                ) {
+                match (delta["type"].as_str().unwrap_or_default(), self.block(&event)?) {
                     ("text_delta", Block::Text(text)) => {
                         sink(StreamEvent::Text(piece("text")));
                         text.push_str(piece("text"));
@@ -338,11 +294,8 @@ mod tests {
 
     fn request_body(thinking: ThinkingStyle, on: bool, messages: &[Message]) -> Value {
         let model = model(thinking);
-        let tools = [ToolSpec {
-            name: "command".into(),
-            description: "run".into(),
-            input_schema: json!({"type": "object"}),
-        }];
+        let tools =
+            [ToolSpec { name: "command".into(), description: "run".into(), input_schema: json!({"type": "object"}) }];
         body(
             &Endpoint {
                 protocol: Protocol::Anthropic,
@@ -350,13 +303,7 @@ mod tests {
                 api_key: "k",
                 model: &model,
             },
-            &ChatRequest {
-                session_id: "s",
-                system: "sys",
-                messages,
-                tools: &tools,
-                thinking: on,
-            },
+            &ChatRequest { session_id: "s", system: "sys", messages, tools: &tools, thinking: on },
         )
     }
 
@@ -366,14 +313,8 @@ mod tests {
             Message::User(vec![Part::Text("go".into())]),
             Message::Assistant {
                 thinking: vec![
-                    ThinkingBlock::Thinking {
-                        text: "plan".into(),
-                        signature: Some("sig".into()),
-                    },
-                    ThinkingBlock::Thinking {
-                        text: "foreign".into(),
-                        signature: None,
-                    },
+                    ThinkingBlock::Thinking { text: "plan".into(), signature: Some("sig".into()) },
+                    ThinkingBlock::Thinking { text: "foreign".into(), signature: None },
                 ],
                 text: String::new(),
                 tool_calls: vec![ToolCall {
@@ -390,18 +331,12 @@ mod tests {
             Message::User(vec![Part::Text("also this".into())]),
         ];
         let body = request_body(ThinkingStyle::Adaptive, true, &messages);
-        assert_eq!(
-            body["thinking"],
-            json!({"type": "adaptive", "display": "summarized"})
-        );
+        assert_eq!(body["thinking"], json!({"type": "adaptive", "display": "summarized"}));
         assert_eq!(body["max_tokens"], 64_000);
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         let assistant = &body["messages"][1]["content"];
         assert_eq!(assistant.as_array().unwrap().len(), 2);
-        assert_eq!(
-            assistant[0],
-            json!({"type": "thinking", "thinking": "plan", "signature": "sig"})
-        );
+        assert_eq!(assistant[0], json!({"type": "thinking", "thinking": "plan", "signature": "sig"}));
         assert_eq!(assistant[1]["type"], "tool_use");
         let user = &body["messages"][2];
         assert_eq!(body["messages"].as_array().unwrap().len(), 3);
@@ -420,10 +355,7 @@ mod tests {
         assert!(off.get("thinking").is_none());
         assert_eq!(off["output_config"], json!({"effort": "low"}));
         let budget = request_body(ThinkingStyle::BudgetTokens, true, &messages);
-        assert_eq!(
-            budget["thinking"],
-            json!({"type": "enabled", "budget_tokens": 32_000})
-        );
+        assert_eq!(budget["thinking"], json!({"type": "enabled", "budget_tokens": 32_000}));
         let none = request_body(ThinkingStyle::BudgetTokens, false, &messages);
         assert!(none.get("thinking").is_none() && none.get("output_config").is_none());
     }
@@ -454,51 +386,28 @@ mod tests {
             }
         }
         assert!(done);
-        assert_eq!(
-            seen,
-            [
-                "Thinking(\"hmm\")",
-                "Text(\"doing\")",
-                "ToolCall { id: \"t1\", name: \"command\" }"
-            ]
-        );
+        assert_eq!(seen, ["Thinking(\"hmm\")", "Text(\"doing\")", "ToolCall { id: \"t1\", name: \"command\" }"]);
         let completion = stream.finish(Some(1)).unwrap();
         assert_eq!(
             completion.thinking,
-            [ThinkingBlock::Thinking {
-                text: "hmm".into(),
-                signature: Some("SIG".into())
-            }]
+            [ThinkingBlock::Thinking { text: "hmm".into(), signature: Some("SIG".into()) }]
         );
         assert_eq!(completion.text, "doing");
         assert_eq!(completion.tool_calls[0].arguments, json!({"action": "run"}));
         assert_eq!(completion.stop, Some(StopReason::ToolUse));
-        assert_eq!(
-            completion.usage,
-            Some(Usage {
-                input_tokens: 105,
-                output_tokens: 42,
-                cache_read_tokens: 90
-            })
-        );
+        assert_eq!(completion.usage, Some(Usage { input_tokens: 105, output_tokens: 42, cache_read_tokens: 90 }));
     }
 
     #[test]
     fn overloaded_stream_error_is_retryable() {
         let mut stream = Stream::default();
         let error = stream
-            .accept(
-                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
-                &mut |_| {},
-            )
+            .accept(r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, &mut |_| {})
             .err()
             .unwrap();
         assert!(error.retryable);
         let error = stream
-            .accept(
-                r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#,
-                &mut |_| {},
-            )
+            .accept(r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#, &mut |_| {})
             .err()
             .unwrap();
         assert!(!error.retryable);
