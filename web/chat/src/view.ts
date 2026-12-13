@@ -247,19 +247,24 @@ function foldItems(
         flushSegment();
       }
     } else {
-      // Open / running piece (docs/ui.md §2.1 & O10): fold only finished tool calls while running;
-      // never collapse thinking (active or recorded) or replies while the turn is running.
-      let finishedTools: ToolItem[] = [];
+      // A running piece (docs/ui.md §2.1): adjacent finished thinking and finished tool calls
+      // fold together; reply text, a question or a running tool ends the group, and the
+      // streaming thinking, which is not recorded yet, stays outside it.
+      let group: ChatViewItem[] = [];
+      const flushGroup = () => {
+        if (group.some((step) => step.type === "tool")) pushFoldedGroup(group);
+        else folded.push(...group);
+        group = [];
+      };
       for (const step of piece) {
-        if (step.type === "tool" && step.result !== null) {
-          finishedTools.push(step);
+        if (step.type === "thinking" || (step.type === "tool" && step.result !== null)) {
+          group.push(step);
         } else {
-          pushFoldedGroup(finishedTools);
-          finishedTools = [];
+          flushGroup();
           folded.push(step);
         }
       }
-      pushFoldedGroup(finishedTools);
+      flushGroup();
     }
     piece = [];
   };

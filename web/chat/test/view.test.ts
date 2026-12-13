@@ -314,7 +314,7 @@ describe("chat view derivation", () => {
     );
   });
 
-  it("never collapses thinking or streaming reply while running (O10)", () => {
+  it("folds finished thinking with finished tools while running, never the streaming parts", () => {
     let state = buildSessionState(
       [
         user(1, "go"),
@@ -339,9 +339,33 @@ describe("chat view derivation", () => {
     const view = deriveChatView(state);
     assert.deepEqual(
       view.items.map((i) => i.key),
-      ["u1", "t2", "fc3", "t7", "r7"],
+      ["u1", "ft2", "t7", "r7"],
     );
-    assert.equal((view.items[2] as FoldedItem).tools, 2);
+    assert.deepEqual((view.items[1] as FoldedItem).items.map((i) => i.key), ["t2", "c3", "c5"]);
+  });
+
+  it("while running, reply text and a running tool end a group, and thinking alone stays open", () => {
+    const state = buildSessionState(
+      [
+        user(1, "go"),
+        assistant(2, "", { thinking: "first" }),
+        toolCall(3, "a"),
+        toolResult(4, "a"),
+        assistant(5, "found it", { thinking: "second" }),
+        toolCall(6, "b"),
+        toolResult(7, "b"),
+        assistant(8, "", { thinking: "third" }),
+        toolCall(9, "c"),
+      ],
+      "running",
+    );
+    const items = deriveChatView(state).items;
+    assert.deepEqual(items.map((i) => i.key), ["u1", "ft2", "r5", "fc6", "c9"]);
+    assert.deepEqual((items[1] as FoldedItem).items.map((i) => i.key), ["t2", "c3", "t5"]);
+    assert.deepEqual((items[3] as FoldedItem).items.map((i) => i.key), ["c6", "t8"]);
+
+    const thinkingOnly = buildSessionState([user(1, "go"), assistant(2, "hello", { thinking: "x" })], "running");
+    assert.deepEqual(deriveChatView(thinkingOnly).items.map((i) => i.key), ["u1", "t2", "r2"]);
   });
 
   it("folds active finished tools, splits completed turns by interjections, and displays pending list", () => {
