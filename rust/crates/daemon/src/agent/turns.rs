@@ -28,9 +28,9 @@ use std::{
 };
 
 const MISSING_SESSION_AGENT: &str = "the session's agent does not exist";
-const TITLE_PROMPT: &str = "Return only a short title for the conversation, in the language of \
-    first_message: at most 24 Latin letters or 12 CJK characters. Omit quotation marks, markdown \
-    and final punctuation.";
+const TITLE_PROMPT: &str = "Return only a short title for a conversation that opens with the user's \
+    message, in the language of that message: at most 24 Latin letters or 12 CJK characters. Omit \
+    quotation marks, markdown and final punctuation.";
 const TITLE_OUTPUT_TOKENS: u64 = 64;
 
 /// The selected configuration belongs to the admitted turn, including time spent queued.
@@ -643,8 +643,7 @@ impl Agent {
             let pending = title_request;
             let host = &pending.0;
             model.spec.max_output = model.spec.max_output.min(TITLE_OUTPUT_TOKENS);
-            let contents = json!({"first_message": input.user, "last_reply": input.answer}).to_string();
-            let messages = [Message::User(vec![Part::Text(contents)])];
+            let messages = [Message::User(vec![Part::Text(input.user)])];
             let request = ChatRequest {
                 session_id: id.as_str(),
                 system: TITLE_PROMPT,
@@ -1037,7 +1036,6 @@ fn turn_opening_config(records: &[TranscriptRecord]) -> Option<records::TurnRunC
 struct TitleInput {
     end_seq: u64,
     user: String,
-    answer: String,
 }
 
 struct PendingTitle(Arc<Agent>);
@@ -1049,7 +1047,8 @@ impl Drop for PendingTitle {
     }
 }
 
-/// Only the first conversational exchange may supply an automatic title.
+/// Only the first conversational exchange may supply an automatic title, made from its opening
+/// message alone: with the reply as well, models often answered in the reply's language.
 fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
     use crate::agent::records::{RecordBody, TurnEndStatus};
     let records = crate::agent::store::effective(records);
@@ -1072,11 +1071,7 @@ fn first_title_input(records: &[TranscriptRecord]) -> Option<TitleInput> {
     if openings.next().is_some() {
         return None;
     }
-    let answer = records.iter().rev().find_map(|record| match &record.body {
-        RecordBody::Assistant { text, complete: true, .. } if !text.trim().is_empty() => Some(text.clone()),
-        _ => None,
-    })?;
-    Some(TitleInput { end_seq: end.seq, user, answer })
+    Some(TitleInput { end_seq: end.seq, user })
 }
 
 fn trim_title(text: &str) -> String {

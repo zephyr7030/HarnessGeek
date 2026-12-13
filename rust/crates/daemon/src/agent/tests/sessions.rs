@@ -485,13 +485,8 @@ fn check_first_title(title_reply: Vec<&'static str>, expected: Option<&str>) {
     let title_request: Value = serde_json::from_str(&requests[1]).unwrap();
     assert!(title_request.get("tools").is_none());
     assert_eq!(title_request["thinking"]["type"], "disabled");
-    let content = title_request["messages"][1]["content"].as_str().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(content).unwrap(),
-        json!({
-            "first_message":"First message","last_reply":"Ready."
-        })
-    );
+    // The opening message alone, as plain text: the reply's language must not steer the title.
+    assert_eq!(title_request["messages"][1]["content"], "First message");
     drop(requests);
     drop(host);
     std::fs::remove_dir_all(dir).unwrap();
