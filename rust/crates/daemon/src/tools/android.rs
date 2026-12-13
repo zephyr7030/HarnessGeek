@@ -21,6 +21,7 @@ use std::{
 const PACKAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const PACKAGE_LIST_MAX_BYTES: u64 = 8 << 20;
 const PACKAGE_NAME_MAX_BYTES: usize = 255;
+const LABEL_MAX_BYTES: usize = 256;
 const CLASS_NAME_MAX_BYTES: usize = 512;
 const URI_MAX_BYTES: usize = 4_096;
 const EXTRAS_MAX_KEYS: usize = 32;
@@ -36,7 +37,7 @@ const ACTIONS_MAX: usize = 32;
 
 pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, ToolError> {
     match call {
-        AndroidCall::Package(input) => package(input),
+        AndroidCall::Package(input) => package(tools, input),
         AndroidCall::Launch(input) => launch(tools, input),
         AndroidCall::Intent(input) => intent(tools, input),
         AndroidCall::Clipboard(input) => clipboard(tools, input),
@@ -44,7 +45,7 @@ pub(super) fn call(tools: &Tools, call: &AndroidCall) -> Result<Value, ToolError
     }
 }
 
-fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
+fn package(tools: &Tools, input: &AndroidPackageInput) -> Result<Value, ToolError> {
     match input {
         AndroidPackageInput::Inspect { package_name } => {
             package_name_valid(package_name)?;
@@ -52,7 +53,11 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
                 .into_iter()
                 .find(|package| package["package_name"] == package_name.as_str())
                 .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "package is absent for user 0"))?;
-            Ok(json!({"operation": "inspect", "package": package}))
+            let mut packages = vec![package];
+            let mut result = json!({"operation": "inspect"});
+            label(tools, &mut packages, &mut result);
+            result["package"] = packages.swap_remove(0);
+            Ok(result)
         }
         AndroidPackageInput::List { include_system, after_package, limit } => {
             if !(1..=200).contains(limit) {
@@ -71,11 +76,13 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
                 .collect::<Vec<_>>();
             let truncated = remaining.len() > *limit as usize;
             remaining.truncate(*limit as usize);
-            let mut result = json!({"operation": "list", "packages": remaining, "truncated": truncated});
+            let mut result = json!({"operation": "list", "truncated": truncated});
             if truncated {
                 result["next_after_package"] =
                     remaining.last().map_or(Value::Null, |last| last["package_name"].clone());
             }
+            label(tools, &mut remaining, &mut result);
+            result["packages"] = Value::Array(remaining);
             Ok(result)
         }
         AndroidPackageInput::ForceStop { package_name } => {
@@ -91,6 +98,24 @@ fn package(input: &AndroidPackageInput) -> Result<Value, ToolError> {
             )?;
             Ok(json!({"operation": "force_stop", "package_name": package_name, "completed": true}))
         }
+    }
+}
+
+/// Adds each package's display name as `label` from the framework helper. The list stands
+/// without them: when the helper cannot name them, `label_error` says why.
+fn label(tools: &Tools, packages: &mut [Value], result: &mut Value) {
+    let names = packages.iter().map(|package| package["package_name"].clone()).collect::<Vec<_>>();
+    let request = json!({"operation": "package_labels", "package_names": names});
+    match tools.helper.request(HelperFamily::Launch, request) {
+        Ok(response) => {
+            for package in packages.iter_mut() {
+                let name = package["package_name"].as_str().unwrap_or_default();
+                if let Some(label) = response["labels"][name].as_str() {
+                    package["label"] = json!(bounded(Some(label), LABEL_MAX_BYTES));
+                }
+            }
+        }
+        Err(error) => result["label_error"] = json!(error.reason),
     }
 }
 

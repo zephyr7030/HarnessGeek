@@ -4,14 +4,21 @@ import android.app.IActivityTaskManager;
 import android.app.IApplicationThread;
 import android.app.ProfilerInfo;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.ResolveInfo;
+import android.content.res.AssetManager;
+import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** User-0 activity-task/package service calls shared by every API helper. */
 final class FrameworkServices {
@@ -50,6 +57,37 @@ final class FrameworkServices {
         } catch (NoSuchMethodException | LinkageError error) {
             throw new HelperException("CAPABILITY_UNAVAILABLE");
         }
+    }
+
+    /**
+     * The display name of each named user-0 package in the system language, as the launcher shows
+     * it; a package that is not installed or has no name is left out. A process without a
+     * Context reads an APK's resources only through the deprecated Resources constructor.
+     */
+    @SuppressWarnings("deprecation")
+    static JSONObject packageLabels(JSONArray names)
+        throws HelperException, JSONException, RemoteException, ReflectiveOperationException {
+        Resources system = Resources.getSystem();
+        JSONObject labels = new JSONObject();
+        for (int index = 0; index < names.length(); index++) {
+            String name = names.getString(index);
+            ApplicationInfo info = packages().getApplicationInfo(name, 0L, 0);
+            if (info == null) continue;
+            CharSequence label = info.nonLocalizedLabel;
+            if (label == null && info.labelRes != 0) {
+                AssetManager assets = AssetManager.class.getDeclaredConstructor().newInstance();
+                try {
+                    AssetManager.class.getMethod("addAssetPath", String.class).invoke(assets, info.sourceDir);
+                    label = new Resources(assets, system.getDisplayMetrics(), system.getConfiguration())
+                        .getText(info.labelRes, null);
+                } finally {
+                    assets.close();
+                }
+            }
+            String text = label == null ? "" : label.toString().trim();
+            if (!text.isEmpty()) labels.put(name, text);
+        }
+        return labels;
     }
 
     /** Resolves the package front door the way PackageManager.getLaunchIntentForPackage does. */

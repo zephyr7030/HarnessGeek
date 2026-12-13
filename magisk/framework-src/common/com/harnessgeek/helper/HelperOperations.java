@@ -116,6 +116,8 @@ final class HelperOperations implements NotificationSink {
     private static final int MAX_TITLE_BYTES = 256;
     private static final int MAX_TEXT_BYTES = 512;
     private static final int MAX_ACTIONS = 32;
+    /** One page of the package list. */
+    private static final int MAX_LABELS = 200;
 
     private static final class Entry {
         final long generation;
@@ -163,6 +165,13 @@ final class HelperOperations implements NotificationSink {
                     requireKeys(request);
                     binding.probeListener();
                     return success(new JSONObject());
+                case "package_labels": {
+                    requireKeys(request, "package_names");
+                    JSONArray names = request.getJSONArray("package_names");
+                    if (names.length() > MAX_LABELS) throw new IllegalArgumentException("too many packages");
+                    for (int index = 0; index < names.length(); index++) bounded(names.getString(index), 255);
+                    return success(new JSONObject().put("labels", FrameworkServices.packageLabels(names)));
+                }
                 case "launch_package":
                     requireKeys(request, "package_name");
                     FrameworkServices.launchPackage(packageName(request, "package_name"));

@@ -5,6 +5,7 @@ package android.content.pm;
 public interface IPackageManager extends android.os.IInterface {
     int getPackageUid(String packageName, long flags, int userId) throws android.os.RemoteException;
     int checkPermission(String permName, String pkgName, int userId) throws android.os.RemoteException;
+    ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) throws android.os.RemoteException;
     ParceledListSlice queryIntentActivities(android.content.Intent intent, String resolvedType, long flags, int userId) throws android.os.RemoteException;
 
     public static abstract class Stub extends android.os.Binder implements IPackageManager {
