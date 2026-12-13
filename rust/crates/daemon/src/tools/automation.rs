@@ -23,6 +23,8 @@ mod validate;
 use validate::{evaluate_condition, require_runnable_automation_action, validate_automation};
 
 const MAX_DEFINITIONS: usize = 256;
+/// Each automation keeps its newest 100 settled runs, by trigger time.
+const MAX_HISTORY_PER_AUTOMATION: usize = 100;
 /// Settled runs are kept 7 days, and at most the newest 200 of them (architecture.md §5.3).
 const HISTORY_RETENTION: TimeDelta = TimeDelta::days(7);
 const MAX_TERMINAL_HISTORY: usize = 200;
@@ -675,8 +677,8 @@ fn terminal(state: AutomationExecutionState) -> bool {
     )
 }
 
-/// Settles one run and releases its automation; the last run of a deleted automation takes its
-/// tombstone and history with it.
+/// Settles one run, releases its automation and keeps its newest 100 settled runs; the last run
+/// of a deleted automation takes its tombstone and history with it.
 fn settle(
     store: &mut Store,
     execution_id: &str,
@@ -718,6 +720,29 @@ fn settle(
         return;
     }
     store.automations[index].active_execution_id = None;
+    let mut own = store
+        .automation_executions
+        .iter()
+        .filter(|execution| {
+            execution.automation_id == automation_id && terminal(execution.summary.state)
+        })
+        .map(|execution| {
+            (
+                execution.summary.triggered_at.clone(),
+                execution.summary.execution_id.as_str().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    own.sort();
+    let excess = own.len().saturating_sub(MAX_HISTORY_PER_AUTOMATION);
+    let removed = own
+        .into_iter()
+        .take(excess)
+        .map(|(_, id)| id)
+        .collect::<std::collections::BTreeSet<_>>();
+    store
+        .automation_executions
+        .retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
 }
 
 /// Makes a queued run the automation's one active run.
@@ -1572,6 +1597,49 @@ mod tests {
         assert!(base.join("runtime-state.json").exists());
         assert!(!base.join(super::super::AUTOMATIONS_FILE).exists());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn settling_keeps_the_newest_hundred_runs_of_the_automation() {
+        let now = Utc::now();
+        let mut store = Store::default();
+        let id = uuid();
+        store.automations.push(Record {
+            automation: serde_json::from_value(json!({
+                "automation_id": id, "name": "a", "enabled": true,
+                "trigger": {"type": "interval", "every_ms": 60_000},
+                "action": {"type": "delay", "duration_ms": 1},
+                "state": {}, "revision": 1,
+                "created_at": format_instant(now), "updated_at": format_instant(now),
+            }))
+            .unwrap(),
+            next_due_at: None,
+            deleted_at: None,
+            active_execution_id: None,
+            run_requested_at: None,
+        });
+        for minute in (1..=100).rev() {
+            store
+                .automation_executions
+                .push(settled(id.as_str(), now - TimeDelta::minutes(minute)));
+        }
+        store.automation_executions.push(settled("other", now - TimeDelta::days(1)));
+        let mut last = settled(id.as_str(), now);
+        last.summary.state = AutomationExecutionState::Running;
+        let last_id = last.summary.execution_id.as_str().to_owned();
+        store.automation_executions.push(last);
+        store.automations[0].active_execution_id = Some(last_id.clone());
+        settle(&mut store, &last_id, Ok(()), &format_instant(now), false);
+        let own = store
+            .automation_executions
+            .iter()
+            .filter(|execution| execution.automation_id == id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(own.len(), 100);
+        assert!(own.iter().all(|execution| execution.summary.triggered_at
+            != format_instant(now - TimeDelta::minutes(100))));
+        assert_eq!(store.automation_executions.len(), 101);
+        assert!(store.automations[0].active_execution_id.is_none());
     }
 
     #[test]
