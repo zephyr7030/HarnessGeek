@@ -25,9 +25,17 @@ def scrub(value):
 
 old, new = responses(sys.argv[1]), responses(sys.argv[2])
 print(f"{len(old)} old, {len(new)} new responses")
-for index, (a, b) in enumerate(zip(old, new), 1):
-    a, b = scrub(a), scrub(b)
+differing = 0
+for index in range(max(len(old), len(new))):
+    if index >= len(old) or index >= len(new):
+        print(f"--- #{index + 1} missing from the {'old' if index >= len(old) else 'new'} output")
+        differing += 1
+        continue
+    a, b = scrub(old[index]), scrub(new[index])
     if a != b:
-        print(f"--- #{index}")
+        differing += 1
+        print(f"--- #{index + 1}")
         print("old:", json.dumps(a, ensure_ascii=False)[:600])
         print("new:", json.dumps(b, ensure_ascii=False)[:600])
+print(f"{differing} differing")
+sys.exit(1 if differing else 0)
