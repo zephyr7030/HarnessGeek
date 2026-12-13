@@ -1,5 +1,51 @@
 # Changelog / 更新日志
 
+## 0.2.0 — a leaner backend / 更精简的后台
+
+### English
+
+**New**
+- The package list and package details give each app's name as your launcher shows it, so the agent no longer guesses apps from package names.
+- While a turn runs, finished thinking and the tool calls next to it fold into one "N steps done" row, as OpenCode does; the thinking and the tool still in progress stay in view.
+- Export diagnostics: from the page shown when the backend does not start, and from Settings → Run. It saves the app and module versions, the backend's status or why it did not start, and the backend's recent log. It holds no keys and no conversation content.
+- Settings → Run can reset the backend data (automations and task history); conversations and settings stay.
+
+**Changed**
+- Conversation titles come from your first message alone, so an English conversation gets an English title.
+- The backend was rewritten as one program with far less code (about 40% less across the product) and no change in what the agent can do. `harnessgeekd` went from 13.5 MB to 7.5 MB and the module from 8.6 MB to 6.1 MB.
+- Time zones come from Android's own time zone data, and calendar rules are worked out by the backend itself.
+- The agent and automations take turns on the screen in the order they asked for it.
+
+**Fixed**
+- When the backend cannot save a change (a full disk, for example), it says so instead of reporting success.
+- A stopped command no longer leaves processes behind when the stop arrives at the wrong moment.
+
+**Notes**
+- The first start of 0.2.0 moves your automations over from 0.1.x. The task history of 0.1.x is not carried over. Conversations and settings stay as they are.
+- From 0.1.1, update in Settings. From 0.1.0, update through your root manager and reboot once.
+
+### 简体中文
+
+**新增**
+- 包列表和包详情会给出应用名（和桌面上显示的一样），智能体不用再凭包名猜是哪个应用。
+- 运行中，已经结束的思考和相邻的工具调用合成一行「已完成 N 项」（和 OpenCode 一样）；正在进行的思考和工具仍然单独显示。
+- 导出诊断信息：后台未能启动的页面和「设置 → 运行」里都有入口。导出 App 和模块版本、后台状态或未能启动的原因、后台最近的日志；不含密钥和对话内容。
+- 「设置 → 运行」可以重置后台数据（自动化和任务记录），对话和设置不受影响。
+
+**改进**
+- 对话标题只按第一条消息来起，英文对话会得到英文标题。
+- 后台重写成一个程序，代码量大幅减少（整个产品约少 40%），智能体能做的事不变。`harnessgeekd` 从 13.5MB 降到 7.5MB，模块从 8.6MB 降到 6.1MB。
+- 时区改用 Android 自带的时区数据，日历规则由后台自己计算。
+- 智能体和自动化按申请顺序轮流使用屏幕。
+
+**修复**
+- 后台存不下改动时（例如存储已满）会报错，不再显示成功。
+- 停止命令时，如果正好碰上某个时机，不再留下残余进程。
+
+**说明**
+- 0.2.0 第一次启动时会迁入 0.1.x 的自动化；0.1.x 的任务记录不迁入；对话和设置保持不变。
+- 从 0.1.1 升级：在设置里更新。从 0.1.0 升级：用 root 管理器更新并重启一次。
+
 ## 0.1.1 — in-app updates / 应用内更新
 
 ### English
