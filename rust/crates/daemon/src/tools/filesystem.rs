@@ -827,7 +827,7 @@ pub(super) fn fs_error(error: std::io::Error) -> ToolError {
 pub(super) fn download(
     tools: &std::sync::Arc<Tools>,
     input: crate::tools::filesystem_types::FilesystemDownloadInput,
-) -> Value {
+) -> Result<Value, ToolError> {
     let base = tools.base.clone();
     let task_id = tools.tasks.start(crate::tools::task_types::MotherTool::Filesystem, "download", move |task_id, control, _| {
         let destination = absolute(&input.destination)?;
@@ -858,8 +858,8 @@ pub(super) fn download(
         });
         let _ = fs::remove_file(&temporary);
         published
-    });
-    serde_json::json!({"task_id": task_id})
+    })?;
+    Ok(serde_json::json!({"task_id": task_id}))
 }
 
 async fn fetch(

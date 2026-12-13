@@ -39,7 +39,7 @@ pub(super) fn run(tools: &Arc<Tools>, input: CommandRunInput) -> Result<Value, T
             .tasks
             .start(MotherTool::Command, "run", move |_, control, group| {
                 execute(&runner, &input, Some(control), group)
-            });
+            })?;
         return Ok(json!({"task_id": task_id}));
     }
     execute(tools, &input, None, &|_, _| {})

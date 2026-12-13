@@ -204,7 +204,7 @@ impl Tools {
                 FilesystemCall::Read(input) => filesystem::read(self, input),
                 FilesystemCall::Write(input) => filesystem::write(input),
                 FilesystemCall::Manage(input) => filesystem::manage(input),
-                FilesystemCall::Download(input) => Ok(filesystem::download(self, input)),
+                FilesystemCall::Download(input) => filesystem::download(self, input),
             },
             PublicPayload::Network { call } => match call {
                 NetworkCall::Inspect(input) => {

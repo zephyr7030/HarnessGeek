@@ -77,7 +77,7 @@ pub(super) fn start(
                 control,
             )
         },
-    );
+    )?;
     Ok(json!({"operation": "start", "capture_id": task_id, "task_id": task_id}))
 }
 

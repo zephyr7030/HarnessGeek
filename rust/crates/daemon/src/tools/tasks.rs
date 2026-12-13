@@ -197,7 +197,7 @@ impl Tasks {
             settled: Condvar::new(),
             changed,
         };
-        tasks.save(&mut lock(&tasks.table));
+        tasks.record(&mut lock(&tasks.table));
         Ok(tasks)
     }
 
@@ -209,13 +209,13 @@ impl Tasks {
         work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
         + Send
         + 'static,
-    ) -> String {
+    ) -> Result<String, ToolError> {
         let task_id = uuid::Uuid::new_v4().hyphenated().to_string();
-        self.start_as(task_id.clone(), tool, action, work);
-        task_id
+        self.start_as(task_id.clone(), tool, action, work)?;
+        Ok(task_id)
     }
 
-    /// Starts `work` as the task `task_id`, which its caller made.
+    /// Starts `work` as the task `task_id`, which its caller made, once the task is written.
     pub(crate) fn start_as(
         self: &Arc<Self>,
         task_id: String,
@@ -224,7 +224,7 @@ impl Tasks {
         work: impl FnOnce(&str, &Arc<Control>, &dyn Fn(i32, u64)) -> Result<Value, ToolError>
         + Send
         + 'static,
-    ) {
+    ) -> Result<(), ToolError> {
         let now = timestamp(SystemTime::now());
         let control = Arc::new(Control::default());
         {
@@ -246,7 +246,11 @@ impl Tasks {
                     control: Some(Arc::clone(&control)),
                 },
             );
-            self.save(&mut table);
+            if let Err(error) = self.write(&mut table) {
+                table.remove(&task_id);
+                return Err(error);
+            }
+            (self.changed)();
         }
         let tasks = Arc::clone(self);
         let id = task_id.clone();
@@ -256,7 +260,7 @@ impl Tasks {
                 if let Some(task) = table.get_mut(&id) {
                     task.group = Some((group, ticks));
                 }
-                tasks.save(&mut table);
+                tasks.record(&mut table);
             };
             let outcome = work(&id, &control, &record_group);
             let mut table = lock(&tasks.table);
@@ -284,9 +288,10 @@ impl Tasks {
                     }
                 }
             }
-            tasks.save(&mut table);
+            tasks.record(&mut table);
             tasks.settled.notify_all();
         });
+        Ok(())
     }
 
     pub(crate) fn get(&self, task_id: &str) -> Option<Value> {
@@ -329,7 +334,7 @@ impl Tasks {
             if let Some(control) = &task.control {
                 control.cancel();
             }
-            self.save(&mut table);
+            self.record(&mut table);
         }
         let deadline = Instant::now() + CANCEL_WAIT;
         loop {
@@ -380,7 +385,7 @@ impl Tasks {
     }
 
     /// Drops settled tasks past the retention, then writes the table.
-    fn save(&self, table: &mut BTreeMap<String, Task>) {
+    fn write(&self, table: &mut BTreeMap<String, Task>) -> Result<(), ToolError> {
         let now = SystemTime::now();
         let cutoff = timestamp(now.checked_sub(RETENTION).unwrap_or(SystemTime::UNIX_EPOCH));
         table.retain(|_, task| {
@@ -407,10 +412,15 @@ impl Tasks {
         {
             table.remove(id);
         }
-        if let Err(error) = crate::tools::write_atomically(
-            &self.path,
-            &serde_json::to_vec(&*table).unwrap_or_default(),
-        ) {
+        let bytes = serde_json::to_vec(&*table)
+            .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode tasks"))?;
+        crate::tools::write_atomically(&self.path, &bytes)
+    }
+
+    /// Writes what already happened, which memory keeps either way: a failed write is logged
+    /// and the next write of the whole table carries it.
+    fn record(&self, table: &mut BTreeMap<String, Task>) {
+        if let Err(error) = self.write(table) {
             eprintln!("harnessgeekd: cannot write tasks: {}", error.reason);
         }
         (self.changed)();
@@ -442,4 +452,34 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_task_that_cannot_be_written_does_not_start() {
+        let base = std::env::temp_dir().join(format!("hg-tasks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let tasks = Arc::new(Tasks::open(&base, Box::new(|| {})).unwrap());
+        // A rename onto a directory that is not empty fails, even as root.
+        let file = base.join(super::super::TASKS_FILE);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("blocked")).unwrap();
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&ran);
+        let error = tasks
+            .start(MotherTool::Command, "run", move |_, _, _| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(json!({}))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::IoError);
+        assert!(lock(&tasks.table).is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!ran.load(Ordering::SeqCst));
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

@@ -23,7 +23,9 @@ mod validate;
 use validate::{evaluate_condition, require_runnable_automation_action, validate_automation};
 
 const MAX_DEFINITIONS: usize = 256;
-const MAX_HISTORY_PER_AUTOMATION: usize = 100;
+/// Settled runs are kept 7 days, and at most the newest 200 of them (architecture.md §5.3).
+const HISTORY_RETENTION: TimeDelta = TimeDelta::days(7);
+const MAX_TERMINAL_HISTORY: usize = 200;
 const MAX_ACTIVE: usize = 320;
 /// The longest an execution runs.
 const BUDGET: Duration = Duration::from_secs(3_600);
@@ -70,7 +72,7 @@ struct Execution {
 }
 
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Store {
     automations: Vec<Record>,
     #[serde(default)]
@@ -82,6 +84,62 @@ struct Store {
     boot_id: String,
     #[serde(default)]
     host_generation: u64,
+}
+
+/// What 0.1 kept of its last start outside `runtime-state.json`.
+#[derive(Deserialize)]
+struct LegacyLive {
+    boot_id: String,
+}
+
+#[derive(Deserialize)]
+struct LegacyOwner {
+    host_generation: u64,
+}
+
+/// The 0.1 table without its deleted definitions, carrying the boot 0.1 last started in so that
+/// an update within one boot does not publish `runtime.ready` again.
+fn import(base: &Path, mut store: Store) -> Result<Store, ToolError> {
+    let failed = |error: ToolError| ToolError { reason: "cannot import legacy automations", ..error };
+    store.automations.retain(|record| record.deleted_at.is_none());
+    if let Some(live) = super::read_state::<LegacyLive>(&base.join("runtime-live.json")).map_err(failed)? {
+        store.boot_id = live.boot_id;
+    }
+    if let Some(owner) = super::read_state::<LegacyOwner>(&base.join("runtime-owner.json")).map_err(failed)? {
+        store.host_generation = owner.host_generation;
+    }
+    Ok(store)
+}
+
+/// Drops settled runs that ended 7 days ago or earlier, then the oldest beyond the newest 200.
+fn prune_history(store: &mut Store, now: DateTime<Utc>) {
+    let ended = |execution: &Execution| {
+        execution
+            .summary
+            .ended_at
+            .as_deref()
+            .and_then(|ended| parse_instant(ended).ok())
+    };
+    store.automation_executions.retain(|execution| {
+        !terminal(execution.summary.state)
+            || ended(execution).is_none_or(|ended| now - ended < HISTORY_RETENTION)
+    });
+    let mut settled = store
+        .automation_executions
+        .iter()
+        .filter(|execution| terminal(execution.summary.state))
+        .map(|execution| (ended(execution), execution.summary.execution_id.as_str().to_owned()))
+        .collect::<Vec<_>>();
+    settled.sort();
+    let excess = settled.len().saturating_sub(MAX_TERMINAL_HISTORY);
+    let removed = settled
+        .into_iter()
+        .take(excess)
+        .map(|(_, id)| id)
+        .collect::<std::collections::BTreeSet<_>>();
+    store
+        .automation_executions
+        .retain(|execution| !removed.contains(execution.summary.execution_id.as_str()));
 }
 
 /// One admitted run: the definition it runs and the facts its trigger gave.
@@ -111,11 +169,10 @@ impl Automations {
         let path = base.join(super::AUTOMATIONS_FILE);
         let legacy: Option<Store> = super::read_state(&base.join("runtime-state.json"))
             .map_err(|error| ToolError { reason: "cannot import legacy automations", ..error })?;
-        let mut store: Store = super::read_state(&path)?.unwrap_or_else(|| {
-            let mut imported = legacy.unwrap_or_default();
-            imported.automations.retain(|record| record.deleted_at.is_none());
-            imported
-        });
+        let mut store: Store = match super::read_state(&path)? {
+            Some(store) => store,
+            None => import(base, legacy.unwrap_or_default())?,
+        };
         let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
             .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot read the boot ID", &error))?
             .trim()
@@ -152,18 +209,21 @@ impl Automations {
             changed: tokio::sync::Notify::new(),
             first_in_boot,
         };
-        automations.persist(&lock(&automations.store))?;
+        automations.persist(&mut lock(&automations.store))?;
         remove_legacy_state(base)?;
         Ok(automations)
     }
 
-    fn persist(&self, store: &Store) -> Result<(), ToolError> {
+    fn persist(&self, store: &mut Store) -> Result<(), ToolError> {
+        prune_history(store, Utc::now());
         let bytes = serde_json::to_vec(store)
             .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot encode automations"))?;
         super::write_atomically(&self.path, &bytes)
     }
 
-    fn save(&self, store: &Store) {
+    /// Writes what already happened, which memory keeps either way: a failed write is logged
+    /// and the next write of the whole table carries it.
+    fn record(&self, store: &mut Store) {
         if let Err(error) = self.persist(store) {
             eprintln!("harnessgeekd: cannot write automations: {}", error.reason);
         }
@@ -208,59 +268,16 @@ impl Automations {
     pub(super) fn call(&self, call: AutomationCall) -> Result<Value, ToolError> {
         let timestamp = now();
         let commit = parse_instant(&timestamp)?;
-        let mut store = lock(&self.store);
+        let mut live = lock(&self.store);
+        let call = match call {
+            AutomationCall::List(input) => return list(&live, &input),
+            AutomationCall::Get(input) => return get(&live, &input),
+            call => call,
+        };
+        // A change is made on a copy, which replaces the table once it is written.
+        let mut store = live.clone();
         let result = match call {
-            AutomationCall::List(input) => {
-                if !(1..=500).contains(&input.limit) {
-                    return Err(ToolError::invalid(
-                        "Automation list limit is out of bounds",
-                    ));
-                }
-                let mut automations = store
-                    .automations
-                    .iter()
-                    .filter(|record| record.deleted_at.is_none())
-                    .map(|record| {
-                        let automation = &record.automation;
-                        let mut summary = json!({
-                            "automation_id": automation.automation_id,
-                            "name": automation.name,
-                            "enabled": automation.enabled,
-                            "revision": automation.revision,
-                            "updated_at": automation.updated_at,
-                        });
-                        if let Some(last) = history(&store, automation.automation_id.as_str())
-                            .into_iter()
-                            .next()
-                        {
-                            summary["last_execution"] = json!(last);
-                        }
-                        summary
-                    })
-                    .collect::<Vec<_>>();
-                automations.sort_by(|left, right| {
-                    (
-                        right["updated_at"].as_str(),
-                        right["automation_id"].as_str(),
-                    )
-                        .cmp(&(left["updated_at"].as_str(), left["automation_id"].as_str()))
-                });
-                automations.truncate(input.limit as usize);
-                return Ok(json!({"automations": automations}));
-            }
-            AutomationCall::Get(input) => {
-                if !(1..=100).contains(&input.history_limit) {
-                    return Err(ToolError::invalid(
-                        "Automation history limit is out of bounds",
-                    ));
-                }
-                let index = visible(&store, input.automation_id.as_str())?;
-                let mut history = history(&store, input.automation_id.as_str());
-                history.truncate(input.history_limit as usize);
-                return Ok(
-                    json!({"automation": store.automations[index].automation, "history": history}),
-                );
-            }
+            AutomationCall::List(_) | AutomationCall::Get(_) => unreachable!("answered above"),
             AutomationCall::Save(AutomationSaveInput::Create(input)) => {
                 require_runnable_automation_action(&input.action)?;
                 if store.automations.len() >= MAX_DEFINITIONS {
@@ -351,8 +368,9 @@ impl Automations {
                 json!({"automation_id": input.automation_id, "run_requested": true})
             }
         };
-        self.save(&store);
-        drop(store);
+        self.persist(&mut store)?;
+        *live = store;
+        drop(live);
         self.changed.notify_one();
         Ok(result)
     }
@@ -360,16 +378,24 @@ impl Automations {
     /// Admits requested runs and due time triggers at the current instant and returns the next
     /// due to arm, leaving out an expired due whose admission was refused.
     /// Time triggers wait while `timed` is false, as they do without a wake alarm.
-    pub(crate) fn admit_due(&self, tools: &Arc<Tools>, timed: bool) -> Option<DateTime<Utc>> {
+    /// Runs start only once their admission is written; a failed write admits nothing.
+    pub(crate) fn admit_due(
+        &self,
+        tools: &Arc<Tools>,
+        timed: bool,
+    ) -> Result<Option<DateTime<Utc>>, ToolError> {
         let timestamp = now();
         let wall_now = parse_instant(&timestamp).unwrap_or_else(|_| Utc::now());
-        let mut store = lock(&self.store);
+        let mut live = lock(&self.store);
+        let mut store = live.clone();
         let mut admitted = Vec::new();
         let mut blocked = Vec::new();
+        let mut cleared = false;
         for index in 0..store.automations.len() {
             let record = &store.automations[index];
             if record.run_requested_at.is_some() {
                 store.automations[index].run_requested_at = None;
+                cleared = true;
                 if store.automations[index].deleted_at.is_none()
                     && store.automations[index].active_execution_id.is_none()
                 {
@@ -414,12 +440,13 @@ impl Automations {
                 armable(record).filter(|due| *due > wall_now || !blocked.contains(&index))
             })
             .min();
-        if !admitted.is_empty() {
-            self.save(&store);
+        if !admitted.is_empty() || cleared {
+            self.persist(&mut store)?;
         }
-        drop(store);
+        *live = store;
+        drop(live);
         admitted.into_iter().for_each(|run| start(tools, run));
-        earliest
+        Ok(earliest)
     }
 
     /// Admits every enabled automation of `event` whose `match` accepts `facts`.
@@ -430,7 +457,8 @@ impl Automations {
         facts: &BTreeMap<String, ScalarValue>,
     ) {
         let timestamp = now();
-        let mut store = lock(&self.store);
+        let mut live = lock(&self.store);
+        let mut store = live.clone();
         let mut admitted = Vec::new();
         for index in 0..store.automations.len() {
             if !accepts(&store.automations[index], event, facts)
@@ -443,10 +471,15 @@ impl Automations {
                 Err(error) => eprintln!("harnessgeekd: automation run refused: {}", error.reason),
             }
         }
-        if !admitted.is_empty() {
-            self.save(&store);
+        if admitted.is_empty() {
+            return;
         }
-        drop(store);
+        if let Err(error) = self.persist(&mut store) {
+            eprintln!("harnessgeekd: {event} admitted nothing: {}", error.reason);
+            return;
+        }
+        *live = store;
+        drop(live);
         admitted.into_iter().for_each(|run| start(tools, run));
     }
 
@@ -492,7 +525,7 @@ impl Automations {
                     || previous.transport.is_some()
             });
             store.last_default_network = Some(observed.clone());
-            self.save(&store);
+            self.record(&mut store);
             changed
         };
         if changed {
@@ -514,7 +547,8 @@ impl Automations {
         key: &str,
         value: &ScalarValue,
     ) -> Result<(), ToolError> {
-        let mut store = lock(&self.store);
+        let mut live = lock(&self.store);
+        let mut store = live.clone();
         let record = store
             .automations
             .iter_mut()
@@ -544,7 +578,8 @@ impl Automations {
             ));
         }
         state.insert(key.to_owned(), value.clone());
-        self.save(&store);
+        self.persist(&mut store)?;
+        *live = store;
         Ok(())
     }
 
@@ -563,17 +598,74 @@ impl Automations {
             .iter()
             .find(|record| record.automation.automation_id.as_str() == automation_id)
             .map(|record| record.automation.state.clone());
-        self.save(&store);
+        self.record(&mut store);
         state
     }
 
     fn finished(&self, execution_id: &str, outcome: &Result<(), ToolError>) {
         let mut store = lock(&self.store);
         settle(&mut store, execution_id, outcome.clone(), &now(), false);
-        self.save(&store);
+        self.record(&mut store);
         drop(store);
         self.changed.notify_one();
     }
+}
+
+fn list(
+    store: &Store,
+    input: &crate::tools::automation_types::AutomationListInput,
+) -> Result<Value, ToolError> {
+    if !(1..=500).contains(&input.limit) {
+        return Err(ToolError::invalid(
+            "Automation list limit is out of bounds",
+        ));
+    }
+    let mut automations = store
+        .automations
+        .iter()
+        .filter(|record| record.deleted_at.is_none())
+        .map(|record| {
+            let automation = &record.automation;
+            let mut summary = json!({
+                "automation_id": automation.automation_id,
+                "name": automation.name,
+                "enabled": automation.enabled,
+                "revision": automation.revision,
+                "updated_at": automation.updated_at,
+            });
+            if let Some(last) = history(store, automation.automation_id.as_str())
+                .into_iter()
+                .next()
+            {
+                summary["last_execution"] = json!(last);
+            }
+            summary
+        })
+        .collect::<Vec<_>>();
+    automations.sort_by(|left, right| {
+        (
+            right["updated_at"].as_str(),
+            right["automation_id"].as_str(),
+        )
+            .cmp(&(left["updated_at"].as_str(), left["automation_id"].as_str()))
+    });
+    automations.truncate(input.limit as usize);
+    Ok(json!({"automations": automations}))
+}
+
+fn get(
+    store: &Store,
+    input: &crate::tools::automation_types::AutomationGetInput,
+) -> Result<Value, ToolError> {
+    if !(1..=100).contains(&input.history_limit) {
+        return Err(ToolError::invalid(
+            "Automation history limit is out of bounds",
+        ));
+    }
+    let index = visible(store, input.automation_id.as_str())?;
+    let mut history = history(store, input.automation_id.as_str());
+    history.truncate(input.history_limit as usize);
+    Ok(json!({"automation": store.automations[index].automation, "history": history}))
 }
 
 fn terminal(state: AutomationExecutionState) -> bool {
@@ -583,8 +675,8 @@ fn terminal(state: AutomationExecutionState) -> bool {
     )
 }
 
-/// Settles one run, releases its automation and keeps the history bounded; the last run of a
-/// deleted automation takes its tombstone and history with it.
+/// Settles one run and releases its automation; the last run of a deleted automation takes its
+/// tombstone and history with it.
 fn settle(
     store: &mut Store,
     execution_id: &str,
@@ -626,29 +718,6 @@ fn settle(
         return;
     }
     store.automations[index].active_execution_id = None;
-    let mut own = store
-        .automation_executions
-        .iter()
-        .filter(|execution| {
-            execution.automation_id == automation_id && terminal(execution.summary.state)
-        })
-        .map(|execution| {
-            (
-                execution.summary.triggered_at.clone(),
-                execution.summary.execution_id.as_str().to_owned(),
-            )
-        })
-        .collect::<Vec<_>>();
-    own.sort();
-    let excess = own.len().saturating_sub(MAX_HISTORY_PER_AUTOMATION);
-    let removed = own
-        .into_iter()
-        .take(excess)
-        .map(|(_, id)| id)
-        .collect::<Vec<_>>();
-    store
-        .automation_executions
-        .retain(|execution| !removed.contains(&execution.summary.execution_id.as_str().to_owned()));
 }
 
 /// Makes a queued run the automation's one active run.
@@ -702,7 +771,8 @@ fn create(
 fn start(tools: &Arc<Tools>, run: Admitted) {
     let runner = Arc::clone(tools);
     let task_id = run.task_id.clone();
-    tools.tasks.start_as(task_id, MotherTool::Automation, "execution", move |_, control, _| {
+    let execution_id = run.execution_id.clone();
+    let started = tools.tasks.start_as(task_id, MotherTool::Automation, "execution", move |_, control, _| {
         let Some(mut state) = runner.automations.started(&run.execution_id) else {
             return Err(ToolError::new(ErrorCode::NotFound, "AutomationExecution not found"));
         };
@@ -720,6 +790,9 @@ fn start(tools: &Arc<Tools>, run: Admitted) {
         runner.automations.finished(&run.execution_id, &outcome);
         outcome.map(|()| json!({"automation_id": run.automation_id, "execution_id": run.execution_id, "completed": true}))
     });
+    if let Err(error) = started {
+        tools.automations.finished(&execution_id, &Err(error));
+    }
 }
 
 /// One running execution walking its action tree.
@@ -1280,7 +1353,8 @@ pub(crate) struct Scheduler {
     helper: std::sync::Arc<crate::platform::helper::FrameworkProvider>,
     armed: Option<Option<i64>>,
     watch: Option<crate::platform::netlink::RouteWatch>,
-    watch_failed: bool,
+    /// An admission or the network watch failed: the next pass comes 30 seconds later.
+    retry: bool,
 }
 
 impl Scheduler {
@@ -1295,7 +1369,7 @@ impl Scheduler {
             helper,
             armed: None,
             watch: None,
-            watch_failed: false,
+            retry: false,
         }
     }
 
@@ -1305,11 +1379,14 @@ impl Scheduler {
         if *closing {
             return;
         }
-        let next = self
-            .tools
-            .automations
-            .admit_due(&self.tools, self.wake.is_some())
-            .map(|due| due.timestamp_millis().max(1));
+        let next = match self.tools.automations.admit_due(&self.tools, self.wake.is_some()) {
+            Ok(next) => next.map(|due| due.timestamp_millis().max(1)),
+            Err(error) => {
+                eprintln!("harnessgeekd: cannot admit due automations: {}", error.reason);
+                self.retry = true;
+                return;
+            }
+        };
         if let Some(wake) = &self.wake
             && self.armed != Some(next)
         {
@@ -1326,7 +1403,7 @@ impl Scheduler {
         }
         drop(closing);
         let required = self.tools.automations.requires_network();
-        self.watch_failed = false;
+        self.retry = false;
         if !required {
             self.watch = None;
         } else if self.watch.is_none() {
@@ -1349,7 +1426,7 @@ impl Scheduler {
                         "harnessgeekd: cannot watch the default network: {}",
                         error.reason
                     );
-                    self.watch_failed = true;
+                    self.retry = true;
                 }
             }
         }
@@ -1367,7 +1444,7 @@ impl Scheduler {
             let alarm = tokio::select! {
                 () = fired => true,
                 () = self.tools.automations.changed.notified() => false,
-                () = tokio::time::sleep(Duration::from_secs(30)), if self.watch_failed => false,
+                () = tokio::time::sleep(Duration::from_secs(30)), if self.retry => false,
             };
             if alarm {
                 // A fired alarm is armed again even when the next due is the same.
@@ -1375,5 +1452,153 @@ impl Scheduler {
             }
             self.pass();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory() -> PathBuf {
+        let path = std::env::temp_dir().join(format!("hg-automation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn open(base: &Path) -> Automations {
+        Automations::open(base, tokio::runtime::Handle::current()).unwrap()
+    }
+
+    fn call(automations: &Automations, call: Value) -> Result<Value, ToolError> {
+        automations.call(serde_json::from_value(call).unwrap())
+    }
+
+    fn create(name: &str) -> Value {
+        json!({"action": "save", "input": {
+            "name": name,
+            "enabled": false,
+            "trigger": {"type": "interval", "every_ms": 3_600_000},
+            "action": {"type": "delay", "duration_ms": 1},
+        }})
+    }
+
+    fn names(automations: &Automations) -> Vec<String> {
+        let listed = call(automations, json!({"action": "list", "input": {}})).unwrap();
+        let mut names = listed["automations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|automation| automation["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    fn boot_id() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap().trim().to_owned()
+    }
+
+    fn uuid() -> crate::id::UuidV4 {
+        crate::id::UuidV4::parse(uuid::Uuid::new_v4().hyphenated().to_string()).unwrap()
+    }
+
+    fn settled(automation_id: &str, ended_at: DateTime<Utc>) -> Execution {
+        Execution {
+            automation_id: automation_id.to_owned(),
+            summary: AutomationExecutionSummary {
+                execution_id: uuid(),
+                task_id: uuid(),
+                state: AutomationExecutionState::Completed,
+                triggered_at: format_instant(ended_at),
+                started_at: None,
+                ended_at: Some(format_instant(ended_at)),
+                error_code: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_that_cannot_be_written_is_refused_and_not_kept() {
+        let base = directory();
+        let automations = open(&base);
+        call(&automations, create("kept")).unwrap();
+        // A rename onto a directory that is not empty fails, even as root.
+        let file = base.join(super::super::AUTOMATIONS_FILE);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("blocked")).unwrap();
+        let error = call(&automations, create("lost")).unwrap_err();
+        assert_eq!(error.code, ErrorCode::IoError);
+        assert_eq!(names(&automations), ["kept"]);
+        std::fs::remove_dir_all(&file).unwrap();
+        call(&automations, create("later")).unwrap();
+        drop(automations);
+        assert_eq!(names(&open(&base)), ["kept", "later"]);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_within_the_boot_of_0_1_does_not_publish_ready_again() {
+        for (boot, first_in_boot, generation) in [(boot_id(), false, 7), (uuid().as_str().to_owned(), true, 8)] {
+            let base = directory();
+            std::fs::write(base.join("runtime-state.json"), r#"{"automations": [], "tasks": []}"#).unwrap();
+            std::fs::write(
+                base.join("runtime-live.json"),
+                json!({"boot_id": boot, "host_generation": 7, "pid": 1}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                base.join("runtime-owner.json"),
+                json!({"schema_version": 1, "host_generation": 7}).to_string(),
+            )
+            .unwrap();
+            let automations = open(&base);
+            assert_eq!(automations.first_in_boot, first_in_boot);
+            assert_eq!(automations.host_generation(), generation);
+            for legacy in ["runtime-state.json", "runtime-live.json", "runtime-owner.json"] {
+                assert!(!base.join(legacy).exists(), "{legacy} is left");
+            }
+            drop(automations);
+            assert!(!open(&base).first_in_boot);
+            std::fs::remove_dir_all(base).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_0_1_record_keeps_the_legacy_files() {
+        let base = directory();
+        std::fs::write(base.join("runtime-state.json"), r#"{"automations": []}"#).unwrap();
+        std::fs::write(base.join("runtime-live.json"), "{").unwrap();
+        assert!(Automations::open(&base, tokio::runtime::Handle::current()).is_err());
+        assert!(base.join("runtime-state.json").exists());
+        assert!(!base.join(super::super::AUTOMATIONS_FILE).exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn settled_runs_keep_seven_days_and_the_newest_two_hundred() {
+        let now = Utc::now();
+        let mut store = Store::default();
+        store.automation_executions.push(settled("a", now - TimeDelta::days(7)));
+        store.automation_executions.push(settled("a", now - TimeDelta::days(6)));
+        let mut running = settled("a", now - TimeDelta::days(30));
+        running.summary.state = AutomationExecutionState::Running;
+        running.summary.ended_at = None;
+        store.automation_executions.push(running);
+        for minute in 0..250 {
+            let automation = if minute % 2 == 0 { "b" } else { "c" };
+            store
+                .automation_executions
+                .push(settled(automation, now - TimeDelta::minutes(minute)));
+        }
+        prune_history(&mut store, now);
+        let executions = &store.automation_executions;
+        assert_eq!(executions.len(), 201);
+        assert!(executions.iter().any(|execution| !terminal(execution.summary.state)));
+        let oldest = executions
+            .iter()
+            .filter_map(|execution| execution.summary.ended_at.as_deref())
+            .min()
+            .unwrap();
+        assert_eq!(oldest, format_instant(now - TimeDelta::minutes(199)));
     }
 }
