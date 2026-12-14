@@ -25,6 +25,7 @@ import {
   RefreshIcon,
   ShareIcon,
 } from "./Icons.tsx";
+import { Collapse } from "./Collapse.tsx";
 import { SessionThumbnail, UserBubble } from "./UserBubble.tsx";
 
 function prettyJson(value: JsonValue): string {
@@ -109,7 +110,7 @@ const ThinkingView = memo(function ThinkingView({
           <ExpandMoreIcon size={16} />
         </span>
       </button>
-      {open ? (
+      <Collapse open={open}>
         <div className="thinking-body-wrap">
           <span className="thinking-dot">
             <span className={clsx("thinking-dot-inner", !item.live && "inactive")} />
@@ -125,7 +126,7 @@ const ThinkingView = memo(function ThinkingView({
             />
           </div>
         </div>
-      ) : null}
+      </Collapse>
     </div>
   );
 });
@@ -286,7 +287,7 @@ const ToolView = memo(function ToolView({
           </button>
         ) : null}
       </div>
-      {open ? (
+      <Collapse open={open}>
         <div className="tool-details">
           <CopyCodeBox
             label={strings.arguments}
@@ -338,7 +339,7 @@ const ToolView = memo(function ToolView({
             </>
           ) : null}
         </div>
-      ) : null}
+      </Collapse>
     </div>
   );
 });
@@ -586,7 +587,7 @@ const FoldedView = memo(function FoldedView({
           <ExpandMoreIcon size={16} />
         </span>
       </button>
-      {open ? (
+      <Collapse open={open}>
         <div className="folded-children">
           {item.items.map((child) => (
             <ChatItemRow
@@ -605,7 +606,7 @@ const FoldedView = memo(function FoldedView({
             />
           ))}
         </div>
-      ) : null}
+      </Collapse>
     </div>
   );
 });

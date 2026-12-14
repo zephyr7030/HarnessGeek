@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import { ArrowDownwardIcon } from "./components/Icons.tsx";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -22,10 +23,14 @@ import {
   deriveActivity,
   deriveRecordedView,
   deriveTransientItems,
+  enteringKeys,
   recordedItems,
   sessionRunning,
   type ChatViewItem,
 } from "./view.ts";
+
+/** Longer than the row entrance (--hg-motion-medium), so the transition always plays out. */
+const ROW_ENTER_WINDOW_MS = 400;
 
 function applyStyleVars(style: StylePayload | null): void {
   if (!style || typeof document === "undefined") return;
@@ -150,7 +155,31 @@ export function App() {
       onUpdate={snapToBottom}
     />
   ), [generation, sessionId, imageRevision, running, editEnabled, recorded.turnEndKeys, taskOutputs, strings, snapToBottom]);
-  const historyRows = useMemo(() => history.map(renderRow), [history, renderRow]);
+  const transient = deriveTransientItems(state);
+  // Rows added at the end keep their entering class for the length of the transition, so a row
+  // re-rendered by streaming meanwhile does not cut it short.
+  const scope = `${generation}:${sessionId ?? ""}`;
+  const allKeys = [...history, ...transient].map((item) => item.key);
+  const motionRef = useRef({ scope, seen: new Set(allKeys), until: new Map<string, number>() });
+  const now = performance.now();
+  if (motionRef.current.scope !== scope) {
+    motionRef.current = { scope, seen: new Set(allKeys), until: new Map() };
+  } else {
+    for (const key of enteringKeys(allKeys, motionRef.current.seen)) motionRef.current.until.set(key, now + ROW_ENTER_WINDOW_MS);
+    for (const key of allKeys) motionRef.current.seen.add(key);
+  }
+  const entering = allKeys.filter((key) => (motionRef.current.until.get(key) ?? 0) > now);
+  const enteringSignature = entering.join("\n");
+  const enteringSet = useMemo(() => new Set(enteringSignature ? enteringSignature.split("\n") : []), [enteringSignature]);
+  const wrapRow = useCallback(
+    (item: ChatViewItem) => (
+      <div key={`${generation}:${item.key}`} className={clsx("row", enteringSet.has(item.key) && "row-enter")}>
+        {renderRow(item)}
+      </div>
+    ),
+    [generation, renderRow, enteringSet],
+  );
+  const historyRows = useMemo(() => history.map(wrapRow), [history, wrapRow]);
 
   const maybePrefetchOlder = useCallback(
     (el: HTMLDivElement) => {
@@ -283,16 +312,17 @@ export function App() {
           ) : null}
 
           {historyRows}
-          {deriveTransientItems(state).map(renderRow)}
+          {transient.map(wrapRow)}
 
           {activity ? <ActivityRow label={activity.label} waitingDots={activity.waitingDots} /> : null}
         </div>
-        {showJumpToBottom ? (
-          <div className="jump-bottom-anchor">
-            <button
+        <div className={clsx("jump-bottom-anchor", showJumpToBottom && "shown")}>
+          <button
               type="button"
               className="jump-bottom-fab"
               aria-label={strings.latestMessage}
+              aria-hidden={!showJumpToBottom}
+              tabIndex={showJumpToBottom ? 0 : -1}
               onClick={() => {
                 const el = scrollRef.current;
                 if (!el) return;
@@ -303,8 +333,7 @@ export function App() {
             >
               <ArrowDownwardIcon size={20} />
             </button>
-          </div>
-        ) : null}
+        </div>
       </div>
     </div>
   );

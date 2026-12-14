@@ -580,3 +580,12 @@ export function deriveActivity(
   if (activeTool) return null;
   return { label: strings.waitingModel, waitingDots: true };
 }
+
+/**
+ * The keys of rows added at the end of the conversation since `seen`: they enter with a transition
+ * (ui.md §1). Rows loaded above the ones already seen, such as an older page, do not.
+ */
+export function enteringKeys(keys: readonly string[], seen: ReadonlySet<string>): string[] {
+  const lastSeen = keys.reduce((last, key, index) => (seen.has(key) ? index : last), -1);
+  return keys.filter((key, index) => index > lastSeen && !seen.has(key));
+}

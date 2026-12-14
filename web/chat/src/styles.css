@@ -1,5 +1,12 @@
 /* Waiting dots animation adapted from deepseek-ai/chat-demo@cdf9617 (MIT License). */
 :root {
+  /* Motion (ui.md §1); the same values as the App's Motion object. */
+  --hg-motion-short: 150ms;
+  --hg-motion-medium: 250ms;
+  --hg-motion-long: 350ms;
+  --hg-ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --hg-ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --hg-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   color-scheme: light dark;
   --hg-background: #f9f9ff;
   --hg-on-background: #1a1b20;
@@ -95,9 +102,21 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  pointer-events: auto;
+  pointer-events: none;
   font-size: 18px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+  opacity: 0;
+  scale: 0.8;
+  transition:
+    opacity var(--hg-motion-short) var(--hg-ease-exit),
+    scale var(--hg-motion-short) var(--hg-ease-exit);
+}
+
+.jump-bottom-anchor.shown .jump-bottom-fab {
+  pointer-events: auto;
+  opacity: 1;
+  scale: 1;
+  transition-timing-function: var(--hg-ease-enter);
 }
 
 .load-older-btn {
@@ -220,8 +239,60 @@ body,
   display: inline-flex;
 }
 
+/* A control changing state (pressed, chosen, answered) changes smoothly. */
+button {
+  transition:
+    background-color var(--hg-motion-short) var(--hg-ease-standard),
+    color var(--hg-motion-short) var(--hg-ease-standard),
+    opacity var(--hg-motion-short) var(--hg-ease-standard);
+}
+
+.chevron {
+  transition: transform var(--hg-motion-medium) var(--hg-ease-standard);
+}
+
 .chevron.closed {
   transform: rotate(-90deg);
+}
+
+/* Collapse.tsx: the row track grows from 0fr to 1fr, so the height follows the content. A block
+   inserted open starts from closed, unless it was open when the page first drew it. */
+.collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--hg-motion-medium) var(--hg-ease-standard),
+    opacity var(--hg-motion-short) var(--hg-ease-standard);
+}
+
+@starting-style {
+  .collapse:not(.instant) {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+.collapse.closing {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* A row added at the end of the conversation fades in and rises a little. */
+.row-enter {
+  animation: hg-row-enter var(--hg-motion-medium) var(--hg-ease-enter) both;
+}
+
+@keyframes hg-row-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
 }
 
 .ask-mark {
@@ -754,7 +825,14 @@ body,
   user-select: none;
 }
 
-/* The phone's animations are off (bridge style reduced_motion): endless motion stands still. */
+/* The phone's animations are off (bridge style reduced_motion): transitions finish at once and
+   endless motion stands still. */
+body.reduce-motion {
+  --hg-motion-short: 0ms;
+  --hg-motion-medium: 0ms;
+  --hg-motion-long: 0ms;
+}
+
 .reduce-motion .thinking-shimmer,
 .reduce-motion .spinner,
 .reduce-motion .waiting-dot {

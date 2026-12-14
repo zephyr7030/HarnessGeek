@@ -14,6 +14,7 @@ import {
   deriveChatView,
   deriveRecordedView,
   deriveTransientItems,
+  enteringKeys,
   isImageAttachment,
   recordedItems,
   toolSummary,
@@ -486,5 +487,17 @@ describe("page strings from the App", () => {
     assert.equal(en.causeText("quota"), "Out of quota");
     assert.equal(en.causeText("other"), "The model request failed");
     assert.equal(en.causeText(null), "The model request failed");
+  });
+});
+
+describe("row entrance", () => {
+  it("animates only rows added after the last row already seen", () => {
+    const seen = new Set(["u1", "r2"]);
+    assert.deepEqual(enteringKeys(["u1", "r2", "u3", "t4"], seen), ["u3", "t4"]);
+    // An older page loads above: nothing enters.
+    assert.deepEqual(enteringKeys(["u0", "r0", "u1", "r2"], seen), []);
+    // A fold that replaces seen rows before the newest seen row does not enter either.
+    assert.deepEqual(enteringKeys(["u1", "ft5", "r2"], seen), []);
+    assert.deepEqual(enteringKeys(["u1", "r2"], new Set()), ["u1", "r2"]);
   });
 });
