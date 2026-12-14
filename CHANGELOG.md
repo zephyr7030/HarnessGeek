@@ -1,5 +1,49 @@
 # Changelog / 更新日志
 
+## 0.2.1 — quicker screen work, smoother motion / 屏幕操作更快，动效更顺
+
+### English
+
+**New**
+- The agent reads a screen as one short line per control it can name or act on, and taps a control by its number. Controls scrolled out of view are left out. On the test phone a calculator task took 9 model rounds instead of 20.
+- A screenshot comes only when the controls say little about the screen: a Settings task sent none instead of eight.
+- Several screen actions can go in one reply (the keys of a keypad, for example); they run in order and stop at the first that fails.
+
+**Changed**
+- Motion follows one system across the app: pages, panels, rows and buttons share the same timings and curves, and a swipe you let go of finishes at the speed of your finger. Expanding rows, new rows and the jump-to-latest button animate.
+- A long command output is kept whole in a file, up to 64 MiB per stream, and the result shows its real beginning and end. The command option `max_output_bytes` is gone; automations that set it keep working.
+- Stopping a turn no longer starts another one. Messages you sent during the turn that it had not taken yet stay in the conversation and reach the model with your next message.
+
+**Fixed**
+- A download that may not overwrite no longer replaces a file that appeared while it ran, and an exact edit no longer overwrites a change made to the file after it was read.
+- Stopping an automation also stops the command or download it was waiting for. An automation's element step stops promptly when cancelled or out of time, and types only into the app it looked at.
+- A reply regenerated with another model keeps that model when you answer its question or retry.
+- A summary cut off by the model's output limit no longer replaces the conversation, and one very long message no longer makes a summary request too large.
+- Editing is offered only for messages that can be edited.
+- Settings → Run shows the runtime cache, screenshots taken by tools are removed after a day, and clearing attachments also removes uploads the app gave up.
+- After an in-app update the backend's wake lock is released, so the phone can sleep.
+
+### 简体中文
+
+**新增**
+- 智能体读屏幕时，每个能指名或操作的控件只占一行，点按时直接用控件编号；滚出屏幕的控件不再列出。在测试机上，一个计算器任务从 20 轮模型请求降到 9 轮。
+- 只有控件说明不了屏幕时才附截图：一个设置任务从 8 张截图降到 0 张。
+- 一个回复里可以连发多个屏幕操作（例如依次按键盘上的键），按顺序执行，遇到失败就停。
+
+**改进**
+- 全 App 使用同一套动效：页面、面板、列表行、按钮的时长和曲线一致，松手后的滑动按手指速度收尾；展开的行、新出现的行和「回到最新」按钮都有过渡。
+- 命令的长输出完整保存到文件（每个流最多 64MiB），结果里给出真正的开头和结尾。去掉了命令参数 `max_output_bytes`，设置过它的自动化照常运行。
+- 停止一轮不会再开始新的一轮：这一轮里发出、还没被取走的消息留在对话里，随下一条消息一起交给模型。
+
+**修复**
+- 不允许覆盖的下载，不再覆盖下载期间新出现的文件；精确编辑不再覆盖读取之后别处对文件的修改。
+- 停止自动化时，它正在等待的命令或下载也一起停止；自动化的元素查找步骤被取消或超时后及时停下，输入文字只会进入它看到的那个应用。
+- 换模型重新生成的回复，在回答提问或重试时继续使用新模型。
+- 因模型输出上限被截断的摘要不再替换对话；单条很长的消息不再让摘要请求过大。
+- 只有能编辑的消息才提供编辑。
+- 「设置 → 运行」能显示运行缓存的占用；工具截的图一天后删除；清理附件时一并清掉 App 放弃的上传。
+- 应用内更新后会释放后台的唤醒锁，手机可以正常休眠。
+
 ## 0.2.0 — a leaner backend / 更精简的后台
 
 ### English
