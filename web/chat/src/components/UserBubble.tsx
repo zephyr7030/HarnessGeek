@@ -45,7 +45,7 @@ export const UserBubble = memo(function UserBubble({
   editEnabled: boolean;
   strings: ChatStrings;
 }) {
-  const canEdit = editEnabled && !item.automated && !item.pending;
+  const canEdit = editEnabled && item.editable;
   const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
 
   const clearPress = () => {

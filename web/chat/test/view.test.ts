@@ -396,6 +396,9 @@ describe("chat view derivation", () => {
       ["r2", "c3"],
     );
     assert.equal((view.items[4] as UserItem).awaiting, false);
+    // Only what the user sent opens a turn they can edit; an interjection does not.
+    assert.equal((view.items[0] as UserItem).editable, true);
+    assert.equal((view.items[4] as UserItem).editable, false);
 
     // Page displays the pending list provided by App and clears it when App updates pending
     let pendingState = buildSessionState([user(1, "go")], "running");

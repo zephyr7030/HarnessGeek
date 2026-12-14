@@ -22,6 +22,8 @@ export interface UserItem {
   text: string;
   attachments: string[];
   automated: boolean;
+  /** Only a message the user sent themselves opens a turn the backend lets them edit. */
+  editable: boolean;
   awaiting: boolean;
   pending: boolean;
 }
@@ -375,6 +377,7 @@ export function deriveRecordedView(
             text: body.text,
             attachments: body.attachments ?? [],
             automated: body.source === "automation",
+            editable: body.source === "user",
             awaiting,
             pending: false,
           });
@@ -534,6 +537,7 @@ export function deriveTransientItems(
       text: msg.text,
       attachments: msg.attachments,
       automated: false,
+      editable: false,
       awaiting: msg.interjection,
       pending: true,
     });
