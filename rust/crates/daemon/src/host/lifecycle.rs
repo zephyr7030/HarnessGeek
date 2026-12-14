@@ -356,15 +356,15 @@ impl Daemon {
                 Some(now + FILE_EXPIRY_RETRY)
             }
         };
-        next_screenshot.into_iter().chain(self.remove_expired_outputs()).min()
+        next_screenshot.into_iter().chain(self.remove_expired_files()).min()
     }
 
-    fn remove_expired_outputs(&self) -> Option<SystemTime> {
+    fn remove_expired_files(&self) -> Option<SystemTime> {
         let now = SystemTime::now();
-        match tools::artifacts::expire_outputs(&self.base, now) {
+        match tools::artifacts::expire_files(&self.base, now) {
             Ok(next) => next,
             Err(error) => {
-                eprintln!("harnessgeekd: cannot expire output files: {error}");
+                eprintln!("harnessgeekd: cannot expire output files and artifacts: {error}");
                 Some(now + FILE_EXPIRY_RETRY)
             }
         }
@@ -434,7 +434,7 @@ impl Daemon {
         let expiry_ms = expiry
             .and_then(|due| crate::timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL))
             .into_iter()
-            .chain(self.remove_expired_outputs().and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))))
+            .chain(self.remove_expired_files().and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))))
             .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();

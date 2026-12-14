@@ -107,8 +107,19 @@ pub(super) fn outputs(base: &Path) -> PathBuf {
     base.join("tmp/outputs")
 }
 
-pub(crate) fn expire_outputs(base: &Path, now: SystemTime) -> Result<Option<SystemTime>, ToolError> {
-    let directory = outputs(base);
+/// Removes the output files and artifacts a day old; when the next one is due.
+pub(crate) fn expire_files(base: &Path, now: SystemTime) -> Result<Option<SystemTime>, ToolError> {
+    let outputs = expire(base, outputs(base), is_managed_file_name, now)?;
+    let artifacts = expire(base, directory(base), is_artifact_name, now)?;
+    Ok(outputs.into_iter().chain(artifacts).min())
+}
+
+fn expire(
+    base: &Path,
+    directory: PathBuf,
+    managed: fn(&str) -> bool,
+    now: SystemTime,
+) -> Result<Option<SystemTime>, ToolError> {
     for dir in [base.join("tmp"), directory.clone()] {
         match check_directory(&dir) {
             Ok(()) => {}
@@ -120,7 +131,7 @@ pub(crate) fn expire_outputs(base: &Path, now: SystemTime) -> Result<Option<Syst
     for entry in fs::read_dir(&directory).map_err(output_error)? {
         let entry = entry.map_err(output_error)?;
         let name = entry.file_name();
-        if !name.to_str().is_some_and(is_managed_file_name) {
+        if !name.to_str().is_some_and(managed) {
             continue;
         }
         match entry.file_type() {
@@ -156,6 +167,17 @@ fn is_managed_file_name(name: &str) -> bool {
     })
 }
 
+/// `<kind>-<id>.<extension>`, or `.<kind>-<id>.part` while it is written.
+fn is_artifact_name(name: &str) -> bool {
+    let name = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".part"))
+        .map_or_else(|| name.rsplit_once('.').map(|(stem, _)| stem), Some);
+    name.and_then(|name| name.split_once('-')).is_some_and(|(kind, id)| {
+        !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase()) && UuidV4::parse(id).is_ok()
+    })
+}
+
 fn check_directory(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.is_dir() {
         Ok(())
@@ -171,4 +193,33 @@ fn output_error(error: io::Error) -> ToolError {
         _ => ErrorCode::IoError,
     };
     ToolError::os(code, "output file I/O failed", &error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn artifacts_and_output_files_expire_after_a_day() {
+        let base = std::env::temp_dir().join(format!("harnessgeek-artifacts-{}", uuid::Uuid::new_v4().simple()));
+        let reference = publish(&base, "screenshot", "jpg", b"image").unwrap();
+        fs::create_dir_all(outputs(&base)).unwrap();
+        let output = outputs(&base).join(format!("{}.stdout", uuid::Uuid::new_v4().hyphenated()));
+        fs::write(&output, b"out").unwrap();
+        let left = directory(&base).join(".screenshot-8f1e2c3a-1b2c-4d5e-8f90-a1b2c3d4e5f6.part");
+        fs::write(&left, b"half").unwrap();
+        let foreign = directory(&base).join("notes.txt");
+        fs::write(&foreign, b"kept").unwrap();
+
+        let now = SystemTime::now();
+        let due = expire_files(&base, now).unwrap().expect("files are due later");
+        assert!(due > now && due <= now + TTL);
+        assert!(read(&base, &reference).is_ok());
+
+        assert_eq!(expire_files(&base, now + TTL + Duration::from_secs(60)).unwrap(), None);
+        assert!(read(&base, &reference).is_err());
+        assert!(!output.exists() && !left.exists());
+        assert!(foreign.exists(), "a file it did not write is left alone");
+        fs::remove_dir_all(base).unwrap();
+    }
 }

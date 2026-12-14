@@ -185,7 +185,7 @@ impl Agent {
             conversations.files += 1;
             conversations.bytes += files_in(&directory).map(|(_, size)| size).sum::<u64>();
         }
-        let cache = tree_usage(&self.base.join("artifacts"));
+        let cache = tree_usage(&self.base.join("tmp"));
         Ok(json!({
             "screenshots": screenshots,
             "attachments": attachments,
