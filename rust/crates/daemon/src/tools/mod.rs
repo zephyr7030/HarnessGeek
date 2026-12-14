@@ -1,4 +1,4 @@
-//! Tool calls, run directly on this root host (architecture.md §13).
+//! Tool calls, run directly on this root host (architecture.md §3.1).
 
 #[cfg(unix)]
 mod android;

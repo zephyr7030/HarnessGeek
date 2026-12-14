@@ -1,4 +1,4 @@
-"""Counts product code lines by the 0.2.0 rule (docs/architecture.md §13.1).
+"""Counts product code lines by the 0.2.0 rule (docs/architecture.md §3).
 
 Usage: python tools/count-lines.py [<git revision>] [--files]
 Without a revision it counts the working tree's tracked files.
