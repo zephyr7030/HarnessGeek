@@ -243,15 +243,26 @@ async fn ask(model: &dyn Model, session_id: &str, text: &str) -> Result<String, 
     Ok(completion.text)
 }
 
+/// Parts of at most `part_tokens` (by [estimate]), cut between paragraphs, and inside a
+/// paragraph that alone is longer, at a character boundary.
 fn split(text: &str, part_tokens: u64) -> Vec<String> {
     let limit = (part_tokens * 3).max(3_000) as usize;
     let mut parts = vec![String::new()];
-    for block in text.split_inclusive("\n\n") {
-        let current = parts.last_mut().expect("parts is never empty");
-        if !current.is_empty() && current.len() + block.len() > limit {
-            parts.push(String::new());
+    for paragraph in text.split_inclusive("\n\n") {
+        let mut rest = paragraph;
+        while !rest.is_empty() {
+            let current = parts.last_mut().expect("parts is never empty");
+            if !current.is_empty() && current.len() + rest.len() > limit {
+                parts.push(String::new());
+                continue;
+            }
+            let mut end = rest.len().min(limit);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            current.push_str(&rest[..end]);
+            rest = &rest[end..];
         }
-        parts.last_mut().expect("parts is never empty").push_str(block);
     }
     parts
 }
@@ -387,6 +398,15 @@ mod tests {
         let text = "a".repeat(2_000) + "\n\n" + &"b".repeat(2_000) + "\n\n";
         assert_eq!(split(&text, 1_000).len(), 2);
         assert_eq!(split(&text, 100_000).len(), 1);
+    }
+
+    #[test]
+    fn a_paragraph_longer_than_a_part_is_cut_at_character_boundaries() {
+        let text = "汉".repeat(5_000) + "\n\n" + "tail";
+        let parts = split(&text, 1_000);
+        assert!(parts.len() >= 5, "{}", parts.len());
+        assert!(parts.iter().all(|part| !part.is_empty() && part.len() <= 3_000));
+        assert_eq!(parts.concat(), text);
     }
 
     struct Cut;
