@@ -12,7 +12,7 @@ use crate::agent::{
 };
 use crate::error::ErrorCode;
 use crate::id::UuidV4;
-use crate::platform::visual_types::NodeBounds;
+use crate::tools::visual_types::NodeBounds;
 use crate::tools::{FRAME_LIMIT, PUBLIC_REQUEST_OVERHEAD, error::PublicError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

@@ -1,4 +1,6 @@
 use crate::id::UuidV4;
+/// A node's bounds as observations give them; the agent reads them through the tool, not the platform.
+pub use crate::platform::visual_types::NodeBounds;
 use crate::platform::visual_types::Region;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
