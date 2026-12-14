@@ -32,6 +32,14 @@ import {
 /** Longer than the row entrance (--hg-motion-medium), so the transition always plays out. */
 const ROW_ENTER_WINDOW_MS = 400;
 
+/** The rows a conversation has shown, and until when each row that entered keeps animating. */
+interface RowMotion {
+  scope: string;
+  history: readonly ChatViewItem[];
+  seen: Set<string>;
+  until: Map<string, number>;
+}
+
 function applyStyleVars(style: StylePayload | null): void {
   if (!style || typeof document === "undefined") return;
   const root = document.documentElement;
@@ -158,18 +166,26 @@ export function App() {
   const transient = deriveTransientItems(state);
   // Rows added at the end keep their entering class for the length of the transition, so a row
   // re-rendered by streaming meanwhile does not cut it short.
+  // History is looked through only when it changes; a streaming render brings live rows only,
+  // after the last history row, which has been seen.
   const scope = `${generation}:${sessionId ?? ""}`;
-  const allKeys = [...history, ...transient].map((item) => item.key);
-  const motionRef = useRef({ scope, seen: new Set(allKeys), until: new Map<string, number>() });
+  const transientKeys = transient.map((item) => item.key);
+  const motionRef = useRef<RowMotion | null>(null);
   const now = performance.now();
-  if (motionRef.current.scope !== scope) {
-    motionRef.current = { scope, seen: new Set(allKeys), until: new Map() };
+  let motion = motionRef.current;
+  if (motion === null || motion.scope !== scope) {
+    motion = { scope, history, seen: new Set([...history.map((item) => item.key), ...transientKeys]), until: new Map() };
+    motionRef.current = motion;
   } else {
-    for (const key of enteringKeys(allKeys, motionRef.current.seen)) motionRef.current.until.set(key, now + ROW_ENTER_WINDOW_MS);
-    for (const key of allKeys) motionRef.current.seen.add(key);
+    const keys = motion.history === history ? transientKeys : [...history.map((item) => item.key), ...transientKeys];
+    for (const key of enteringKeys(keys, motion.seen)) motion.until.set(key, now + ROW_ENTER_WINDOW_MS);
+    for (const key of keys) motion.seen.add(key);
+    motion.history = history;
   }
-  const entering = allKeys.filter((key) => (motionRef.current.until.get(key) ?? 0) > now);
-  const enteringSignature = entering.join("\n");
+  for (const [key, until] of motion.until) {
+    if (until <= now) motion.until.delete(key);
+  }
+  const enteringSignature = [...motion.until.keys()].join("\n");
   const enteringSet = useMemo(() => new Set(enteringSignature ? enteringSignature.split("\n") : []), [enteringSignature]);
   const wrapRow = useCallback(
     (item: ChatViewItem) => (
