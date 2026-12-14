@@ -241,3 +241,25 @@ async fn a_cancelled_run_cancels_the_task_it_waits_for() {
     }
     assert_eq!(f.tools.tasks.get(&child).unwrap()["state"], "cancelled");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_step_saved_with_an_output_limit_still_loads() {
+    let mut f = Fixture::new();
+    let id = save(
+        &f,
+        json!({"type": "interval", "every_ms": 3_600_000}),
+        json!({"type": "sequence", "children": [
+            {"type": "call", "tool": "command", "action": "run", "args": {"command": "true", "run_as": "root"}},
+        ]}),
+    );
+    // As 0.2.0 wrote it.
+    let path = f.base.join("automations.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let old = saved.replacen(r#""run_as":"root""#, r#""run_as":"root","max_output_bytes":65536"#, 1);
+    assert_ne!(old, saved);
+    std::fs::write(&path, old).unwrap();
+    f.reopen();
+    let automation = f.call("automation", "get", json!({"automation_id": id}));
+    assert_eq!(automation["automation"]["action"]["children"][0]["args"]["command"], "true");
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("max_output_bytes"));
+}

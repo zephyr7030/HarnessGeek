@@ -449,7 +449,7 @@
       }
     },
     "case": "command.run/object",
-    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, stdin: string, timeout_ms: integer}}",
     "tool": "command"
   },
   {
@@ -458,7 +458,7 @@
       "timeout_ms": "25"
     },
     "case": "command.run/flat",
-    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, stdin: string, timeout_ms: integer}}",
     "tool": "command"
   },
   {
@@ -467,7 +467,7 @@
       "input": "{\"timeout_ms\":\"25\"}"
     },
     "case": "command.run/string",
-    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.command\",\"reason\":\"missing required field `command`\"},\"operation\":\"command.run\",\"retryable\":false}\ncommand.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, stdin: string, timeout_ms: integer}}",
     "tool": "command"
   },
   {
@@ -476,7 +476,7 @@
       "input": false
     },
     "case": "command.run/boolean",
-    "error": "input must be a JSON object; command.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, max_output_bytes: integer, stdin: string, timeout_ms: integer}}",
+    "error": "input must be a JSON object; command.run input: {\"action\": \"run\", \"input\": {command: string (required), cwd: string, stdin: string, timeout_ms: integer}}",
     "tool": "command"
   },
   {

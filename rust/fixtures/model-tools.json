@@ -800,7 +800,7 @@
               "additionalProperties": false,
               "properties": {
                 "command": {
-                  "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+                  "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.\nOutput too long to show whole comes as its beginning and end, and all of it, up to 64 MiB\nper stream, is in the file at stdout_path or stderr_path; stdout_truncated and\nstderr_truncated mark output beyond that.",
                   "type": "string"
                 },
                 "cwd": {
@@ -809,14 +809,6 @@
                     "string",
                     "null"
                   ]
-                },
-                "max_output_bytes": {
-                  "default": 65536,
-                  "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
-                  "format": "uint64",
-                  "maximum": 1048576,
-                  "minimum": 1024,
-                  "type": "integer"
                 },
                 "stdin": {
                   "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",
@@ -2502,7 +2494,7 @@
         "additionalProperties": false,
         "properties": {
           "command": {
-            "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+            "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.\nOutput too long to show whole comes as its beginning and end, and all of it, up to 64 MiB\nper stream, is in the file at stdout_path or stderr_path; stdout_truncated and\nstderr_truncated mark output beyond that.",
             "type": "string"
           },
           "cwd": {
@@ -2511,14 +2503,6 @@
               "string",
               "null"
             ]
-          },
-          "max_output_bytes": {
-            "default": 65536,
-            "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
-            "format": "uint64",
-            "maximum": 1048576,
-            "minimum": 1024,
-            "type": "integer"
           },
           "stdin": {
             "description": "Text written to the command's standard input, at most 65536 bytes of UTF-8.",

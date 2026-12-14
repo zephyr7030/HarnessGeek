@@ -159,14 +159,41 @@ pub(crate) struct Automations {
     first_in_boot: bool,
 }
 
+/// A saved table. Command steps saved before 0.2.1 carry `max_output_bytes`, which output files
+/// replaced (owner, 2026-12-14); it is dropped as the table is read and goes with the next write.
+fn read_store(path: &Path) -> Result<Option<Store>, ToolError> {
+    fn drop_output_limit(value: &mut Value) {
+        match value {
+            Value::Object(object) => {
+                if object.get("tool").and_then(Value::as_str) == Some("command")
+                    && let Some(Value::Object(args)) = object.get_mut("args")
+                {
+                    args.remove("max_output_bytes");
+                }
+                object.values_mut().for_each(drop_output_limit);
+            }
+            Value::Array(items) => items.iter_mut().for_each(drop_output_limit),
+            _ => {}
+        }
+    }
+    let Some(mut value) = super::read_state::<Value>(path)? else {
+        return Ok(None);
+    };
+    drop_output_limit(&mut value);
+    serde_json::from_value(value).map(Some).map_err(|error| ToolError {
+        peer_reason: Some(format!("{}: {error}", path.display())),
+        ..ToolError::new(ErrorCode::IoError, super::STATE_CORRUPT)
+    })
+}
+
 impl Automations {
     /// The table in `base`, imported once from 0.1's `runtime-state.json`; runs the previous
     /// daemon left unfinished are interrupted.
     pub(crate) fn open(base: &Path, reactor: tokio::runtime::Handle) -> Result<Self, ToolError> {
         let path = base.join(super::AUTOMATIONS_FILE);
-        let legacy: Option<Store> = super::read_state(&base.join("runtime-state.json"))
+        let legacy: Option<Store> = read_store(&base.join("runtime-state.json"))
             .map_err(|error| ToolError { reason: "cannot import legacy automations", ..error })?;
-        let mut store: Store = match super::read_state(&path)? {
+        let mut store: Store = match read_store(&path)? {
             Some(store) => store,
             None => import(base, legacy.unwrap_or_default())?,
         };

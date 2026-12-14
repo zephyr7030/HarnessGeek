@@ -103,9 +103,6 @@ fn validate_command(input: &CommandRunInput) -> Result<(), ToolError> {
     if !(1000..=maximum_timeout).contains(&input.timeout_ms) {
         return Err(ToolError::invalid("command timeout is out of bounds"));
     }
-    if !(1024..=1_048_576).contains(&input.max_output_bytes) {
-        return Err(ToolError::invalid("command output limit is out of bounds"));
-    }
     Ok(())
 }
 

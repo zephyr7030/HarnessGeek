@@ -152,7 +152,7 @@ CALLS = {
         ("command.run", {"command": "exit 3", "run_as": "root"}),
         ("command.run", {"command": "cat; pwd", "run_as": "root", "stdin": "from stdin\n", "cwd": "/data/local/tmp"}),
         ("command.run", {"command": "sleep 5", "run_as": "root", "timeout_ms": 1000}),
-        ("command.run", {"command": "seq 1 2000", "run_as": "root", "max_output_bytes": 1024}),
+        ("command.run", {"command": "seq 1 400000", "run_as": "root"}),
         ("command.run", {"command": "(sleep 30; echo leaked > /data/local/tmp/hg-test/leak) & echo started", "run_as": "root"}),
         ("command.run", {"command": "id -u", "run_as": "shell"}),
         ("command.run", {"command": "", "run_as": "root"}),

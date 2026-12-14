@@ -1302,7 +1302,7 @@
           "default": false
         },
         "command": {
-          "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.",
+          "description": "The shell command, at most 32768 bytes of UTF-8. Every process it starts stays in its\nprocess group (setsid and setpgid fail with EPERM) and is stopped when the command exits,\ntimes out or is cancelled, background (`&`, `nohup`) ones included: nothing it starts\noutlives it.\nOutput too long to show whole comes as its beginning and end, and all of it, up to 64 MiB\nper stream, is in the file at stdout_path or stderr_path; stdout_truncated and\nstderr_truncated mark output beyond that.",
           "type": "string"
         },
         "cwd": {
@@ -1311,14 +1311,6 @@
             "string",
             "null"
           ]
-        },
-        "max_output_bytes": {
-          "description": "Maximum bytes collected per stream. Inspect stdout_truncated and stderr_truncated, and read the output files when paths are present.",
-          "type": "integer",
-          "format": "uint64",
-          "default": 65536,
-          "maximum": 1048576,
-          "minimum": 1024
         },
         "run_as": {
           "description": "Required execution identity. Choose app, shell or root according to the current capabilities; the result reports requested_run_as and actual_run_as.",

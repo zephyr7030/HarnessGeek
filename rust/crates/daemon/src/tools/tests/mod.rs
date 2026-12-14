@@ -2,6 +2,7 @@
 //! They need a Unix host; run them on the phone with `tools/device/run-tests.sh`.
 
 mod automation;
+mod command;
 mod filesystem;
 mod tasks;
 
