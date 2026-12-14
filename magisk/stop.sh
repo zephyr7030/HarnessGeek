@@ -1,5 +1,16 @@
-# Sourced by uninstall.sh and update.sh, with MODDIR set: stops one of this module's binaries,
-# matched by the executable it runs, and waits up to two seconds before killing it.
+# Sourced by uninstall.sh and update.sh, with MODDIR set.
+
+# Stops the supervisor, so that it cannot start the daemon again, then the daemon. A daemon
+# stopped by a signal leaves its kernel wake lock held, so it is released here.
+stop_backend() {
+    stop_module_binary harnessgeek-supervisor
+    stop_module_binary harnessgeekd
+    [ -w /sys/power/wake_unlock ] && printf 'harnessgeek_%s\n' "${MODDIR##*/}" > /sys/power/wake_unlock 2>/dev/null
+    return 0
+}
+
+# Stops one of this module's binaries, matched by the executable it runs, and waits up to two
+# seconds before killing it.
 stop_module_binary() {
     name="$1"
     target="$MODDIR/bin/$name"

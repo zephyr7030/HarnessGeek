@@ -46,8 +46,7 @@ rm -f "$ZIP"
 
 . "$MODDIR/stop.sh"
 STOPPED=1
-stop_module_binary harnessgeek-supervisor
-stop_module_binary harnessgeekd
+stop_backend
 
 # Each entry of the stage replaces this module's entry of that name; what the new version no
 # longer has goes. The root manager's own marks and the helper's run/ stay.
