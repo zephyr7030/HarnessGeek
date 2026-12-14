@@ -2,7 +2,6 @@ package com.harnessgeek.app
 
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -34,6 +33,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -53,8 +53,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 internal val ChatDrawerSwipeThreshold = 56.dp
-private const val DrawerSettleMillis = 240
-
 @Stable
 internal class ChatDrawerState(private val scope: CoroutineScope) {
     var reveal by mutableFloatStateOf(0f)
@@ -70,27 +68,29 @@ internal class ChatDrawerState(private val scope: CoroutineScope) {
         if (reveal > 0f) showing = true
     }
 
-    fun settle(open: Boolean): Job {
+    /** Opens or closes from where the drawer is, carrying on from [velocity] (reveal per second). */
+    fun settle(open: Boolean, velocity: Float = 0f): Job {
         animation?.cancel()
         pageDragging = false
         if (open) showing = true
         return scope.launch {
             val target = if (open) 1f else 0f
             if (reveal != target) {
-                animate(reveal, target, animationSpec = tween(DrawerSettleMillis)) { value, _ -> reveal = value }
+                val spec = if (velocity == 0f) Motion.enter<Float>(Motion.MEDIUM) else Motion.settle()
+                animate(reveal, target, velocity, spec) { value, _ -> reveal = value }
             }
             showing = open
         }.also { animation = it }
     }
 
-    fun swipeFromPage(swipe: ChatSwipe, widthPx: Float, threshold: Float) {
+    fun swipeFromPage(swipe: ChatSwipe, widthPx: Float, threshold: Float, fling: Float) {
         if (widthPx <= 0f) return
         when (swipe.phase) {
             ChatSwipePhase.Drag -> {
                 pageDragging = true
                 dragTo(swipe.distance / widthPx)
             }
-            ChatSwipePhase.Release -> settle(swipe.distance >= threshold)
+            ChatSwipePhase.Release -> settle(swipe.completes(threshold, fling), swipe.velocity / widthPx)
             ChatSwipePhase.Cancel -> cancelPageSwipe()
         }
     }
@@ -117,6 +117,7 @@ internal fun ChatDrawerHost(
     val density = LocalDensity.current
     val widthPx = with(density) { width.toPx() }
     val threshold = with(density) { ChatDrawerSwipeThreshold.toPx() }
+    val fling = with(density) { Motion.FlingVelocity.toPx() }
     val focusManager = LocalFocusManager.current
     val sheetFocus = remember { FocusRequester() }
     val closeDescription = stringResource(R.string.chat_close_history)
@@ -139,7 +140,7 @@ internal fun ChatDrawerHost(
             throw cancelled
         }
     }
-    val closeSwipe = Modifier.pointerInput(state, state.showing, widthPx, threshold) {
+    val closeSwipe = Modifier.pointerInput(state, state.showing, widthPx, threshold, fling) {
         if (!state.showing || widthPx <= 0f) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
@@ -150,12 +151,19 @@ internal fun ChatDrawerHost(
             drag.change.consume()
             val origin = state.reveal
             state.dragTo(origin + displacement / widthPx)
+            // A quick flick may move only once more: the speed counts from the touch.
+            val tracker = VelocityTracker()
+            tracker.addPosition(down.uptimeMillis, down.position)
+            tracker.addPosition(drag.change.uptimeMillis, drag.change.position)
             val finished = horizontalDrag(drag.change.id) { change ->
+                tracker.addPosition(change.uptimeMillis, change.position)
                 displacement += change.positionChange().x
                 change.consume()
                 state.dragTo(origin + displacement / widthPx)
             }
-            state.settle(!finished || displacement > -threshold)
+            // A close is a swipe to the left: its speed and distance count leftwards.
+            val close = ChatSwipe(ChatSwipeDirection.Left, ChatSwipePhase.Release, -displacement, -tracker.calculateVelocity().x)
+            state.settle(!finished || !close.completes(threshold, fling), -close.velocity / widthPx)
         }
     }
     Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = AbsoluteAlignment.TopLeft) {

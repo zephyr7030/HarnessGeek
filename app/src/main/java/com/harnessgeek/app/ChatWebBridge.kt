@@ -234,7 +234,8 @@ internal fun parseWebPageAction(rawJson: String): WebPageAction? {
             }
             val distance = (obj["distance_px"] as? JsonPrimitive)?.floatOrNull
                 ?.takeIf { it.isFinite() && it >= 0f } ?: return null
-            WebPageAction.NavigationSwipe(generation, ChatSwipe(direction, phase, distance))
+            val velocity = (obj["velocity_px_s"] as? JsonPrimitive)?.floatOrNull?.takeIf { it.isFinite() } ?: 0f
+            WebPageAction.NavigationSwipe(generation, ChatSwipe(direction, phase, distance, velocity))
         }
         else -> null
     }

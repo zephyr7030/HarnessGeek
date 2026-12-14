@@ -2,7 +2,6 @@ package com.harnessgeek.app
 
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -45,27 +44,28 @@ import kotlinx.serialization.Serializable
 @Serializable data class Diff(val seqs: List<Long>) : NavKey
 @Serializable data object MaintenanceRecovery : NavKey
 
-private const val PAGE_SLIDE_MILLIS = 300
-
-/** A child page slides in from the right over the page that stays beneath it. */
+/**
+ * A child page slides in from the right over its parent, which stays where it is: moving the
+ * conversation would move its WebView every frame (ui.md §1).
+ */
 private val PushTransition = ContentTransform(
-    targetContentEnter = slideInHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> width },
+    targetContentEnter = slideInHorizontally(Motion.enter(Motion.LONG)) { width -> width },
     // Fully opaque for the whole slide, so the parent stays visible beneath the incoming page.
-    initialContentExit = fadeOut(tween(PAGE_SLIDE_MILLIS), targetAlpha = 1f),
+    initialContentExit = fadeOut(Motion.enter(Motion.LONG), targetAlpha = 1f),
     targetContentZIndex = 1f,
 )
 
 /** Going back slides the child page out to the right, uncovering the page beneath. */
 private val PopTransition = ContentTransform(
     targetContentEnter = EnterTransition.None,
-    initialContentExit = slideOutHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> width },
+    initialContentExit = slideOutHorizontally(Motion.exit(Motion.LONG)) { width -> width },
     targetContentZIndex = -1f,
 )
 
 /** A back gesture from the right edge slides the page out to the left, the way the finger goes. */
 private val PopLeftTransition = ContentTransform(
     targetContentEnter = EnterTransition.None,
-    initialContentExit = slideOutHorizontally(tween(PAGE_SLIDE_MILLIS)) { width -> -width },
+    initialContentExit = slideOutHorizontally(Motion.exit(Motion.LONG)) { width -> -width },
     targetContentZIndex = -1f,
 )
 

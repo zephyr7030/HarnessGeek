@@ -88,6 +88,21 @@ class ChatWebBridgeTest {
         assertNull(parseWebPageAction(swipe.replace("12.5", "-1")))
         assertNull(parseWebPageAction(swipe.replace("12.5", "1e99")))
         assertNull(parseWebPageAction(swipe.replace("right", "up")))
+        val release = """{"type":"navigation_swipe","generation":4,"direction":"right","phase":"release","distance_px":30,"velocity_px_s":-900}"""
+        assertEquals(
+            WebPageAction.NavigationSwipe(4, ChatSwipe(ChatSwipeDirection.Right, ChatSwipePhase.Release, 30f, -900f)),
+            parseWebPageAction(release),
+        )
+    }
+
+    @Test
+    fun aFlingDecidesASwipeByItsDirectionAndOtherwiseTheDistanceDoes() {
+        fun released(distance: Float, velocity: Float) =
+            ChatSwipe(ChatSwipeDirection.Right, ChatSwipePhase.Release, distance, velocity).completes(threshold = 100f, fling = 1000f)
+        assertEquals(true, released(distance = 20f, velocity = 1500f))
+        assertEquals(false, released(distance = 300f, velocity = -1500f))
+        assertEquals(true, released(distance = 150f, velocity = 0f))
+        assertEquals(false, released(distance = 50f, velocity = 500f))
     }
 
     @Test

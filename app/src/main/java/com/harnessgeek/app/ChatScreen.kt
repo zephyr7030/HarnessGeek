@@ -1,5 +1,19 @@
 package com.harnessgeek.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.unit.IntOffset
 import android.provider.Settings
 import android.database.ContentObserver
 import android.os.Handler
@@ -50,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -308,7 +323,7 @@ fun ChatRoute(
                 openMenu = if (wide) null else ({ drawerState.settle(true) }),
                 onDrawerSwipe = { swipe ->
                     if (!wide) with(density) {
-                        drawerState.swipeFromPage(swipe, drawerWidth.toPx(), ChatDrawerSwipeThreshold.toPx())
+                        drawerState.swipeFromPage(swipe, drawerWidth.toPx(), ChatDrawerSwipeThreshold.toPx(), Motion.FlingVelocity.toPx())
                     }
                 },
                 openProviders = openProviders,
@@ -436,6 +451,7 @@ private fun ChatPage(
         var settlingSwipe by remember { mutableStateOf<Job?>(null) }
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
+        val fling = with(LocalDensity.current) { Motion.FlingVelocity.toPx() }
         // A conversation opened from the drawer fades in; one a swipe pulled in is in place already.
         val shown = remember { Animatable(1f) }
         var slid by remember { mutableStateOf(false) }
@@ -446,7 +462,7 @@ private fun ChatPage(
                 slid = false
             } else {
                 shown.snapTo(0f)
-                shown.animateTo(1f, tween(OPEN_FADE_MILLIS, easing = FastOutSlowInEasing))
+                shown.animateTo(1f, Motion.enter(Motion.MEDIUM))
             }
         }
         val alreadyNew = stringResource(R.string.chat_already_new)
@@ -463,15 +479,15 @@ private fun ChatPage(
             if (swipe.phase != ChatSwipePhase.Cancel) offset = -swipe.distance.coerceAtMost(limit)
             if (swipe.phase != ChatSwipePhase.Drag) {
                 settlingSwipe = scope.launch {
-                    val changed = swipe.phase == ChatSwipePhase.Release && swipe.distance >= threshold &&
+                    val changed = swipe.phase == ChatSwipePhase.Release && swipe.completes(threshold, fling) &&
                         viewModel.newChat(alreadyNew) {
-                            animate(offset, -width, animationSpec = tween(NEW_CHAT_SLIDE_MILLIS, easing = FastOutSlowInEasing)) { value, _ ->
+                            animate(offset, -width, -swipe.velocity, Motion.exit(Motion.LONG)) { value, _ ->
                                 offset = value
                             }
                             slid = true
                         }
                     if (!changed) {
-                        animate(offset, 0f) { value, _ -> offset = value }
+                        animate(offset, 0f, -swipe.velocity, Motion.settle()) { value, _ -> offset = value }
                     }
                 }
             }
@@ -495,13 +511,19 @@ private fun ChatPage(
                                 val sign = if (direction == ChatSwipeDirection.Right) 1f else -1f
                                 drag.change.consume()
                                 handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, total * sign))
+                                // A quick flick may move only once more: the speed counts from the touch.
+                                val tracker = VelocityTracker()
+                                tracker.addPosition(down.uptimeMillis, down.position)
+                                tracker.addPosition(drag.change.uptimeMillis, drag.change.position)
                                 val finished = horizontalDrag(drag.change.id) { change ->
+                                    tracker.addPosition(change.uptimeMillis, change.position)
                                     total += change.positionChange().x
                                     change.consume()
                                     handleSwipe(ChatSwipe(direction, ChatSwipePhase.Drag, (total * sign).coerceAtLeast(0f)))
                                 }
                                 val phase = if (finished) ChatSwipePhase.Release else ChatSwipePhase.Cancel
-                                handleSwipe(ChatSwipe(direction, phase, (total * sign).coerceAtLeast(0f)))
+                                val velocity = if (finished) tracker.calculateVelocity().x * sign else 0f
+                                handleSwipe(ChatSwipe(direction, phase, (total * sign).coerceAtLeast(0f), velocity))
                             }
                         },
                 ) {
@@ -571,14 +593,13 @@ private fun ChatPage(
             }
         }
     }
-    if (modelSheet) {
-        InWindowModelSheet(
-            state = state,
-            viewModel = viewModel,
-            keyboard = keyboard,
-            onDismiss = { setModelSheet(false) },
-        )
-    }
+    InWindowModelSheet(
+        visible = modelSheet,
+        state = state,
+        viewModel = viewModel,
+        keyboard = keyboard,
+        onDismiss = { setModelSheet(false) },
+    )
     }
     state.regeneratingSeq?.let { targetSeq ->
         val sheetState = rememberModalBottomSheetState()
@@ -787,7 +808,7 @@ private fun InputArea(
             measurer.measure(draft, textStyle, constraints = Constraints(maxWidth = restWidth)).lineCount <= 1)
     }
     val open = focused || refocus || editing != null || files.isNotEmpty() || !fitsOneRow
-    val progress = animateFloatAsState(if (open) 1f else 0f, tween(INPUT_MORPH_MILLIS, easing = FastOutSlowInEasing), label = "open")
+    val progress = animateFloatAsState(if (open) 1f else 0f, Motion.standard(Motion.MEDIUM), label = "open")
     // A tap anywhere on the input's band that no key takes opens the input, not only one on
     // the line of text.
     Column(
@@ -798,10 +819,17 @@ private fun InputArea(
             }
         },
     ) {
-        if (editing != null) {
-            // Back ends the edit instead of leaving the App.
-            BackHandler(onBack = endEdit)
-            EditBanner(editing, cancel = endEdit)
+        // Back ends the edit instead of leaving the App.
+        if (editing != null) BackHandler(onBack = endEdit)
+        // The banner shows the edit it was opened for while it closes.
+        var bannerEdit by remember { mutableStateOf(editing) }
+        if (editing != null && editing != bannerEdit) bannerEdit = editing
+        AnimatedVisibility(
+            visible = editing != null,
+            enter = expandVertically(Motion.enter(Motion.MEDIUM)) + fadeIn(Motion.enter(Motion.MEDIUM)),
+            exit = shrinkVertically(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit(Motion.MEDIUM)),
+        ) {
+            bannerEdit?.let { EditBanner(it, cancel = endEdit) }
         }
         InputBox {
             ComposerLayout(
@@ -864,16 +892,19 @@ private fun InputArea(
                 },
                 // During a run an empty input's key stops the run; with text it joins the run.
                 trailing = {
-                    if ((waiting || state.running && files.isEmpty()) && text.isBlank() && editing == null) {
-                        RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
-                    } else {
-                        RoundButton(
-                            Icons.Filled.ArrowUpward,
-                            stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
-                            enabled = canSend,
-                            filled = true,
-                            onClick = submit,
-                        )
+                    val stops = (waiting || state.running && files.isEmpty()) && text.isBlank() && editing == null
+                    Crossfade(stops, animationSpec = Motion.standard(Motion.SHORT), label = "send") { stop ->
+                        if (stop) {
+                            RoundButton(Icons.Filled.Stop, stringResource(R.string.chat_stop), filled = true, onClick = viewModel::stop)
+                        } else {
+                            RoundButton(
+                                Icons.Filled.ArrowUpward,
+                                stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
+                                enabled = canSend,
+                                filled = true,
+                                onClick = submit,
+                            )
+                        }
                     }
                 },
             )
@@ -895,74 +926,114 @@ private fun InputArea(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun InWindowModelSheet(
+    visible: Boolean,
     state: ChatState,
     viewModel: ChatViewModel,
     keyboard: KeyboardLift,
     onDismiss: () -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
-    Box(Modifier.fillMaxSize().pointerInput(Unit) {
+    // Composed while it slides out too; a sheet dragged down keeps its offset as it leaves.
+    val shown = remember { MutableTransitionState(false) }.apply { targetState = visible }
+    if (!shown.currentState && !shown.targetState) return
+    val drag = remember { Animatable(0f) }
+    LaunchedEffect(visible) { if (visible) drag.snapTo(0f) }
+    val scope = rememberCoroutineScope()
+    var sheetHeight by remember { mutableIntStateOf(0) }
+    val fling = with(LocalDensity.current) { Motion.FlingVelocity.toPx() }
+    BackHandler(enabled = visible, onBack = onDismiss)
+    Box(Modifier.fillMaxSize().pointerInput(visible) {
+        if (!visible) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             // List scrolling has priority. A drag the list did not take must cancel modal taps.
             awaitChatDragStart(down)?.change?.consume()
         }
     }) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-        )
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .keyboardPadding(keyboard)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 1.dp,
+        AnimatedVisibility(shown, enter = fadeIn(Motion.enter(Motion.MEDIUM)), exit = fadeOut(Motion.exit(Motion.MEDIUM))) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = visible,
+                        onClick = onDismiss,
+                    ),
+            )
+        }
+        AnimatedVisibility(
+            shown,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(Motion.enter(Motion.MEDIUM)) { it },
+            exit = slideOutVertically(Motion.exit(Motion.MEDIUM)) { it },
         ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    BottomSheetDefaults.DragHandle()
-                }
-                val recent = state.recentModels
-                val choose = { reference: String ->
-                    viewModel.chooseModel(reference)
-                    onDismiss()
-                }
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
-                        item { SheetHeader(stringResource(R.string.chat_agent)) }
-                        item {
-                            FlowRow(
-                                Modifier.padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                state.agents.forEach { agent ->
-                                    Pill(
-                                        label = agent.name,
-                                        selected = agent.name == state.agentName,
-                                        role = Role.RadioButton,
-                                        onClick = { viewModel.chooseAgent(agent.name) },
-                                    )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .keyboardPadding(keyboard)
+                    .onSizeChanged { sheetHeight = it.height }
+                    .offset { IntOffset(0, drag.value.roundToInt()) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 1.dp,
+            ) {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    // The handle pulls the sheet down; let go far or fast enough and it closes.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .draggable(
+                                state = rememberDraggableState { delta ->
+                                    scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) }
+                                },
+                                orientation = Orientation.Vertical,
+                                enabled = visible,
+                                onDragStopped = { velocity ->
+                                    if (velocity >= fling || drag.value > sheetHeight / 3f) {
+                                        onDismiss()
+                                    } else {
+                                        drag.animateTo(0f, Motion.settle(), velocity)
+                                    }
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        BottomSheetDefaults.DragHandle()
+                    }
+                    val recent = state.recentModels
+                    val choose = { reference: String ->
+                        viewModel.chooseModel(reference)
+                        onDismiss()
+                    }
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
+                            item { SheetHeader(stringResource(R.string.chat_agent)) }
+                            item {
+                                FlowRow(
+                                    Modifier.padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    state.agents.forEach { agent ->
+                                        Pill(
+                                            label = agent.name,
+                                            selected = agent.name == state.agentName,
+                                            role = Role.RadioButton,
+                                            onClick = { viewModel.chooseAgent(agent.name) },
+                                        )
+                                    }
                                 }
                             }
+                            if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
                         }
-                        if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
+                        modelChoices(state.providers, recent, state.modelRef, choose)
                     }
-                    modelChoices(state.providers, recent, state.modelRef, choose)
                 }
             }
         }
@@ -1169,12 +1240,8 @@ private fun AttachButton(enabled: Boolean, vision: Boolean, pickImage: () -> Uni
 }
 
 private val ATTACHMENTS_MAX_HEIGHT = 96.dp
-private const val INPUT_MORPH_MILLIS = 240
-private const val OPEN_FADE_MILLIS = 220
-private const val NEW_CHAT_SLIDE_MILLIS = 220
 /** A keyboard height change larger than this in one step, with no animation running, came without one. */
 private const val KEYBOARD_JUMP_PX = 160f
-private const val KEYBOARD_EASE_MILLIS = 220
 
 /**
  * How far the keyboard lifts the page above the navigation bar: the one source for everything
@@ -1234,7 +1301,7 @@ private fun rememberKeyboardLift(): KeyboardLift {
                     }
                     !instant && abs(raw - lift.eased.value) > KEYBOARD_JUMP_PX -> {
                         lift.hiddenTop = max(lift.hiddenTop, raw)
-                        lift.eased.animateTo(raw.toFloat(), tween(KEYBOARD_EASE_MILLIS, easing = FastOutSlowInEasing))
+                        lift.eased.animateTo(raw.toFloat(), Motion.standard(Motion.MEDIUM))
                         lift.hiddenTop = raw
                     }
                     else -> {
@@ -1566,7 +1633,7 @@ private fun SwipeSessionRow(
     val canCompact = session.state != "running" && session.state != "queued" && session.state != "waiting"
     LaunchedEffect(revealed, width, dragging) {
         if (!dragging) {
-            animate(offset, if (revealed) width else 0f) { value, _ -> offset = value }
+            animate(offset, if (revealed) width else 0f, animationSpec = Motion.settle()) { value, _ -> offset = value }
         }
     }
     Box(

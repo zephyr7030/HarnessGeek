@@ -13,7 +13,16 @@ internal data class ChatSwipe(
     val direction: ChatSwipeDirection,
     val phase: ChatSwipePhase,
     val distance: Float,
-)
+    /** On release: how fast the finger moved, per second, positive in the swipe's direction. */
+    val velocity: Float = 0f,
+) {
+    /** Whether a released swipe carries on: a decisive fling by its direction, otherwise past [threshold]. */
+    fun completes(threshold: Float, fling: Float): Boolean = when {
+        velocity >= fling -> true
+        velocity <= -fling -> false
+        else -> distance >= threshold
+    }
+}
 
 internal data class ChatDragStart(
     val change: PointerInputChange,

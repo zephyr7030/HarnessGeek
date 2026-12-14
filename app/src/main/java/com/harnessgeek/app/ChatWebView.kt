@@ -372,8 +372,12 @@ internal fun ChatWebView(
                                 is WebPageAction.OpenDiff -> viewModel.openDiff(action.generation, action.seq)
                                 is WebPageAction.OpenSummary -> viewModel.openSummary(action.generation, action.seq)
                                 is WebPageAction.NavigationSwipe -> if (action.generation == viewModel.state.value.view) {
-                                    val distance = action.swipe.distance * source.resources.displayMetrics.density
-                                    dispatchNavigationSwipe(action.swipe.copy(distance = distance.coerceAtMost(source.width.toFloat())))
+                                    // The page measures in CSS pixels; the host in device pixels.
+                                    val scale = source.resources.displayMetrics.density
+                                    val distance = action.swipe.distance * scale
+                                    dispatchNavigationSwipe(
+                                        action.swipe.copy(distance = distance.coerceAtMost(source.width.toFloat()), velocity = action.swipe.velocity * scale),
+                                    )
                                 }
                             }
                         }

@@ -189,6 +189,8 @@ export type NavigationSwipe = {
   direction: "left" | "right";
   phase: "drag" | "release" | "cancel";
   distance_px: number;
+  /** On release: how fast the finger moved over its last moments, per second, in the swipe's direction. */
+  velocity_px_s?: number;
 };
 
 export type PageMessage =
