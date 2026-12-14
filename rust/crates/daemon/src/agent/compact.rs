@@ -236,6 +236,10 @@ async fn ask(model: &dyn Model, session_id: &str, text: &str) -> Result<String, 
     if completion.text.trim().is_empty() {
         return Err("the summary came back empty".into());
     }
+    // A summary cut off at the output limit has lost its end; it must not replace the history.
+    if completion.stop == Some(crate::agent::provider::StopReason::MaxTokens) {
+        return Err("the summary was cut off at the model's output limit".into());
+    }
     Ok(completion.text)
 }
 
@@ -383,5 +387,33 @@ mod tests {
         let text = "a".repeat(2_000) + "\n\n" + &"b".repeat(2_000) + "\n\n";
         assert_eq!(split(&text, 1_000).len(), 2);
         assert_eq!(split(&text, 100_000).len(), 1);
+    }
+
+    struct Cut;
+
+    impl crate::agent::runner::Model for Cut {
+        fn complete<'a>(
+            &'a self,
+            _: crate::agent::provider::ChatRequest<'a>,
+            _: &'a mut (dyn FnMut(crate::agent::provider::StreamEvent<'_>) + Send),
+        ) -> crate::agent::runner::BoxFuture<
+            'a,
+            Result<crate::agent::provider::Completion, crate::agent::provider::ProviderError>,
+        > {
+            Box::pin(async {
+                Ok(crate::agent::provider::Completion {
+                    text: "User goals: half a summ".into(),
+                    stop: Some(crate::agent::provider::StopReason::MaxTokens),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn a_summary_cut_off_at_the_output_limit_is_refused() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let summary = runtime.block_on(summarize(&Cut, "s", "User: hello", 1_000));
+        assert!(summary.unwrap_err().contains("output limit"));
     }
 }
