@@ -1009,7 +1009,7 @@ fn interactions(observation: &Value, input: &AutomationElementInput) -> Option<V
     Some(match input.operation {
         ElementOperation::Text => vec![
             json!({"operation": "tap", "observation_id": observation_id, "x": x, "y": y}),
-            json!({"operation": "text", "text": input.text.clone().unwrap_or_default()}),
+            json!({"operation": "text", "observation_id": observation_id, "text": input.text.clone().unwrap_or_default()}),
         ],
         ElementOperation::LongPress => {
             vec![json!({"operation": "long_press", "observation_id": observation_id, "x": x, "y": y})]
