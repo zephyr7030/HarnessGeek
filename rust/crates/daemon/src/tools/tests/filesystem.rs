@@ -154,3 +154,20 @@ async fn pages_fit_a_frame_and_keep_character_boundaries() {
     }
     assert_eq!(restored, text);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_is_not_published_over_a_file_that_changed_after_it_was_read() {
+    use crate::tools::filesystem::{version, write_atomically};
+    let f = Fixture::new();
+    f.call("filesystem", "manage", json!({"operation": "mkdir", "parents": true, "target": f.path("")}));
+    f.call("filesystem", "write", json!({"mode": "create", "target": f.path("/x.txt"), "content": "read"}));
+    let path = f.base.join("files/x.txt");
+    let read = version(&std::fs::symlink_metadata(&path).unwrap());
+    std::fs::write(&path, "written by someone else").unwrap();
+    let refused = write_atomically(&path, b"edited", false, Some(read)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RevisionConflict);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "written by someone else");
+    let current = version(&std::fs::symlink_metadata(&path).unwrap());
+    write_atomically(&path, b"edited", false, Some(current)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+}

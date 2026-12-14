@@ -22,13 +22,25 @@ use std::{
     io::{Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// A read's result must fit one link frame with its envelope.
 const READ_BUDGET: usize = crate::tools::FRAME_LIMIT - 1_024;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// Serializes this daemon's publications over a path's current file, so the check that the file
+/// is still the one a write decided on and the publication itself never interleave with another.
+static PUBLICATIONS: Mutex<()> = Mutex::new(());
+
+/// What identifies one version of a file: the inode and its size and modification time.
+pub(super) fn version(metadata: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
+    (metadata.dev(), metadata.ino(), metadata.len(), metadata.mtime(), metadata.mtime_nsec())
+}
 
 /// `filesystem.inspect` of a content URI; only a document tree has entries.
 fn inspect_content(input: FilesystemInspectInput) -> Result<FilesystemInspectResult, ToolError> {
@@ -227,17 +239,23 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, T
 }
 
 pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, ToolError> {
-    let (target, bytes, create) = match input {
-        FilesystemWriteInput::Create { target, content, encoding } => (target, decode(&content, encoding)?, true),
-        FilesystemWriteInput::Replace { target, content, encoding } => (target, decode(&content, encoding)?, false),
+    let _one = PUBLICATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    let (target, bytes, create, read) = match input {
+        FilesystemWriteInput::Create { target, content, encoding } => (target, decode(&content, encoding)?, true, None),
+        FilesystemWriteInput::Replace { target, content, encoding } => {
+            (target, decode(&content, encoding)?, false, None)
+        }
         FilesystemWriteInput::Edit { target, replacements } => {
-            let original = fs::read_to_string(mutable(&target)?).map_err(fs_error)?;
+            let path = mutable(&target)?;
+            // The version the edit was computed from; publication refuses any other.
+            let read = metadata_no_follow(&path)?.as_ref().map(version);
+            let original = fs::read_to_string(&path).map_err(fs_error)?;
             let edited = replace(&original, &replacements)?;
-            (target, edited.into_bytes(), false)
+            (target, edited.into_bytes(), false, read)
         }
     };
     let path = mutable(&target)?;
-    write_atomically(&path, &bytes, create)?;
+    write_atomically(&path, &bytes, create, read)?;
     if fs::read(&path).map_err(fs_error)? != bytes {
         return Err(ToolError::new(ErrorCode::IoError, "filesystem.write postcondition failed"));
     }
@@ -285,9 +303,21 @@ fn replace(original: &str, replacements: &[Replacement]) -> Result<String, ToolE
 }
 
 /// Writes `bytes` to a sibling and renames it over `path`, keeping an existing file's owner,
-/// mode and SELinux label. `create` refuses an existing path; otherwise the path must exist.
-fn write_atomically(path: &Path, bytes: &[u8], create: bool) -> Result<(), ToolError> {
+/// mode and SELinux label. `create` refuses an existing path; otherwise the path must exist, and
+/// be at version `read` when one is given.
+pub(super) fn write_atomically(
+    path: &Path,
+    bytes: &[u8],
+    create: bool,
+    read: Option<(u64, u64, u64, i64, i64)>,
+) -> Result<(), ToolError> {
     let existing = metadata_no_follow(path)?;
+    if read.is_some() && existing.as_ref().map(version) != read {
+        return Err(ToolError::new(
+            ErrorCode::RevisionConflict,
+            "the file changed while it was being edited; read it again and redo the edit",
+        ));
+    }
     match (&existing, create) {
         (Some(_), true) => {
             return Err(ToolError::new(ErrorCode::AlreadyExists, "filesystem target already exists"));
@@ -689,7 +719,12 @@ pub(super) fn download(
                 .map_err(|_| ToolError::new(ErrorCode::InternalError, "cannot start the download"))?
                 .block_on(fetch(&input.url, input.timeout_ms, &temporary, control));
             let published = fetched.and_then(|(size, sha256)| {
+                let _one = PUBLICATIONS.lock().unwrap_or_else(PoisonError::into_inner);
                 let existing = metadata_no_follow(&destination)?;
+                // What arrived at the destination during the download is not overwritten unasked.
+                if existing.is_some() && !input.overwrite {
+                    return Err(ToolError::new(ErrorCode::AlreadyExists, "download destination already exists"));
+                }
                 if existing.as_ref().is_some_and(|existing| !existing.is_file()) {
                     return Err(ToolError::new(
                         ErrorCode::Unsupported,
