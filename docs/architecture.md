@@ -705,8 +705,8 @@ daemon/src/
   `tasks.json`（任务，`tools::tasks`）和 `automations.json`（自动化定义、执行记录、上次默认网络、开机 id，`tools::automation`）。
   早先写的「一份 `state.json`」作废：两者没有共同的事务，分开写不会产生两处各自更新的同一事实。
 - 0.1.x 迁移：首次启动时若有 `runtime-state.json`，自动化定义按现有导入逻辑迁入 `automations.json`（已实现）；导入写盘成功后删除
-  `runtime-state.json`、`runtime-state.lock`、`runtime-owner.json`、`runtime-live.json`、`runtime-live.lock`、`runtime-reset-intent.json`
-  和 `diagnostics/`。导入失败时保留旧文件、报错，不删。
+  `runtime-state.json`、`runtime-state.lock`、`runtime-owner.json`、`runtime-live.json`、`runtime-live.lock`、`runtime-reset-intent.json`、
+  `diagnostics/` 和 0.1.x 命令看护的 `execution-guards/`。导入失败时保留旧文件、报错，不删。
 - 「重置后台数据」（`reset_runtime_data`）：取消全部任务并等它们的进程组清理完，删除 `tasks.json`、`automations.json` 和 `tmp/`，
   再以空状态重新打开。会话、`config/`、用户智能体和 skill 不动。
 - 删除 App 的「滞留执行」闸门和 `stranded_executions`、`clear_stranded_executions`、`fault_files` 请求（所有者 2026-12-09 同意），

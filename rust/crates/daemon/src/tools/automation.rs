@@ -53,7 +53,9 @@ fn remove_legacy_state(base: &Path) -> Result<(), ToolError> {
     ] {
         super::remove_absent(std::fs::remove_file(base.join(file))).map_err(failed)?;
     }
-    super::remove_absent(std::fs::remove_dir_all(base.join("diagnostics"))).map_err(failed)?;
+    for directory in ["diagnostics", "execution-guards"] {
+        super::remove_absent(std::fs::remove_dir_all(base.join(directory))).map_err(failed)?;
+    }
     super::remove_absent(std::fs::remove_file(base.join("runtime-state.json"))).map_err(failed)?;
     common::sync_directory(base).map_err(failed)
 }
@@ -1356,6 +1358,7 @@ mod tests {
         for (boot, first_in_boot, generation) in [(boot_id(), false, 7), (uuid().as_str().to_owned(), true, 8)] {
             let base = directory();
             std::fs::write(base.join("runtime-state.json"), r#"{"automations": [], "tasks": []}"#).unwrap();
+            std::fs::create_dir_all(base.join("execution-guards/run")).unwrap();
             std::fs::write(
                 base.join("runtime-live.json"),
                 json!({"boot_id": boot, "host_generation": 7, "pid": 1}).to_string(),
@@ -1369,7 +1372,7 @@ mod tests {
             let automations = open(&base);
             assert_eq!(automations.first_in_boot, first_in_boot);
             assert_eq!(automations.host_generation(), generation);
-            for legacy in ["runtime-state.json", "runtime-live.json", "runtime-owner.json"] {
+            for legacy in ["runtime-state.json", "runtime-live.json", "runtime-owner.json", "execution-guards"] {
                 assert!(!base.join(legacy).exists(), "{legacy} is left");
             }
             drop(automations);
