@@ -1043,7 +1043,7 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
             "[DONE]",
         ]
     };
-    let (base_url, bodies) = serve(vec![reply("one"), reply("two"), reply("three")]);
+    let (base_url, bodies) = serve(vec![reply("one"), reply("two"), reply("again"), reply("three")]);
     let dir = scratch();
     let host = Agent::new(
         &dir.join("data"),
@@ -1092,8 +1092,12 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
     let texts: Vec<&str> = regenerated.iter().filter_map(|record| record["body"]["text"].as_str()).collect();
     assert_eq!(texts, ["a", "two"]);
     assert_eq!(regenerated[1]["model"], "ds/pro");
+    // The turn now belongs to the model it was regenerated with: a retry keeps it.
+    call("chat.retry", json!({"id": id})).unwrap();
+    wait_idle(&host);
 
-    call("chat.edit", json!({"id": id, "seq": 1, "text": "b"})).unwrap();
+    let message = effective(&host)[0]["seq"].as_u64().unwrap();
+    call("chat.edit", json!({"id": id, "seq": message, "text": "b"})).unwrap();
     wait_idle(&host);
     let edited = effective(&host);
     let texts: Vec<&str> = edited.iter().filter_map(|record| record["body"]["text"].as_str()).collect();
@@ -1103,7 +1107,9 @@ fn regenerate_and_edit_void_the_old_turn_and_run_again() {
     let second: Value = serde_json::from_str(&bodies[1]).unwrap();
     assert_eq!(second["model"], "pro");
     assert!(!bodies[1].contains("\"one\""));
-    let third: Value = serde_json::from_str(&bodies[2]).unwrap();
+    let retried: Value = serde_json::from_str(&bodies[2]).unwrap();
+    assert_eq!(retried["model"], "pro");
+    let third: Value = serde_json::from_str(&bodies[3]).unwrap();
     let sent = third["messages"].to_string();
     assert!(sent.contains("\"b\"") && !sent.contains("\"two\""), "{sent}");
     drop(host);

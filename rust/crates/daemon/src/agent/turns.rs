@@ -178,7 +178,8 @@ impl Agent {
     }
 
     /// Regenerate: voids the turn that produced the reply at `seq` back to the message that
-    /// opened it and runs that turn again, with `model` when one is given.
+    /// opened it and runs that turn again. With `model`, the opening message is voided too and
+    /// sent again under the new configuration, so that the turn's answer and retry keep it.
     pub(crate) fn regenerate(
         self: &Arc<Self>,
         id: &UuidV4,
@@ -208,10 +209,16 @@ impl Agent {
                         }
                     )
                 })
-                .map(|record| record.seq)
+                .map(|record| (record.seq, record.body.clone()))
                 .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the reply opens no turn"))?
         };
-        self.begin(id, Some(opening), None, model)
+        match (opening, model) {
+            ((seq, records::RecordBody::User { text, attachments, source, .. }), Some(model)) => {
+                let record = records::RecordBody::User { text, attachments, source, answers_call: None, config: None };
+                self.begin(id, Some(seq - 1), Some(record), Some(model))
+            }
+            ((seq, _), model) => self.begin(id, Some(seq), None, model),
+        }
     }
 
     /// The one way a run starts: under the run lock, switches to `model`, voids the records
