@@ -22,6 +22,7 @@
 - Editing is offered only for messages that can be edited.
 - Settings → Run shows the runtime cache, screenshots taken by tools are removed after a day, and clearing attachments also removes uploads the app gave up.
 - After an in-app update the backend's wake lock is released, so the phone can sleep.
+- The output store 0.1 left behind in the data folder is removed.
 
 ### 简体中文
 
@@ -43,6 +44,7 @@
 - 只有能编辑的消息才提供编辑。
 - 「设置 → 运行」能显示运行缓存的占用；工具截的图一天后删除；清理附件时一并清掉 App 放弃的上传。
 - 应用内更新后会释放后台的唤醒锁，手机可以正常休眠。
+- 删除 0.1 留在数据目录里的旧输出存储。
 
 ## 0.2.0 — a leaner backend / 更精简的后台
 

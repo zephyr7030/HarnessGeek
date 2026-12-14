@@ -55,7 +55,8 @@ fn remove_legacy_state(base: &Path) -> Result<(), ToolError> {
     ] {
         super::remove_absent(std::fs::remove_file(base.join(file))).map_err(failed)?;
     }
-    for directory in ["diagnostics", "execution-guards"] {
+    // `artifacts/` held 0.1's published outputs; tools now keep theirs in `tmp/artifacts/`.
+    for directory in ["artifacts", "diagnostics", "execution-guards"] {
         super::remove_absent(std::fs::remove_dir_all(base.join(directory))).map_err(failed)?;
     }
     super::remove_absent(std::fs::remove_file(base.join("runtime-state.json"))).map_err(failed)?;
@@ -1433,6 +1434,7 @@ mod tests {
             let base = directory();
             std::fs::write(base.join("runtime-state.json"), r#"{"automations": [], "tasks": []}"#).unwrap();
             std::fs::create_dir_all(base.join("execution-guards/run")).unwrap();
+            std::fs::create_dir_all(base.join("artifacts/stdout")).unwrap();
             std::fs::write(
                 base.join("runtime-live.json"),
                 json!({"boot_id": boot, "host_generation": 7, "pid": 1}).to_string(),
@@ -1446,7 +1448,9 @@ mod tests {
             let automations = open(&base);
             assert_eq!(automations.first_in_boot, first_in_boot);
             assert_eq!(automations.host_generation(), generation);
-            for legacy in ["runtime-state.json", "runtime-live.json", "runtime-owner.json", "execution-guards"] {
+            for legacy in
+                ["runtime-state.json", "runtime-live.json", "runtime-owner.json", "execution-guards", "artifacts"]
+            {
                 assert!(!base.join(legacy).exists(), "{legacy} is left");
             }
             drop(automations);

@@ -417,7 +417,7 @@ update/                   应用内更新（§9.1）：下载的 zip、安装日
 - Runtime 状态里记「上次默认网络」，供休眠期间的网络变化判断是否真的变了（§2.1）。
 - 原因：真机上 0.1.x 的 `runtime-state.json` 已有 1.29MB、434 条任务从未清理，而 daemon 每秒整份读取解析一次。
 - 0.1.x 迁移：首次启动时若有 `runtime-state.json`，自动化定义迁入 `automations.json`；写盘成功后删除 0.1.x 的状态文件、
-  `diagnostics/` 和 `execution-guards/`。导入失败时保留旧文件、报错，不删。
+  `artifacts/`、`diagnostics/` 和 `execution-guards/`。导入失败时保留旧文件、报错，不删。
 - 「重置后台数据」：取消全部任务并等它们的进程组清理完，删除 `tasks.json`、`automations.json` 和 `tmp/`，再以空状态重新打开。
   会话、`config/`、用户智能体和 skill 不动。
 - 命令看护：命令由 `harnessgeekd guard` 启动并独占一个进程组；daemon 退出时看护杀掉整组；任务记录进程组号和组长启动时间，
