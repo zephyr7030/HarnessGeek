@@ -1130,7 +1130,7 @@ fn an_uploaded_attachment_goes_with_the_message() {
         "providers.set",
         json!({"providers": [{
             "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
-            "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000}],
         }]}),
     )
     .unwrap();
@@ -1786,7 +1786,7 @@ fn an_interjection_with_an_attachment_is_recorded_and_sent_to_the_model() {
         "providers.set",
         json!({"providers": [{
             "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
-            "models": [{"name": "flash", "vision": true, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+            "models": [{"name": "flash", "vision": true, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000}],
         }]}),
     )
     .unwrap();
@@ -2026,7 +2026,7 @@ fn o7_session_status_and_mark_read() {
         "providers.set",
         json!({"providers": [{
             "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
-            "models": [{"name": "flash", "vision": false, "thinking": "none", "context_window": 100000, "max_output": 1000}],
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000}],
         }]}),
     )
     .unwrap();
@@ -2077,5 +2077,134 @@ fn o7_session_status_and_mark_read() {
     assert_eq!(find_state(&persisted, legacy_id.as_str()), "idle");
 
     drop(reopened);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Messages a stopped turn did not take stay in the conversation as interjections and start
+/// nothing; the next message takes them to the model (owner, 2026-12-14). A turn stopped while
+/// it waited for a slot keeps them too.
+#[test]
+fn a_stop_keeps_the_messages_it_did_not_take_without_running_them() {
+    use crate::agent::records::{RecordBody, TurnEndStatus, UserSource};
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&bodies);
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut received = Vec::new();
+                let mut buffer = [0_u8; 65536];
+                let body = loop {
+                    let Ok(read) = stream.read(&mut buffer) else { return };
+                    if read == 0 {
+                        return;
+                    }
+                    received.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&received).into_owned();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length: usize = text[..end]
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if received.len() >= end + 4 + length {
+                            break text[end + 4..].to_owned();
+                        }
+                    }
+                };
+                if body.contains("Return only a short title") {
+                    return;
+                }
+                let held = body.contains("hold-me") && !body.contains("next-message");
+                seen.lock().unwrap().push(body);
+                if held {
+                    // Never answered: the turn is stopped while it waits for the model.
+                    std::thread::sleep(Duration::from_secs(30));
+                    return;
+                }
+                let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                    sse.len()
+                );
+            });
+        }
+    });
+    let dir = scratch();
+    let host = Agent::new(
+        &dir.join("data"),
+        &dir.join("module"),
+        "0.1.0",
+        Backend::Fake(Arc::new(FakeTools { calls: Mutex::default() })),
+        Device::fixed,
+        Device::turn,
+        Arc::new(Sink::default()).events(),
+    )
+    .unwrap();
+    let call = |operation: &str, payload: Value| host.handle(operation, &payload).unwrap().unwrap();
+    call(
+        "providers.set",
+        json!({"providers": [{
+            "name": "ds", "protocol": "openai", "base_url": base_url, "api_key": "k",
+            "models": [{"name": "flash", "vision": false, "thinking": "thinking_type", "context_window": 100000, "max_output": 1000}],
+        }]}),
+    );
+    let bodies_of = |id: &str| -> Vec<(String, Option<UserSource>)> {
+        let snapshot = call("session.snapshot", json!({"id": id}));
+        snapshot["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| {
+                let body: RecordBody = serde_json::from_value(record["body"].clone()).unwrap();
+                match body {
+                    RecordBody::User { text, source, .. } => (text, Some(source)),
+                    RecordBody::TurnEnd { status, .. } => (format!("end {status:?}"), None),
+                    other => (format!("{other:?}").chars().take(12).collect(), None),
+                }
+            })
+            .collect()
+    };
+
+    // Stopped while the model works on the turn.
+    let id = call("sessions.create", json!({"model": "ds/flash"}))["id"].as_str().unwrap().to_owned();
+    call("chat.send", json!({"id": id, "text": "hold-me"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while bodies.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the turn never asked the model");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    call("chat.send", json!({"id": id, "text": "also-this"}));
+    call("chat.stop", json!({"id": id}));
+    wait_idle(&host);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(bodies.lock().unwrap().len(), 1, "the stop started another turn");
+    let records = bodies_of(&id);
+    assert_eq!(records.last().unwrap(), &("also-this".to_owned(), Some(UserSource::Interjection)));
+    assert!(records.contains(&(format!("end {:?}", TurnEndStatus::Stopped), None)));
+    call("chat.send", json!({"id": id, "text": "next-message"}));
+    wait_idle(&host);
+    let last = bodies.lock().unwrap().last().unwrap().clone();
+    assert!(last.contains("also-this") && last.contains("next-message"), "{last}");
+
+    // Stopped while it waits for a slot.
+    let held = host.reactor.block_on(Arc::clone(&host.slots).acquire_many_owned(4)).unwrap();
+    let queued = call("sessions.create", json!({"model": "ds/flash"}))["id"].as_str().unwrap().to_owned();
+    call("chat.send", json!({"id": queued, "text": "queued"}));
+    call("chat.send", json!({"id": queued, "text": "said-while-queued"}));
+    call("chat.stop", json!({"id": queued}));
+    wait_idle(&host);
+    drop(held);
+    let records = bodies_of(&queued);
+    assert_eq!(records.last().unwrap(), &("said-while-queued".to_owned(), Some(UserSource::Interjection)));
+    assert_eq!(bodies.lock().unwrap().len(), 2, "a queued turn that was stopped asked the model");
+    drop(host);
     let _ = std::fs::remove_dir_all(dir);
 }

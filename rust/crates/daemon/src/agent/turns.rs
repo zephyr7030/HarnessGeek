@@ -364,6 +364,9 @@ impl Agent {
                     ) {
                         host.emit_record(&id, record);
                     }
+                    if let Err(error) = host.keep_unrun(&id, &mut transcript, control.take_pending().0) {
+                        host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                    }
                     *lock(&live.running) = false;
                     *run = None;
                     drop(transcript);
@@ -427,12 +430,15 @@ impl Agent {
                             .drain(..)
                             .map(|item| user_record_with(item.text, item.attachments, UserSource::Interjection)),
                     );
-                } else if outcome.is_ok() && runner::session_state(transcript.records()) == SessionState::Idle {
+                } else if matches!(&outcome, Ok(ended) if *ended != TurnOutcome::Stopped)
+                    && runner::session_state(transcript.records()) == SessionState::Idle
+                {
                     next.extend(
-                        messages
-                            .into_iter()
-                            .map(|item| user_record_with(item.text, item.attachments, UserSource::User)),
+                        messages.drain(..).map(|item| user_record_with(item.text, item.attachments, UserSource::User)),
                     );
+                }
+                if let Err(error) = host.keep_unrun(&id, &mut transcript, messages) {
+                    break Err(error);
                 }
                 if next.is_empty() {
                     if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
@@ -493,6 +499,23 @@ impl Agent {
             slot_guard.disarm();
             host.sessions_changed();
         });
+    }
+
+    /// Writes messages no turn will take as the interjections they were sent as: they stay in
+    /// the conversation and reach the model with the next message. A stop starts nothing, and
+    /// a turn that never ran loses nothing (owner, 2026-12-14).
+    fn keep_unrun(
+        &self,
+        id: &UuidV4,
+        transcript: &mut crate::agent::store::Transcript,
+        messages: Vec<runner::Interjection>,
+    ) -> Result<(), ToolError> {
+        for item in messages {
+            let body = user_record_with(item.text, item.attachments, UserSource::Interjection);
+            let record = transcript.append(runner::now_ms(), None, body)?;
+            self.emit_record(id, record);
+        }
+        Ok(())
     }
 
     fn resolve_turn_config(
