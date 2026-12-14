@@ -188,3 +188,56 @@ async fn a_restart_interrupts_an_unfinished_run() {
     f.reopen();
     assert_eq!(history(&f, &id)[0]["state"], "interrupted");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_run_cancels_the_task_it_waits_for() {
+    use std::io::Write;
+    // A download that trickles a byte at a time keeps its task running until it is cancelled.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/slow", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = server.accept() else { return };
+        let mut request = [0_u8; 1_024];
+        let _ = std::io::Read::read(&mut stream, &mut request);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+        while stream.write_all(b"x").and_then(|()| stream.flush()).is_ok() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let f = Fixture::new();
+    f.call("filesystem", "manage", json!({"operation": "mkdir", "parents": true, "target": f.path("")}));
+    let id = save(
+        &f,
+        json!({"type": "interval", "every_ms": 3_600_000}),
+        json!({"type": "call", "tool": "filesystem", "action": "download",
+            "args": {"url": url, "destination": f.path("/slow.bin"), "timeout_ms": 60_000}}),
+    );
+    f.call("automation", "run", json!({"automation_id": id}));
+    admit(&f, false);
+    let run = history_once(&f, &id, "running")[0]["task_id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let child = loop {
+        let listed = f.tools.tasks.list(None, 50).unwrap();
+        if let Some(child) = listed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|task| task["task_id"].as_str())
+            .find(|task_id| *task_id != run)
+        {
+            break child.to_owned();
+        }
+        assert!(Instant::now() < deadline, "the run started no task");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Most of a wait is spent sleeping between looks, which is where the cancellation lands.
+    std::thread::sleep(Duration::from_millis(250));
+    f.call("task_control", "cancel", json!({"task_id": run}));
+    history_once(&f, &id, "cancelled");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while f.tools.tasks.get(&child).unwrap()["state"] == "running" {
+        assert!(Instant::now() < deadline, "the child task outlived its run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(f.tools.tasks.get(&child).unwrap()["state"], "cancelled");
+}

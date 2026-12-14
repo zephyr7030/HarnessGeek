@@ -894,11 +894,10 @@ impl Run<'_> {
                 }
                 _ => {}
             }
-            if let Err(stop) = self.checkpoint() {
+            if let Err(stop) = self.checkpoint().and_then(|()| self.sleep(CHILD_TASK_POLL.min(self.remaining()))) {
                 self.tools.tasks.cancel(task_id);
                 return Err(stop);
             }
-            self.sleep(CHILD_TASK_POLL.min(self.remaining()))?;
         }
     }
 
