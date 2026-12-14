@@ -46,12 +46,10 @@ async fn a_running_task_is_listed_then_cancelled() {
 async fn a_restart_interrupts_what_was_running() {
     let mut f = Fixture::new();
     let id = waiting(&f);
-    let previous = std::sync::Arc::clone(&f.tools);
     f.reopen();
     let task = f.call("task_control", "get", json!({"task_id": id}));
     assert_eq!(task["state"], "interrupted");
     assert_eq!(task["error"]["code"], "IO_ERROR");
-    previous.tasks.cancel_all();
 }
 
 #[tokio::test(flavor = "multi_thread")]

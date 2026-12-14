@@ -1276,10 +1276,27 @@ impl Scheduler {
 mod tests {
     use super::*;
 
-    fn directory() -> PathBuf {
+    /// A fresh directory, removed when dropped, also when the test fails.
+    struct Scratch(PathBuf);
+
+    impl std::ops::Deref for Scratch {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn directory() -> Scratch {
         let path = std::env::temp_dir().join(format!("hg-automation-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).unwrap();
-        path
+        Scratch(path)
     }
 
     fn open(base: &Path) -> Automations {
@@ -1350,7 +1367,6 @@ mod tests {
         call(&automations, create("later")).unwrap();
         drop(automations);
         assert_eq!(names(&open(&base)), ["kept", "later"]);
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[tokio::test]
@@ -1377,7 +1393,6 @@ mod tests {
             }
             drop(automations);
             assert!(!open(&base).first_in_boot);
-            std::fs::remove_dir_all(base).unwrap();
         }
     }
 
@@ -1389,7 +1404,6 @@ mod tests {
         assert!(Automations::open(&base, tokio::runtime::Handle::current()).is_err());
         assert!(base.join("runtime-state.json").exists());
         assert!(!base.join(super::super::AUTOMATIONS_FILE).exists());
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

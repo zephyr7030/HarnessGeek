@@ -185,8 +185,6 @@ async fn a_restart_interrupts_an_unfinished_run() {
     f.call("automation", "run", json!({"automation_id": id}));
     admit(&f, false);
     history_once(&f, &id, "running");
-    let previous = std::sync::Arc::clone(&f.tools);
     f.reopen();
     assert_eq!(history(&f, &id)[0]["state"], "interrupted");
-    previous.tasks.cancel_all();
 }

@@ -15,9 +15,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Tools over a fresh data root, without a framework helper; removes the root when dropped.
+/// Tools over a fresh data root, without a framework helper. When dropped it stops the tasks of
+/// every Tools it opened and waits for them, so no task thread writes into the root after it is
+/// removed.
 struct Fixture {
     tools: Arc<Tools>,
+    /// Tools replaced by a restart, whose task threads may still run.
+    replaced: Vec<Arc<Tools>>,
     base: PathBuf,
 }
 
@@ -25,12 +29,13 @@ impl Fixture {
     fn new() -> Self {
         let base = std::env::temp_dir().join(format!("hg-tools-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&base).unwrap();
-        Self { tools: open(&base), base }
+        Self { tools: open(&base), replaced: Vec::new(), base }
     }
 
     /// Opens the same data root again, as a daemon restart does.
     fn reopen(&mut self) {
-        self.tools = open(&self.base);
+        let replaced = std::mem::replace(&mut self.tools, open(&self.base));
+        self.replaced.push(replaced);
     }
 
     fn call(&self, tool: &str, action: &str, input: Value) -> Value {
@@ -83,6 +88,10 @@ fn open(base: &Path) -> Arc<Tools> {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        for tools in self.replaced.iter().chain([&self.tools]) {
+            tools.tasks.cancel_all();
+            let _ = tools.tasks.wait_until_settled();
+        }
         let _ = std::fs::remove_dir_all(&self.base);
     }
 }
