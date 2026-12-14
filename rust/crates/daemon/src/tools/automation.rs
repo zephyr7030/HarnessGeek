@@ -39,6 +39,8 @@ const CHILD_TASK_POLL: Duration = Duration::from_millis(100);
 const ELEMENT_POLL: Duration = Duration::from_secs(1);
 const ELEMENT_MAX_NODES: u32 = 5_000;
 const FOCUS_SETTLE: Duration = Duration::from_millis(300);
+/// How often a run waiting for an observation looks for a stop.
+const OBSERVE_POLL: Duration = Duration::from_millis(100);
 pub(crate) const NETWORK_EVENT: &str = "network.default_changed";
 const READY_EVENT: &str = "runtime.ready";
 
@@ -730,6 +732,18 @@ fn call_encoding_failed() -> ToolError {
     ToolError::new(ErrorCode::InternalError, "Automation Call encoding failed")
 }
 
+fn call_failed(error: crate::tools::error::PublicError) -> ToolError {
+    let mut details = error.details.unwrap_or_default();
+    if details.contains_key("field") {
+        return call_encoding_failed();
+    }
+    let peer_reason = match details.remove("reason") {
+        Some(crate::tools::error::ErrorDetailValue::String(reason)) => Some(reason),
+        _ => None,
+    };
+    ToolError { peer_reason, ..ToolError::new(error.code, "Automation Call failed") }
+}
+
 impl Run<'_> {
     fn remaining(&self) -> Duration {
         BUDGET.saturating_sub(self.started.elapsed())
@@ -866,17 +880,38 @@ impl Run<'_> {
     }
 
     fn call_tool(&self, tool: &str, action: &str, input: Value) -> Result<Value, ToolError> {
-        self.tools.call(tool, action, input).map_err(|error| {
-            let mut details = error.details.unwrap_or_default();
-            if details.contains_key("field") {
-                return call_encoding_failed();
+        self.tools.call(tool, action, input).map_err(call_failed)
+    }
+
+    /// One observation of the screen's nodes, waited for only until the run stops or `deadline`
+    /// passes (then `None`). An observation left behind ends and cleans up within its own bound.
+    fn observe(&self, deadline: Option<Instant>) -> Result<Option<Result<Value, ToolError>>, ToolError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let tools = Arc::clone(self.tools);
+        std::thread::spawn(move || {
+            let observed = tools.call(
+                "visual",
+                "observe",
+                json!({"include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES}),
+            );
+            let _ = sender.send(observed.map_err(call_failed));
+        });
+        loop {
+            self.checkpoint()?;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(None);
             }
-            let peer_reason = match details.remove("reason") {
-                Some(crate::tools::error::ErrorDetailValue::String(reason)) => Some(reason),
-                _ => None,
-            };
-            ToolError { peer_reason, ..ToolError::new(error.code, "Automation Call failed") }
-        })
+            match receiver.recv_timeout(OBSERVE_POLL) {
+                Ok(observed) => return Ok(Some(observed)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(ToolError::new(
+                        ErrorCode::InternalError,
+                        "the screen observation ended without a result",
+                    ));
+                }
+            }
+        }
     }
 
     /// Waits for a task the run started; stopping the run cancels it first.
@@ -930,13 +965,9 @@ impl Run<'_> {
                 return Err(absent);
             }
             first = false;
-            let observed = self.call_tool(
-                "visual",
-                "observe",
-                json!({
-                    "include_image": false, "include_nodes": true, "max_nodes": ELEMENT_MAX_NODES,
-                }),
-            );
+            let Some(observed) = self.observe((input.wait_ms > 0).then_some(deadline))? else {
+                return Err(absent);
+            };
             match observed {
                 Ok(observation) if observation.get("nodes").is_some() => {
                     if let Some(interactions) = interactions(&observation, input) {
@@ -945,6 +976,7 @@ impl Run<'_> {
                                 // The editor a press focused takes a moment to accept text.
                                 self.sleep(FOCUS_SETTLE)?;
                             }
+                            self.checkpoint()?;
                             if input.wait_ms > 0 && Instant::now() >= deadline {
                                 return Err(ToolError::new(ErrorCode::Timeout, "element interaction exceeded wait_ms"));
                             }
