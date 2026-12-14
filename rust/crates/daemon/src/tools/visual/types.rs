@@ -27,9 +27,10 @@ pub enum VisualCall {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualObserveInput {
-    /// Request a screenshot; an available one is returned as an image.
-    #[serde(default = "yes")]
-    pub include_image: bool,
+    /// Request a screenshot: true always, false never; omitted, one comes only when the nodes show
+    /// little readable text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_image: Option<bool>,
     /// Request UI hierarchy nodes. Set false for screenshot-only control.
     #[serde(default = "yes")]
     pub include_nodes: bool,

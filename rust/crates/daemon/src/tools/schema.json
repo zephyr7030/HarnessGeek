@@ -10,7 +10,7 @@
     },
     {
       "name": "visual",
-      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted); and a screenshot when the model can see images. view: look at an image file or a region of one. interact: tap or long_press a node by its number (observation_id, node), or by observation_id, x, y; swipe using observation_id, from_x, from_y, to_x, to_y; type text (tap the editor first; include observation_id); press keys. An observation with nodes stays usable while the node under each target is unchanged, even when other text on the screen changes (a calculator's display): send several taps on it (keys of a keypad, several checkboxes) as consecutive visual calls in one reply; they run in order and stop at the first that fails. An observation without nodes is refused after any change. Observe again once the sequence is done to confirm."
+      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted), and a screenshot when the nodes show little readable text or include_image is true; ask for one to see icons, images, colours or layout. view: look at an image file or a region of one. interact: tap or long_press a node by its number (observation_id, node), or by observation_id, x, y; swipe using observation_id, from_x, from_y, to_x, to_y; type text (tap the editor first; include observation_id); press keys. An observation with nodes stays usable while the node under each target is unchanged, even when other text on the screen changes (a calculator's display): send several taps on it (keys of a keypad, several checkboxes) as consecutive visual calls in one reply; they run in order and stop at the first that fails. An observation without nodes is refused after any change. Observe again once the sequence is done to confirm."
     },
     {
       "name": "android",
@@ -3302,9 +3302,8 @@
       "type": "object",
       "properties": {
         "include_image": {
-          "description": "Request a screenshot; an available one is returned as an image.",
-          "type": "boolean",
-          "default": true
+          "description": "Request a screenshot: true always, false never; omitted, one comes only when the nodes show little readable text.",
+          "type": "boolean"
         },
         "include_nodes": {
           "description": "Request UI hierarchy nodes. Set false for screenshot-only control.",

@@ -26,6 +26,9 @@ const MAX_NODES: u32 = 5_000;
 const MAX_IMAGE_BYTES: u64 = 8 << 20;
 const MAX_TEXT_BYTES: usize = 65_536;
 const MAX_NODE_TEXT_BYTES: usize = 4_096;
+/// An observation whose nodes hold fewer readable texts than this comes with a screenshot unless
+/// the caller chose.
+const AUTO_IMAGE_BELOW: usize = 3;
 /// Time for the screen to answer an input before it is observed again.
 const INPUT_SETTLE: Duration = Duration::from_millis(300);
 const INPUT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -77,17 +80,9 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
         "observed_at": instant(created_ms),
         "display": display,
     });
-    if input.include_image {
-        match capture(tools, &display) {
-            Ok(image_ref) => {
-                result["image_ref"] = json!(image_ref);
-                result["image_format"] = json!("jpeg");
-            }
-            Err(error) => result["image_unavailable_reason"] = json!(error.code),
-        }
-    }
     // Every coordinate is bound to a scene, so the tree is read even when no node is shown.
     let mut observation = Observation { created_ms, display: display.clone(), scene: None, package: None, nodes: None };
+    let mut readable = 0;
     match tree(tools, if input.include_nodes { input.max_nodes } else { 1 }) {
         Ok(tree) => {
             observation.scene = Some(tree.sha256);
@@ -96,6 +91,8 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
                 if let Some(package) = &tree.package {
                     result["foreground"] = json!({"package": package});
                 }
+                readable =
+                    tree.nodes.iter().filter(|node| node.text.is_some() || node.content_description.is_some()).count();
                 result["nodes"] = json!(tree.nodes);
                 result["nodes_truncated"] = json!(tree.truncated);
                 observation.nodes = Some((input.max_nodes, tree.nodes));
@@ -103,6 +100,16 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
         }
         Err(error) if input.include_nodes => result["nodes_unavailable_reason"] = json!(error.code),
         Err(_) => {}
+    }
+    // Text and controls are read from the nodes; a screen they say little about is shown.
+    if input.include_image.unwrap_or(readable < AUTO_IMAGE_BELOW) {
+        match capture(tools, &display) {
+            Ok(image_ref) => {
+                result["image_ref"] = json!(image_ref);
+                result["image_format"] = json!("jpeg");
+            }
+            Err(error) => result["image_unavailable_reason"] = json!(error.code),
+        }
     }
     result["interact"] = json!({"coordinate": observation.scene.is_some(), "ttl_ms": TTL_MS});
     let mut observations = lock(&tools.screen.observations);
