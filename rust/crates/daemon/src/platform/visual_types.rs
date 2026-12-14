@@ -28,6 +28,15 @@ pub struct NodeBounds {
     pub bottom: i32,
 }
 
+impl NodeBounds {
+    /// Whether part of the node lies on a display of this size. Lists keep items scrolled away
+    /// as empty boxes at an edge (2026-12-14, Taobao and Pinduoduo), which are not on screen.
+    pub fn on_display(&self, width: i64, height: i64) -> bool {
+        i64::from(self.left).max(0) < i64::from(self.right).min(width)
+            && i64::from(self.top).max(0) < i64::from(self.bottom).min(height)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualNode {

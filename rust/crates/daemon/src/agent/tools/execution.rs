@@ -12,7 +12,9 @@ use crate::agent::{
 };
 use crate::error::ErrorCode;
 use crate::id::UuidV4;
+use crate::platform::visual_types::NodeBounds;
 use crate::tools::{FRAME_LIMIT, PUBLIC_REQUEST_OVERHEAD, error::PublicError};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -501,12 +503,11 @@ pub(super) fn compact_observation(result: &mut Value) {
             omitted += 1;
             continue;
         }
-        let edge = |side: &str| node.pointer(&format!("/bounds/{side}")).and_then(Value::as_i64).unwrap_or(0);
-        let (left, top, right, bottom) = (edge("left"), edge("top"), edge("right"), edge("bottom"));
-        if left.max(0) >= right.min(width) || top.max(0) >= bottom.min(height) {
+        let bounds = node.get("bounds").and_then(|bounds| NodeBounds::deserialize(bounds).ok());
+        let Some(bounds) = bounds.filter(|bounds| bounds.on_display(width, height)) else {
             hidden += 1;
             continue;
-        }
+        };
         let mut line = number.to_string();
         if let Some(class) = text(node, "class_name") {
             line.push(' ');
@@ -528,7 +529,7 @@ pub(super) fn compact_observation(result: &mut Value) {
             line.push_str(" app=");
             line.push_str(&package);
         }
-        line.push_str(&format!(" [{left},{top},{right},{bottom}]"));
+        line.push_str(&format!(" [{},{},{},{}]", bounds.left, bounds.top, bounds.right, bounds.bottom));
         for (flag, word) in ACTION_FLAGS.iter().chain(&STATE_FLAGS) {
             if set(node, flag) {
                 line.push(' ');

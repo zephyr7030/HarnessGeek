@@ -91,8 +91,16 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
                 if let Some(package) = &tree.package {
                     result["foreground"] = json!({"package": package});
                 }
-                readable =
-                    tree.nodes.iter().filter(|node| node.text.is_some() || node.content_description.is_some()).count();
+                let (width, height) = (i64::from(display.width), i64::from(display.height));
+                // What the model is shown of the nodes: text or a description, on the display.
+                readable = tree
+                    .nodes
+                    .iter()
+                    .filter(|node| {
+                        [&node.text, &node.content_description].into_iter().flatten().any(|text| !text.is_empty())
+                            && node.bounds.on_display(width, height)
+                    })
+                    .count();
                 result["nodes"] = json!(tree.nodes);
                 result["nodes_truncated"] = json!(tree.truncated);
                 observation.nodes = Some((input.max_nodes, tree.nodes));
