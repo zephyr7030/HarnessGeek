@@ -3,6 +3,7 @@ use crate::agent::backend::{Backend, TestBackend, ToolCallError};
 use crate::agent::provider::{Completion, ProviderError, StopReason, ToolResult};
 use crate::agent::state::AgentEvents;
 use crate::agent::store::Transcript;
+use crate::tools::error::PublicError;
 use crate::tools::schema as tool_schema;
 use std::{
     collections::BTreeSet,
@@ -154,9 +155,10 @@ impl Drop for TestDir {
     }
 }
 
+/// Gives one reply per batch of calls, then ends the turn; keeps every result it is sent.
 struct ModelProbe {
-    calls: Mutex<Option<Vec<ToolCall>>>,
-    results: Mutex<Option<Vec<ToolResult>>>,
+    batches: Mutex<std::collections::VecDeque<Vec<ToolCall>>>,
+    results: Mutex<Vec<ToolResult>>,
 }
 
 impl Model for ModelProbe {
@@ -166,19 +168,43 @@ impl Model for ModelProbe {
         _: &'a mut (dyn FnMut(StreamEvent<'_>) + Send),
     ) -> BoxFuture<'a, Result<Completion, ProviderError>> {
         Box::pin(async move {
-            if let Some(calls) = self.calls.lock().unwrap().take() {
+            if let Some(Message::ToolResults(results)) = request.messages.last() {
+                self.results.lock().unwrap().extend(results.iter().cloned());
+            }
+            if let Some(calls) = self.batches.lock().unwrap().pop_front() {
                 return Ok(Completion { tool_calls: calls, stop: Some(StopReason::ToolUse), ..Completion::default() });
             }
-            let Some(Message::ToolResults(results)) = request.messages.last() else {
-                panic!("expected tool results in the next model request");
-            };
-            assert!(self.results.lock().unwrap().replace(results.clone()).is_none());
             Ok(Completion { text: "Done.".into(), stop: Some(StopReason::EndTurn), ..Completion::default() })
         })
     }
 }
 
+/// Each call in a reply of its own, so no call's failure changes another's.
 fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
+    let results = model_results(calls.iter().map(|call| vec![call.clone()]).collect(), port.clone());
+    assert_eq!(port.submitted.load(Ordering::Relaxed), port.decoded.load(Ordering::Relaxed));
+    calls
+        .iter()
+        .zip(results)
+        .map(|(call, result)| {
+            assert_eq!(result.call_id, call.id);
+            assert!(result.is_error, "unexpected success for {}", call.id);
+            let [Part::Text(error)] = result.content.as_slice() else {
+                panic!("expected only error text for {}", call.id);
+            };
+            assert!(
+                !error.contains("is not one of this agent's tools") || call.name == "context",
+                "the fixture must use model-facing tools: {}",
+                call.id
+            );
+            error.clone()
+        })
+        .collect()
+}
+
+/// Runs one turn whose model replies with `batches` in turn, and returns every tool result.
+fn model_results(batches: Vec<Vec<ToolCall>>, backend: Arc<dyn TestBackend>) -> Vec<ToolResult> {
+    let expected = batches.iter().map(Vec::len).sum::<usize>();
     let id = UuidV4::parse(uuid::Uuid::new_v4().to_string()).unwrap();
     let path = std::env::temp_dir().join(format!("harnessgeek-invalid-arguments-{id}"));
     fs::create_dir(&path).unwrap();
@@ -190,13 +216,13 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         &dir.0,
         &dir.0,
         "test",
-        Backend::Fake(port.clone()),
+        Backend::Fake(backend.clone()),
         || unreachable!(),
         || unreachable!(),
         AgentEvents { emit: Box::new(|_, _, _, _| {}), notify: Box::new(|_| {}), activity_changed: Box::new(|| {}) },
     )
     .unwrap();
-    let model = ModelProbe { calls: Mutex::new(Some(calls.to_vec())), results: Mutex::default() };
+    let model = ModelProbe { batches: Mutex::new(batches.into()), results: Mutex::default() };
     let control = Control::default();
     let session = Session {
         id: id.as_str(),
@@ -221,7 +247,7 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
         source: UserSource::User,
         skills: Vec::new(),
         runtime: BackendTools {
-            backend: Backend::Fake(port.clone()),
+            backend: Backend::Fake(backend),
             blobs: dir.0.clone(),
             foreground_wait: Duration::ZERO,
             workspace: None,
@@ -230,26 +256,9 @@ fn model_errors(calls: &[ToolCall], port: &Arc<ValidationPort>) -> Vec<String> {
     };
     let outcome = host.reactor.block_on(runner::run_turn(&session, &setup, &model, &model, &tools));
     assert_eq!(outcome.unwrap(), TurnOutcome::Completed);
-    let results = model.results.into_inner().unwrap().unwrap();
-    assert_eq!(results.len(), calls.len());
-    assert_eq!(port.submitted.load(Ordering::Relaxed), port.decoded.load(Ordering::Relaxed));
-    calls
-        .iter()
-        .zip(results)
-        .map(|(call, result)| {
-            assert_eq!(result.call_id, call.id);
-            assert!(result.is_error, "unexpected success for {}", call.id);
-            let [Part::Text(error)] = result.content.as_slice() else {
-                panic!("expected only error text for {}", call.id);
-            };
-            assert!(
-                !error.contains("is not one of this agent's tools") || call.name == "context",
-                "the fixture must use model-facing tools: {}",
-                call.id
-            );
-            error.clone()
-        })
-        .collect()
+    let results = model.results.into_inner().unwrap();
+    assert_eq!(results.len(), expected);
+    results
 }
 
 fn invalid_arguments() -> String {
@@ -304,4 +313,45 @@ fn context_calls_are_rejected_without_reaching_the_daemon() {
     let errors = model_errors(&calls, &port);
     assert_eq!(errors, ["context is not one of this agent's tools"; 2]);
     assert_eq!(port.submitted.load(Ordering::Relaxed), 0);
+}
+
+/// A screen whose input always fails, counting what reaches it.
+#[derive(Default)]
+struct RefusingScreen {
+    reached: AtomicUsize,
+}
+
+impl TestBackend for RefusingScreen {
+    fn call(&self, tool: &str, action: &str, _: Value) -> Result<Value, ToolCallError> {
+        assert_eq!((tool, action), ("visual", "interact"));
+        self.reached.fetch_add(1, Ordering::Relaxed);
+        Err(ToolCallError::Tool(PublicError::new(ErrorCode::StaleReference, "visual target changed")))
+    }
+
+    fn read_image(&self, _: &str) -> Result<(Vec<u8>, String), ToolError> {
+        unreachable!("taps produce no image")
+    }
+}
+
+#[test]
+fn a_failed_screen_action_stops_the_rest_of_its_reply() {
+    let tap = |id: &str, node: u32| ToolCall {
+        id: id.into(),
+        name: "visual".into(),
+        arguments: json!({"action": "interact", "input": {
+            "operation": "tap", "observation_id": "00000000-0000-4000-8000-000000000001", "node": node,
+        }}),
+    };
+    let screen = Arc::new(RefusingScreen::default());
+    let results = model_results(vec![vec![tap("1", 3), tap("2", 4)], vec![tap("3", 5)]], screen.clone());
+    // The second tap of the first reply never reaches the screen; the next reply starts afresh.
+    assert_eq!(screen.reached.load(Ordering::Relaxed), 2);
+    let text = |result: &ToolResult| match result.content.as_slice() {
+        [Part::Text(text)] => text.clone(),
+        other => panic!("expected text, got {other:?}"),
+    };
+    assert!(results.iter().all(|result| result.is_error));
+    assert!(text(&results[0]).contains("STALE_REFERENCE"), "{}", text(&results[0]));
+    assert!(text(&results[1]).starts_with("not run: an earlier screen action in this reply failed"));
+    assert!(text(&results[2]).contains("STALE_REFERENCE"), "{}", text(&results[2]));
 }

@@ -370,7 +370,11 @@ pub async fn run_turn(
             return Ok(TurnOutcome::Completed);
         }
         let mut waiting = None;
+        // Screen actions in one reply run in order; once one fails, the screen may not be the one
+        // the later ones were chosen from.
+        let mut screen_failed = false;
         for call in &completion.tool_calls {
+            let screen_action = call.name == "visual" && call.arguments["action"] == "interact";
             // The agent's tool list binds what runs, not only what the model is shown.
             let enabled = setup.tools.iter().any(|spec| spec.name == call.name);
             // Arguments that are not a JSON object never run: most often the reply hit the output
@@ -403,9 +407,12 @@ pub async fn run_turn(
                 error_output("ask_user is not available in automation runs; stop and explain why instead")
             } else if session.control.stopped() {
                 cancelled_output()
+            } else if screen_action && screen_failed {
+                error_output("not run: an earlier screen action in this reply failed; observe again before acting")
             } else {
                 tools.call(call, session.control).await
             };
+            screen_failed |= screen_action && output.outcome != ToolOutcome::Ok;
             session.append(
                 None,
                 RecordBody::ToolResult {

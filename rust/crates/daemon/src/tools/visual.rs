@@ -146,13 +146,15 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
     let _input = tools.screen.input.admit(input.lease_id())?;
     let focused = |operation: &str| json!({"delivered": true, "operation": operation, "target": "focused", "execution_class": "magisk"});
     let result = match input {
-        VisualInteractInput::Tap { observation_id, x, y, .. } => {
-            aim(tools, observation_id.as_str(), "tap", (*x, *y), None)?;
+        VisualInteractInput::Tap { observation_id, node, x, y, .. } => {
+            let (x, y) = target(tools, observation_id.as_str(), *node, *x, *y)?;
+            aim(tools, observation_id.as_str(), "tap", (x, y), None)?;
             run_input(&["tap", &x.to_string(), &y.to_string()])?;
             coordinate("tap")
         }
-        VisualInteractInput::LongPress { observation_id, x, y, .. } => {
-            aim(tools, observation_id.as_str(), "long_press", (*x, *y), None)?;
+        VisualInteractInput::LongPress { observation_id, node, x, y, .. } => {
+            let (x, y) = target(tools, observation_id.as_str(), *node, *x, *y)?;
+            aim(tools, observation_id.as_str(), "long_press", (x, y), None)?;
             let (x, y) = (x.to_string(), y.to_string());
             run_input(&["swipe", &x, &y, &x, &y, "500"])?;
             coordinate("long_press")
@@ -230,6 +232,37 @@ fn observation(tools: &Tools, id: &str) -> Result<Observation, ToolError> {
             observations.remove(id);
             Err(stale("visual reference expired"))
         }
+    }
+}
+
+/// The point an input aims at: the center of the visible part of node `node` in observation `id`,
+/// or the coordinates given.
+fn target(tools: &Tools, id: &str, node: Option<u32>, x: Option<u32>, y: Option<u32>) -> Result<(u32, u32), ToolError> {
+    match (node, x, y) {
+        (None, Some(x), Some(y)) => Ok((x, y)),
+        (Some(index), None, None) => {
+            let observed = observation(tools, id)?;
+            let (_, nodes) = observed
+                .nodes
+                .as_ref()
+                .ok_or_else(|| ToolError::invalid("this observation has no nodes; give x and y"))?;
+            let bounds = &nodes
+                .get(index as usize)
+                .ok_or_else(|| ToolError::invalid("visual node is not in the observation"))?
+                .bounds;
+            let clamp = |low: i32, high: i32, limit: u32| {
+                let (low, high) = (low.max(0), high.min(i32::try_from(limit).unwrap_or(i32::MAX)));
+                (low < high).then(|| u32::try_from(low + (high - low) / 2).unwrap_or(0))
+            };
+            match (
+                clamp(bounds.left, bounds.right, observed.display.width),
+                clamp(bounds.top, bounds.bottom, observed.display.height),
+            ) {
+                (Some(x), Some(y)) => Ok((x, y)),
+                _ => Err(ToolError::invalid("visual node has no visible area")),
+            }
+        }
+        _ => Err(ToolError::invalid("give node, or x and y")),
     }
 }
 

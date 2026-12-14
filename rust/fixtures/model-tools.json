@@ -1192,9 +1192,15 @@
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "node": {
+                      "description": "The node's number in that observation; its bounds' center is used. Give node, or x and y.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "observation_id": {
                       "$ref": "#/$defs/UuidV4",
-                      "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                      "description": "Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale."
                     },
                     "operation": {
                       "const": "tap",
@@ -1215,18 +1221,22 @@
                   },
                   "required": [
                     "operation",
-                    "observation_id",
-                    "x",
-                    "y"
+                    "observation_id"
                   ],
                   "type": "object"
                 },
                 {
                   "additionalProperties": false,
                   "properties": {
+                    "node": {
+                      "description": "The node's number in that observation; its bounds' center is used. Give node, or x and y.",
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "observation_id": {
                       "$ref": "#/$defs/UuidV4",
-                      "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                      "description": "Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale."
                     },
                     "operation": {
                       "const": "long_press",
@@ -1247,9 +1257,7 @@
                   },
                   "required": [
                     "operation",
-                    "observation_id",
-                    "x",
-                    "y"
+                    "observation_id"
                   ],
                   "type": "object"
                 },
@@ -2536,7 +2544,7 @@
       "name": "command"
     },
     {
-      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted); and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or long_press using observation_id, x, y (bounds center from the latest observation), swipe using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; include observation_id), or press keys; observe again afterwards to confirm.",
+      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted); and a screenshot when the model can see images. view: look at an image file or a region of one. interact: tap or long_press a node by its number (observation_id, node), or by observation_id, x, y; swipe using observation_id, from_x, from_y, to_x, to_y; type text (tap the editor first; include observation_id); press keys. An observation with nodes stays usable while the node under each target is unchanged, even when other text on the screen changes (a calculator's display): send several taps on it (keys of a keypad, several checkboxes) as consecutive visual calls in one reply; they run in order and stop at the first that fails. An observation without nodes is refused after any change. Observe again once the sequence is done to confirm.",
       "input_schema": {
         "$defs": {
           "Region": {
@@ -2580,9 +2588,15 @@
               {
                 "additionalProperties": false,
                 "properties": {
+                  "node": {
+                    "description": "The node's number in that observation; its bounds' center is used. Give node, or x and y.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "observation_id": {
                     "$ref": "#/$defs/UuidV4",
-                    "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                    "description": "Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale."
                   },
                   "operation": {
                     "const": "tap",
@@ -2603,18 +2617,22 @@
                 },
                 "required": [
                   "operation",
-                  "observation_id",
-                  "x",
-                  "y"
+                  "observation_id"
                 ],
                 "type": "object"
               },
               {
                 "additionalProperties": false,
                 "properties": {
+                  "node": {
+                    "description": "The node's number in that observation; its bounds' center is used. Give node, or x and y.",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "observation_id": {
                     "$ref": "#/$defs/UuidV4",
-                    "description": "Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale."
+                    "description": "Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale."
                   },
                   "operation": {
                     "const": "long_press",
@@ -2635,9 +2653,7 @@
                 },
                 "required": [
                   "operation",
-                  "observation_id",
-                  "x",
-                  "y"
+                  "observation_id"
                 ],
                 "type": "object"
               },

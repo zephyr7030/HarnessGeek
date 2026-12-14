@@ -84,24 +84,34 @@ impl<'de> Deserialize<'de> for VisualViewInput {
 pub enum VisualInteractInput {
     #[serde(rename = "tap")]
     Tap {
-        /// Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.
+        /// Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale.
         observation_id: UuidV4,
+        /// The node's number in that observation; its bounds' center is used. Give node, or x and y.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<u32>,
         /// Horizontal coordinate in native display pixels: 0 <= x < display.width.
-        x: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<u32>,
         /// Vertical coordinate in native display pixels: 0 <= y < display.height.
-        y: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<u32>,
         /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
     },
     #[serde(rename = "long_press")]
     LongPress {
-        /// Identifier from the observation used to choose these coordinates. Use a fresh observation if the reference is stale.
+        /// Identifier from the observation the target was chosen from. Use a fresh observation if the reference is stale.
         observation_id: UuidV4,
+        /// The node's number in that observation; its bounds' center is used. Give node, or x and y.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<u32>,
         /// Horizontal coordinate in native display pixels: 0 <= x < display.width.
-        x: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<u32>,
         /// Vertical coordinate in native display pixels: 0 <= y < display.height.
-        y: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<u32>,
         /// The screen lease of an agent turn or automation run, which then holds the screen.
         #[serde(skip_serializing_if = "Option::is_none")]
         lease_id: Option<UuidV4>,
