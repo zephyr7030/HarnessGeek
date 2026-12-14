@@ -2536,7 +2536,7 @@
       "name": "command"
     },
     {
-      "description": "The screen. observe: UI nodes with text, description, id or an action (layout-only nodes are left out and counted), bounds as [left, top, right, bottom], flags only when set; and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or long_press using observation_id, x, y (bounds center from the latest observation), swipe using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; include observation_id), or press keys; observe again afterwards to confirm.",
+      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted); and a screenshot when the model can see images. view: look at an image file or a region. interact: tap or long_press using observation_id, x, y (bounds center from the latest observation), swipe using observation_id, from_x, from_y, to_x, to_y, type text (tap the editor first; include observation_id), or press keys; observe again afterwards to confirm.",
       "input_schema": {
         "$defs": {
           "Region": {

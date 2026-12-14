@@ -458,62 +458,122 @@ pub(super) fn command_result(task: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Node flags that mean the model can act on a node.
-const ACTION_FLAGS: [&str; 5] = ["clickable", "long_clickable", "scrollable", "editable", "checkable"];
+/// Node flags that mean the model can act on a node, and the word each is shown as.
+const ACTION_FLAGS: [(&str, &str); 5] = [
+    ("clickable", "click"),
+    ("long_clickable", "long-click"),
+    ("scrollable", "scroll"),
+    ("editable", "edit"),
+    ("checkable", "checkable"),
+];
+/// Node states shown when set, and the word each is shown as.
+const STATE_FLAGS: [(&str, &str); 4] =
+    [("checked", "checked"), ("selected", "selected"), ("focused", "focused"), ("password", "password")];
 
-/// What the model reads of a screen observation (owner, 2026-12-07): the nodes it can name or
-/// act on, flags only when set (`enabled` only when not), bounds as `[left, top, right,
-/// bottom]` and class names without their package. Layout containers with no text, id or action
-/// are left out and counted; a page of them cost about 10 KB for a few dozen nodes.
+/// What the model reads of a screen observation: one line per node it can name or act on (owner,
+/// 2026-12-07; as lines, 2026-12-14), numbered as `interact` takes it, with the class without its
+/// package, quoted text and description, the id without the app's prefix, the bounds as
+/// `[left,top,right,bottom]` and the flags that are set (`disabled` when not enabled). Layout
+/// containers with no text, id or action are left out and counted, and so are nodes with no area
+/// on the display: lists keep items scrolled away as empty boxes at an edge (2026-12-14, Taobao and
+/// Pinduoduo), which would read as being on screen.
 pub(super) fn compact_observation(result: &mut Value) {
-    let foreground = result.pointer("/foreground/package").and_then(Value::as_str).map(str::to_owned);
-    let Some(nodes) = result.get_mut("nodes").and_then(Value::as_array_mut) else {
+    let Some(nodes) = result.get("nodes").and_then(Value::as_array) else {
         return;
     };
-    let total = nodes.len();
-    let kept: Vec<Value> = nodes
-        .drain(..)
-        .filter_map(|node| {
-            let Value::Object(node) = node else {
-                return None;
-            };
-            let named = ["text", "content_description", "resource_id"]
-                .iter()
-                .any(|key| node.get(*key).and_then(Value::as_str).is_some_and(|value| !value.is_empty()));
-            let acts = ACTION_FLAGS.iter().any(|flag| node.get(*flag) == Some(&Value::Bool(true)));
-            if !named && !acts {
-                return None;
+    let text = |node: &Value, key: &str| {
+        node.get(key).and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_owned)
+    };
+    let set = |node: &Value, key: &str| node.get(key) == Some(&Value::Bool(true));
+    let foreground = result.pointer("/foreground/package").and_then(Value::as_str);
+    let own_ids = foreground.map(|package| format!("{package}:id/"));
+    let (width, height) = (
+        result.pointer("/display/width").and_then(Value::as_i64).unwrap_or(i64::MAX),
+        result.pointer("/display/height").and_then(Value::as_i64).unwrap_or(i64::MAX),
+    );
+    let mut lines = Vec::new();
+    let (mut omitted, mut hidden) = (0, 0);
+    for (number, node) in nodes.iter().enumerate() {
+        let (label, description, id) =
+            (text(node, "text"), text(node, "content_description"), text(node, "resource_id"));
+        let acts = ACTION_FLAGS.iter().any(|(flag, _)| set(node, flag));
+        if label.is_none() && description.is_none() && id.is_none() && !acts {
+            omitted += 1;
+            continue;
+        }
+        let edge = |side: &str| node.pointer(&format!("/bounds/{side}")).and_then(Value::as_i64).unwrap_or(0);
+        let (left, top, right, bottom) = (edge("left"), edge("top"), edge("right"), edge("bottom"));
+        if left.max(0) >= right.min(width) || top.max(0) >= bottom.min(height) {
+            hidden += 1;
+            continue;
+        }
+        let mut line = number.to_string();
+        if let Some(class) = text(node, "class_name") {
+            line.push(' ');
+            line.push_str(class.rsplit('.').next().unwrap_or(&class));
+        }
+        if let Some(label) = &label {
+            line.push(' ');
+            line.push_str(&Value::String(label.clone()).to_string());
+        }
+        if let Some(description) = description.filter(|description| Some(description) != label.as_ref()) {
+            line.push_str(" desc=");
+            line.push_str(&Value::String(description).to_string());
+        }
+        if let Some(id) = id {
+            line.push_str(" id=");
+            line.push_str(own_ids.as_deref().and_then(|prefix| id.strip_prefix(prefix)).unwrap_or(&id));
+        }
+        if let Some(package) = text(node, "package_name").filter(|package| Some(package.as_str()) != foreground) {
+            line.push_str(" app=");
+            line.push_str(&package);
+        }
+        line.push_str(&format!(" [{left},{top},{right},{bottom}]"));
+        for (flag, word) in ACTION_FLAGS.iter().chain(&STATE_FLAGS) {
+            if set(node, flag) {
+                line.push(' ');
+                line.push_str(word);
             }
-            let mut compact = Map::new();
-            for (key, value) in node {
-                match (key.as_str(), value) {
-                    ("enabled", Value::Bool(true)) => {}
-                    ("enabled", Value::Bool(false)) => {
-                        compact.insert(key, Value::Bool(false));
-                    }
-                    (_, Value::Bool(false)) => {}
-                    ("class_name", Value::String(name)) => {
-                        let short = name.rsplit('.').next().unwrap_or(&name).to_owned();
-                        compact.insert(key, Value::String(short));
-                    }
-                    ("package_name", Value::String(package)) if foreground.as_deref() == Some(package.as_str()) => {}
-                    ("bounds", bounds) => {
-                        let edge = |side: &str| bounds.get(side).cloned().unwrap_or(Value::Null);
-                        compact.insert(key, json!([edge("left"), edge("top"), edge("right"), edge("bottom")]));
-                    }
-                    (_, value) => {
-                        compact.insert(key, value);
-                    }
-                }
-            }
-            Some(Value::Object(compact))
-        })
-        .collect();
-    let omitted = total - kept.len();
-    *nodes = kept;
-    if omitted > 0 {
-        result["nodes_omitted"] = json!(omitted);
+        }
+        if node.get("enabled") == Some(&Value::Bool(false)) {
+            line.push_str(" disabled");
+        }
+        lines.push(line);
     }
+    let mut out = format!("observation_id: {}\n", result["observation_id"].as_str().unwrap_or_default());
+    if let Some(package) = foreground {
+        out.push_str(&format!("app: {package}\n"));
+    }
+    let display = &result["display"];
+    out.push_str(&format!(
+        "display: {}x{} rotation {}\n",
+        display["width"].as_u64().unwrap_or_default(),
+        display["height"].as_u64().unwrap_or_default(),
+        display["rotation"].as_u64().unwrap_or_default()
+    ));
+    if result.pointer("/interact/coordinate") == Some(&Value::Bool(false)) {
+        out.push_str("coordinate input: unavailable for this observation\n");
+    }
+    out.push_str("nodes (number class \"text\" desc= id= [left,top,right,bottom] flags):\n");
+    for line in &lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if omitted > 0 {
+        out.push_str(&format!("({omitted} layout-only nodes left out)\n"));
+    }
+    if hidden > 0 {
+        out.push_str(&format!("({hidden} nodes with no area on the display left out)\n"));
+    }
+    if result["nodes_truncated"] == Value::Bool(true) {
+        out.push_str("(more nodes than max_nodes: the list is cut)\n");
+    }
+    match (&result["image_ref"], &result["image_unavailable_reason"]) {
+        (Value::String(_), _) => out.push_str("screenshot: attached\n"),
+        (_, Value::String(reason)) => out.push_str(&format!("screenshot: unavailable ({reason})\n")),
+        _ => out.push_str("screenshot: not taken (ask with include_image true)\n"),
+    }
+    *result = Value::String(out);
 }
 
 /// A call's input: its `input` object, or, when the model put the fields at the top level

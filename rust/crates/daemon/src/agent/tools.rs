@@ -522,30 +522,47 @@ mod tests {
     }
 
     #[test]
-    fn an_observation_keeps_what_the_model_can_name_or_act_on() {
+    fn an_observation_reads_as_one_numbered_line_per_node_the_model_can_name_or_act_on() {
         let bounds = json!({"left": 0, "top": 10, "right": 100, "bottom": 60});
         let mut result = json!({
             "observation_id": "o",
+            "display": {"width": 1080, "height": 2400, "rotation": 0},
             "foreground": {"package": "com.example"},
+            "interact": {"coordinate": true, "ttl_ms": 300000},
             "nodes": [
                 {"class_name": "android.widget.FrameLayout", "package_name": "com.example",
                  "bounds": bounds, "clickable": false, "enabled": true, "focused": false},
-                {"text": "OK", "class_name": "android.widget.Button", "package_name": "com.example",
+                {"text": "OK \"now\"", "content_description": "OK \"now\"", "resource_id": "com.example:id/ok",
+                 "class_name": "android.widget.Button", "package_name": "com.example",
                  "bounds": bounds, "clickable": true, "enabled": true, "checked": false},
+                {"content_description": "Wi-Fi", "resource_id": "android:id/toggle", "class_name": "android.widget.Switch",
+                 "package_name": "com.example", "bounds": bounds, "checkable": true, "checked": true},
                 {"class_name": "android.view.View", "package_name": "com.android.systemui",
                  "bounds": bounds, "scrollable": true, "enabled": false},
+                {"text": "Scrolled away", "class_name": "android.widget.TextView", "package_name": "com.example",
+                 "bounds": {"left": 39, "top": 2400, "right": 618, "bottom": 2400}},
+                {"text": "Hidden tab", "class_name": "android.view.View", "package_name": "com.example",
+                 "bounds": {"left": 0, "top": 0, "right": 0, "bottom": 0}},
+                {"text": "Below", "class_name": "android.widget.TextView", "package_name": "com.example",
+                 "bounds": {"left": 0, "top": 2500, "right": 100, "bottom": 2600}},
             ],
+            "nodes_truncated": false,
+            "image_ref": "image:x",
         });
         compact_observation(&mut result);
         assert_eq!(
-            result["nodes"],
-            json!([
-                {"text": "OK", "class_name": "Button", "bounds": [0, 10, 100, 60], "clickable": true},
-                {"class_name": "View", "package_name": "com.android.systemui",
-                 "bounds": [0, 10, 100, 60], "scrollable": true, "enabled": false},
-            ])
+            result.as_str().unwrap(),
+            "observation_id: o\n\
+             app: com.example\n\
+             display: 1080x2400 rotation 0\n\
+             nodes (number class \"text\" desc= id= [left,top,right,bottom] flags):\n\
+             1 Button \"OK \\\"now\\\"\" id=ok [0,10,100,60] click\n\
+             2 Switch desc=\"Wi-Fi\" id=android:id/toggle [0,10,100,60] checkable checked\n\
+             3 View app=com.android.systemui [0,10,100,60] scroll disabled\n\
+             (1 layout-only nodes left out)\n\
+             (3 nodes with no area on the display left out)\n\
+             screenshot: attached\n"
         );
-        assert_eq!(result["nodes_omitted"], 1);
     }
 
     #[test]
