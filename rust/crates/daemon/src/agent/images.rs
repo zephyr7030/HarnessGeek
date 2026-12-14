@@ -171,6 +171,16 @@ pub(crate) fn is_upload_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// An upload no chunk has reached for an hour: the App gave it up, and it is only a leftover.
+pub(crate) fn is_abandoned_upload(blobs: &Path, name: &str) -> bool {
+    const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(3_600);
+    is_upload(name)
+        && name.ends_with(".part")
+        && std::fs::metadata(blobs.join(name))
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= ABANDONED_AFTER))
+}
+
 pub(crate) fn upload_name(payload: &Value) -> Result<String, ToolError> {
     payload["upload"]
         .as_str()

@@ -1175,6 +1175,19 @@ fn an_uploaded_attachment_goes_with_the_message() {
     assert_eq!(cleared["removed"], json!({"bytes": 4, "files": 1}));
     assert!(path.exists() && !screenshot.exists());
     assert!(call("storage.clear", json!({"kind": "everything"})).is_err());
+    // An upload the App gave up an hour ago is cleared with the attachments; one under way is not.
+    let begun = |name: &str| call("attachments.begin", json!({"id": id, "name": name})).unwrap()["upload"].clone();
+    let abandoned = path.with_file_name(format!("{}.part", begun("old.txt").as_str().unwrap()));
+    let current = path.with_file_name(format!("{}.part", begun("new.txt").as_str().unwrap()));
+    std::fs::File::options()
+        .write(true)
+        .open(&abandoned)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(7_200))
+        .unwrap();
+    let cleared = call("storage.clear", json!({"kind": "attachments"})).unwrap();
+    assert_eq!(cleared["removed"]["files"], 2);
+    assert!(!path.exists() && !abandoned.exists() && current.exists());
     // A provider that cannot be reached answers the model list with its failure class.
     let listed =
         call("providers.models", json!({"protocol": "openai", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}))

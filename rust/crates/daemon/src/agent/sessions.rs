@@ -1,6 +1,6 @@
 //! Session lifecycle, metadata, snapshots, storage usage, and screenshot expiry.
 
-use crate::agent::images::{is_upload, is_upload_name};
+use crate::agent::images::{is_abandoned_upload, is_upload, is_upload_name};
 use crate::agent::message::SESSION_BLOBS_CHANGED;
 use crate::agent::records::{self, TranscriptRecord, UserSource};
 use crate::agent::runner::{self, SessionState};
@@ -256,7 +256,12 @@ impl Agent {
             if !self.with_idle_session(&id, || {
                 let blobs = self.sessions.blobs(&id);
                 for (name, size) in files_in(&blobs) {
-                    let matches = if kind == "attachments" { is_upload_name(&name) } else { is_screenshot_blob(&name) };
+                    // An upload still under way is left to finish.
+                    let matches = if kind == "attachments" {
+                        is_upload_name(&name) || is_abandoned_upload(&blobs, &name)
+                    } else {
+                        is_screenshot_blob(&name)
+                    };
                     if matches && std::fs::remove_file(blobs.join(&name)).is_ok() {
                         removed.add(size);
                     }
