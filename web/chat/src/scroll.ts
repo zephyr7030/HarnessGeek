@@ -36,15 +36,18 @@ export function hasScrollableOverflow(metrics: ScrollMetrics): boolean {
 export function reduceUserScroll(
   state: ScrollFollowState,
   metrics: ScrollMetrics,
+  userTouching = false,
 ): ScrollFollowState {
   const nearBottom = isNearBottom(metrics);
   let sticky = state.sticky;
-  // Disengage follow only when the user actually scrolls upward away from the bottom edge;
-  // content/layout growth that happens before ResizeObserver runs must not break follow.
-  if (nearBottom) {
-    sticky = true;
-  } else if (metrics.scrollTop < state.lastScrollTop) {
+  // While the user is actively dragging upward, break sticky immediately even within the bottom
+  // threshold so streaming ResizeObserver updates never fight a slow upward thumb drag.
+  if (metrics.scrollTop < state.lastScrollTop && (userTouching || !nearBottom)) {
     sticky = false;
+  } else if (nearBottom && !userTouching) {
+    sticky = true;
+  } else if (nearBottom && metrics.scrollTop > state.lastScrollTop) {
+    sticky = true;
   }
   const showJumpToBottom = !sticky && hasScrollableOverflow(metrics);
   return {

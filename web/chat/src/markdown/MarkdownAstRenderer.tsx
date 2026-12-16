@@ -101,7 +101,7 @@ const List = memo(function List({
 }) {
   const ListTag = node.ordered ? "ol" : "ul";
   return (
-    <ListTag start={node.ordered ? node.start || undefined : undefined}>
+    <ListTag start={node.ordered ? (node.start ?? undefined) : undefined}>
       {node.children.map((child, index) => {
         const checked = child.checked;
         const isTaskItem = typeof checked === "boolean";
@@ -122,6 +122,7 @@ const List = memo(function List({
 
 const Table = memo(function Table({ node }: { node: TableNode }) {
   const columnCount = node.children[0]?.children.length ?? 0;
+  const align = node.align ?? [];
   return (
     <div className="markdown-table-wrapper">
       <table>
@@ -129,7 +130,7 @@ const Table = memo(function Table({ node }: { node: TableNode }) {
           <thead>
             <tr>
               {node.children[0].children.map((cell, cellIndex) => (
-                <th key={cellIndex}>
+                <th key={cellIndex} style={align[cellIndex] ? { textAlign: align[cellIndex] } : undefined}>
                   <MarkdownPhrasingContent nodes={cell.children} />
                 </th>
               ))}
@@ -143,7 +144,7 @@ const Table = memo(function Table({ node }: { node: TableNode }) {
               return (
                 <tr key={rowIndex}>
                   {row.children.map((cell, cellIndex) => (
-                    <td key={cellIndex}>
+                    <td key={cellIndex} style={align[cellIndex] ? { textAlign: align[cellIndex] } : undefined}>
                       <MarkdownPhrasingContent nodes={cell.children} />
                     </td>
                   ))}

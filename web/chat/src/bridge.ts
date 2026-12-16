@@ -226,6 +226,7 @@ export interface RetryState {
 
 export interface ChatBridgeState {
   generation: number;
+  sessionEpoch: number;
   sessionId: string | null;
   sessionState: string;
   records: TranscriptRecord[];
@@ -248,6 +249,7 @@ export interface ChatBridgeState {
 export function createInitialBridgeState(): ChatBridgeState {
   return {
     generation: 0,
+    sessionEpoch: 0,
     sessionId: null,
     sessionState: "idle",
     records: [],
@@ -314,6 +316,7 @@ export function applyAppMessage(
       let next: ChatBridgeState = {
         ...state,
         generation: message.generation,
+        sessionEpoch: state.sessionEpoch + 1,
         sessionId: message.session_id,
         sessionState: message.state,
         records: [],
@@ -381,12 +384,15 @@ export function applyAppMessage(
         state.streaming && state.streaming.seq === event.seq
           ? state.streaming
           : { seq: event.seq, thinking: "", text: "", tools: [] };
-      const updated: StreamingReply =
+      const updated: StreamingReply | null =
         event.kind === "thinking"
-          ? { ...current, thinking: current.thinking + event.text }
+          ? { ...current, thinking: current.thinking + (event.text ?? "") }
           : event.kind === "text"
-            ? { ...current, text: current.text + event.text }
-            : { ...current, tools: [...current.tools, event.tool] };
+            ? { ...current, text: current.text + (event.text ?? "") }
+            : event.kind === "tool_call" && typeof event.tool === "string"
+              ? { ...current, tools: [...current.tools, event.tool] }
+              : null;
+      if (!updated) return state;
       return { ...state, streaming: updated, retry: null };
     }
     case "tool_result":

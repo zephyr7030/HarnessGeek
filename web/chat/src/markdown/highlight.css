@@ -90,16 +90,17 @@ body.light .md-code-block .token.italic {
   font-style: italic;
 }
 
+/* Light-mode syntax tokens tuned for WCAG AA (>= 4.5:1) against #F3F3FA code surfaces. */
 body.light .md-code-block .token.comment,
 body.light .md-code-block .token.prolog,
 body.light .md-code-block .token.cdata {
-  color: hsl(230, 4%, 64%);
+  color: hsl(230, 8%, 42%);
 }
 
 body.light .md-code-block .token.doctype,
 body.light .md-code-block .token.punctuation,
 body.light .md-code-block .token.entity {
-  color: hsl(230, 8%, 24%);
+  color: hsl(230, 10%, 24%);
 }
 
 body.light .md-code-block .token.attr-name,
@@ -108,11 +109,11 @@ body.light .md-code-block .token.boolean,
 body.light .md-code-block .token.constant,
 body.light .md-code-block .token.number,
 body.light .md-code-block .token.atrule {
-  color: hsl(35, 99%, 36%);
+  color: hsl(32, 95%, 30%);
 }
 
 body.light .md-code-block .token.keyword {
-  color: hsl(301, 63%, 40%);
+  color: hsl(301, 63%, 36%);
 }
 
 body.light .md-code-block .token.property,
@@ -120,7 +121,7 @@ body.light .md-code-block .token.tag,
 body.light .md-code-block .token.symbol,
 body.light .md-code-block .token.deleted,
 body.light .md-code-block .token.important {
-  color: hsl(5, 74%, 59%);
+  color: hsl(4, 72%, 44%);
 }
 
 body.light .md-code-block .token.selector,
@@ -131,15 +132,15 @@ body.light .md-code-block .token.inserted,
 body.light .md-code-block .token.regex,
 body.light .md-code-block .token.attr-value,
 body.light .md-code-block .token.attr-value > .token.punctuation {
-  color: hsl(119, 34%, 47%);
+  color: hsl(122, 46%, 32%);
 }
 
 body.light .md-code-block .token.variable,
 body.light .md-code-block .token.operator,
 body.light .md-code-block .token.function {
-  color: hsl(221, 87%, 60%);
+  color: hsl(221, 83%, 44%);
 }
 
 body.light .md-code-block .token.url {
-  color: hsl(198, 99%, 37%);
+  color: hsl(198, 95%, 31%);
 }

@@ -1,8 +1,24 @@
 import { postToApp, type NavigationSwipe } from "./bridge.ts";
 
-function ownsHorizontalScroll(target: Element, viewport: HTMLElement): boolean {
+function canScrollHorizontallyInDirection(
+  target: Element,
+  viewport: HTMLElement,
+  direction: NavigationSwipe["direction"],
+): boolean {
   for (let element: Element | null = target; element && element !== viewport; element = element.parentElement) {
-    if (element.scrollWidth > element.clientWidth && /^(auto|scroll)$/.test(getComputedStyle(element).overflowX)) return true;
+    // 2px sub-pixel tolerance avoids KaTeX italic overhang blocking navigation swipes.
+    if (
+      element.scrollWidth > element.clientWidth + 2 &&
+      /^(auto|scroll)$/.test(getComputedStyle(element).overflowX)
+    ) {
+      if (direction === "right") {
+        // Swiping right scrolls content toward scrollLeft = 0; at the left edge hand off to drawer.
+        if (element.scrollLeft > 1) return true;
+      } else {
+        // Swiping left scrolls content toward the right edge; at the right edge hand off to new chat.
+        if (element.scrollLeft + element.clientWidth < element.scrollWidth - 1) return true;
+      }
+    }
   }
   return false;
 }
@@ -21,6 +37,7 @@ export function releaseVelocity(samples: readonly { t: number; d: number }[]): n
 export function listenForChatSwipes(viewport: HTMLElement, generation: number, slop: number): () => void {
   let touch: {
     id: number;
+    target: Element;
     x: number;
     y: number;
     direction?: NavigationSwipe["direction"];
@@ -55,6 +72,7 @@ export function listenForChatSwipes(viewport: HTMLElement, generation: number, s
   }
 
   function onDown(event: PointerEvent) {
+    suppressClickUntil = 0;
     if (event.pointerType !== "touch") return;
     if (!event.isPrimary) {
       finish("cancel");
@@ -62,9 +80,9 @@ export function listenForChatSwipes(viewport: HTMLElement, generation: number, s
     }
     const target = event.target;
     if (!(target instanceof Element) || target.closest("a,input,select,textarea,[contenteditable]") ||
-        window.getSelection()?.isCollapsed === false || ownsHorizontalScroll(target, viewport)) return;
+        window.getSelection()?.isCollapsed === false) return;
     // A quick flick may move only once more: the speed counts from the touch.
-    touch = { id: event.pointerId, x: event.screenX, y: event.screenY, distance: 0, samples: [{ t: event.timeStamp, d: 0 }] };
+    touch = { id: event.pointerId, target, x: event.screenX, y: event.screenY, distance: 0, samples: [{ t: event.timeStamp, d: 0 }] };
   }
 
   function onMove(event: PointerEvent) {
@@ -82,7 +100,14 @@ export function listenForChatSwipes(viewport: HTMLElement, generation: number, s
         touch = null;
         return;
       }
-      touch.direction = dx < 0 ? "left" : "right";
+      const direction: NavigationSwipe["direction"] = dx < 0 ? "left" : "right";
+      if (canScrollHorizontallyInDirection(touch.target, viewport, direction)) {
+        touch = null;
+        return;
+      }
+      touch.direction = direction;
+      // Notify bubble long-press timers immediately so a horizontal swipe never opens the menu.
+      viewport.dispatchEvent(new CustomEvent("hg-nav-swipe-start"));
     }
     touch.distance = Math.max(0, (touch.direction === "left" ? -dx : dx) - slop);
     touch.samples.push({ t: event.timeStamp, d: touch.distance });

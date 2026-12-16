@@ -505,4 +505,19 @@ describe("row entrance", () => {
     assert.deepEqual(enteringKeys(["u1", "ft2"], new Set(["u1", "t2", "c3"])), []);
     assert.deepEqual(enteringKeys(["u1", "r2"], new Set()), ["u1", "r2"]);
   });
+
+  it("renders failed or malformed ask_user calls as failed tool rows instead of cancelled ask cards", () => {
+    const state = buildSessionState(
+      [
+        user(1, "run"),
+        toolCall(2, "q-err", "ask_user", { action: "ask", input: { question: "Pick?" } }),
+        toolResult(3, "q-err", "error", "ask_user is disabled in automation"),
+        turnEnd(4, "completed"),
+      ],
+      "idle",
+    );
+    const items = deriveChatView(state).items;
+    assert.equal(items.some((i) => i.type === "ask"), false);
+    assert.equal(items.some((i) => i.type === "folded"), true);
+  });
 });

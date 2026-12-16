@@ -63,15 +63,21 @@ export function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollStateRef = useRef(createScrollFollowState());
+  const userTouchingRef = useRef(false);
+  const smoothScrollRef = useRef(false);
+  const lastSessionIdRef = useRef<string | null>(null);
   const requestedOlderKeyRef = useRef<string | null>(null);
   const prependAnchorRef = useRef<{
     generation: number;
+    anchorKey: string | null;
+    anchorTop: number;
     heightBefore: number;
     scrollTopBefore: number;
   } | null>(null);
 
   useEffect(() => {
     const onError = (event: ErrorEvent) => {
+      if (event.message && /ResizeObserver loop/i.test(event.message)) return;
       setRuntimeError(event.message || "Unhandled script error");
     };
     const onRejection = (event: PromiseRejectionEvent) => {
@@ -87,13 +93,34 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    setRuntimeError(null);
+  }, [state.generation]);
+
+  useEffect(() => {
     const unsubscribe = subscribeFromApp((message) => {
       if (message.type === "older") {
         const el = scrollRef.current;
-        // CSS scroll anchoring suppresses anchoring at scrollTop == 0; preserve top item manually.
-        if (el && el.scrollTop <= 1) {
+        if (el) {
+          // Capture the first visible row after the top edge so prepended/folded records keep position.
+          const containerTop = el.getBoundingClientRect().top;
+          const rows = el.querySelectorAll<HTMLElement>("[data-row-key]");
+          let anchorKey: string | null = null;
+          let anchorTop = 0;
+          for (let i = 0; i < rows.length; i += 1) {
+            const rect = rows[i].getBoundingClientRect();
+            if (rect.bottom > containerTop + 1) {
+              // Prefer the second visible row if available in case the very first row merges into a FoldedItem.
+              const pick = i === 0 && rows.length > 1 ? rows[1] : rows[i];
+              anchorKey = pick.dataset.rowKey ?? null;
+              anchorTop = pick.getBoundingClientRect().top;
+              break;
+            }
+          }
+          scrollStateRef.current = { ...scrollStateRef.current, sticky: false };
           prependAnchorRef.current = {
             generation: message.generation,
+            anchorKey,
+            anchorTop,
             heightBefore: el.scrollHeight,
             scrollTopBefore: el.scrollTop,
           };
@@ -140,7 +167,9 @@ export function App() {
   const snapToBottom = useCallback((forceSticky = false) => {
     const el = scrollRef.current;
     if (!el) return;
+    if (!forceSticky && (userTouchingRef.current || smoothScrollRef.current)) return;
     if (forceSticky || scrollStateRef.current.sticky) {
+      smoothScrollRef.current = false;
       el.scrollTop = el.scrollHeight;
       scrollStateRef.current = engageStickyScroll(el.scrollTop);
       setShowJumpToBottom(false);
@@ -156,31 +185,46 @@ export function App() {
       imageRevision={imageRevision}
       running={running}
       editEnabled={editEnabled}
-      endsTurn={recorded.turnEndKeys.has(item.key)}
-      turnEndKeys={recorded.turnEndKeys}
+      touchSlop={touchSlop}
+      endsTurn={!running && recorded.turnEndKeys.has(item.key)}
       taskOutputs={taskOutputs}
       strings={strings}
       onUpdate={snapToBottom}
     />
-  ), [generation, sessionId, imageRevision, running, editEnabled, recorded.turnEndKeys, taskOutputs, strings, snapToBottom]);
+  ), [generation, sessionId, imageRevision, running, editEnabled, touchSlop, recorded.turnEndKeys, taskOutputs, strings, snapToBottom]);
   const transient = deriveTransientItems(state);
-  // Rows added at the end keep their entering class for the length of the transition, so a row
-  // re-rendered by streaming meanwhile does not cut it short.
-  // History is looked through only when it changes; a streaming render brings live rows only,
-  // after the last history row, which has been seen.
-  const scope = `${generation}:${sessionId ?? ""}`;
-  const transientKeys = transient.map((item) => item.key);
-  const motionRef = useRef<RowMotion | null>(null);
+  const allItems = useMemo(() => [...history, ...transient], [history, transient]);
+  // Scope RowMotion by sessionEpoch so each full snapshot starts cleanly without replaying entry
+  // animations across all history rows. Keep history + transient in ONE array so streaming items
+  // commit in place without unmounting expanded thinking blocks or code scroll positions.
+  const scope = `${generation}:${sessionId ?? ""}:${state.sessionEpoch}`;
+  const allKeys = allItems.map((item) => item.key);
+  const motionRef = useRef<(RowMotion & { pendingTexts: Set<string> }) | null>(null);
   const now = performance.now();
   let motion = motionRef.current;
   if (motion === null || motion.scope !== scope) {
-    motion = { scope, history, seen: new Set([...history.map((item) => item.key), ...transientKeys]), until: new Map() };
+    motion = {
+      scope,
+      history,
+      seen: new Set(allKeys),
+      until: new Map(),
+      pendingTexts: new Set(state.pending.map((p) => p.text)),
+    };
     motionRef.current = motion;
   } else {
-    const keys = motion.history === history ? transientKeys : [...history.map((item) => item.key), ...transientKeys];
-    for (const key of enteringKeys(keys, motion.seen)) motion.until.set(key, now + ROW_ENTER_WINDOW_MS);
-    for (const key of keys) motion.seen.add(key);
+    // When a local PendingMessage (u-<id>) commits as a UserItem (u<seq>), mark u<seq> already
+    // seen so the user's bubble does not replay its entrance fade/lift animation.
+    if (motion.pendingTexts.size > 0) {
+      for (const item of history) {
+        if (item.type === "user" && !motion.seen.has(item.key) && motion.pendingTexts.has(item.text)) {
+          motion.seen.add(item.key);
+        }
+      }
+    }
+    for (const key of enteringKeys(allKeys, motion.seen)) motion.until.set(key, now + ROW_ENTER_WINDOW_MS);
+    for (const key of allKeys) motion.seen.add(key);
     motion.history = history;
+    motion.pendingTexts = new Set(state.pending.map((p) => p.text));
   }
   for (const [key, until] of motion.until) {
     if (until <= now) motion.until.delete(key);
@@ -189,13 +233,16 @@ export function App() {
   const enteringSet = useMemo(() => new Set(enteringSignature ? enteringSignature.split("\n") : []), [enteringSignature]);
   const wrapRow = useCallback(
     (item: ChatViewItem) => (
-      <div key={`${generation}:${item.key}`} className={clsx("row", enteringSet.has(item.key) && "row-enter")}>
+      <div
+        key={`${generation}:${item.key}`}
+        data-row-key={item.key}
+        className={clsx("row", enteringSet.has(item.key) && "row-enter")}
+      >
         {renderRow(item)}
       </div>
     ),
     [generation, renderRow, enteringSet],
   );
-  const historyRows = useMemo(() => history.map(wrapRow), [history, wrapRow]);
 
   const maybePrefetchOlder = useCallback(
     (el: HTMLDivElement) => {
@@ -222,12 +269,13 @@ export function App() {
     [state.hasOlder, state.generation, firstSeq],
   );
 
-  // Follow content & bottom inset changes when sticky.
+  // Follow content & bottom inset changes when sticky (paused while finger is dragging).
   useLayoutEffect(() => {
     const content = contentRef.current;
     const scroll = scrollRef.current;
     if (!content || !scroll) return;
     const observer = new ResizeObserver(() => {
+      if (userTouchingRef.current || smoothScrollRef.current) return;
       if (scrollStateRef.current.sticky) {
         scroll.scrollTop = scroll.scrollHeight;
         scrollStateRef.current = engageStickyScroll(scroll.scrollTop);
@@ -247,27 +295,42 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
-  // Preserve viewport position when older messages prepend while scrolled to scrollTop == 0.
+  // Preserve viewport position when older messages prepend (even if top rows merge into a FoldedItem).
   useLayoutEffect(() => {
     const anchor = prependAnchorRef.current;
     if (!anchor) return;
     prependAnchorRef.current = null;
     if (anchor.generation !== state.generation) return;
     const el = scrollRef.current;
-    if (!el || el.scrollTop > 1) return;
-    const delta = el.scrollHeight - anchor.heightBefore;
-    if (delta > 0) {
-      el.scrollTop = anchor.scrollTopBefore + delta;
-      scrollStateRef.current = { ...scrollStateRef.current, lastScrollTop: el.scrollTop };
+    if (!el) return;
+    const targetRow = anchor.anchorKey
+      ? el.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(anchor.anchorKey)}"]`)
+      : null;
+    if (targetRow) {
+      const shift = targetRow.getBoundingClientRect().top - anchor.anchorTop;
+      if (Math.abs(shift) > 0.5) {
+        el.scrollTop += shift;
+      }
+    } else if (el.scrollTop <= 1) {
+      const delta = el.scrollHeight - anchor.heightBefore;
+      if (delta > 0) el.scrollTop = anchor.scrollTopBefore + delta;
     }
+    scrollStateRef.current = { ...scrollStateRef.current, sticky: false, lastScrollTop: el.scrollTop };
   }, [state.generation, state.sessionId, state.records, state.hasOlder]);
 
-  // Reset follow state on session/generation switch or explicit scroll_to_bottom command.
+  // Reset follow state on conversation switch or explicit scroll_to_bottom command;
+  // on reconnect resync of the same conversation, preserve reading position if scrolled up.
   useLayoutEffect(() => {
     prependAnchorRef.current = null;
     requestedOlderKeyRef.current = null;
-    snapToBottom(true);
-  }, [state.generation, state.sessionId, state.scrollToBottomSignal, snapToBottom]);
+    const switchedConversation = state.sessionId !== lastSessionIdRef.current;
+    lastSessionIdRef.current = state.sessionId;
+    snapToBottom(switchedConversation || scrollStateRef.current.sticky);
+  }, [state.generation, state.sessionEpoch, state.sessionId, snapToBottom]);
+
+  useLayoutEffect(() => {
+    if (state.scrollToBottomSignal > 0) snapToBottom(true);
+  }, [state.scrollToBottomSignal, snapToBottom]);
 
   // The insets change the list's padding: the input's rest band below, and above the top that
   // the App's lift of the page hides. A list at the bottom stays there; elsewhere scroll anchoring
@@ -284,19 +347,48 @@ export function App() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const onTouchStart = () => {
+      userTouchingRef.current = true;
+      smoothScrollRef.current = false;
+    };
+    const onTouchEnd = () => {
+      userTouchingRef.current = false;
+    };
+    const onScrollEnd = () => {
+      if (smoothScrollRef.current) {
+        smoothScrollRef.current = false;
+        scrollStateRef.current = engageStickyScroll(el.scrollTop);
+        setShowJumpToBottom(false);
+      }
+    };
     const onScroll = () => {
-      const next = reduceUserScroll(scrollStateRef.current, {
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-      });
+      if (smoothScrollRef.current) return;
+      const next = reduceUserScroll(
+        scrollStateRef.current,
+        {
+          scrollTop: el.scrollTop,
+          scrollHeight: el.scrollHeight,
+          clientHeight: el.clientHeight,
+        },
+        userTouchingRef.current,
+      );
       scrollStateRef.current = next;
       setShowJumpToBottom(next.showJumpToBottom);
       maybePrefetchOlder(el);
     };
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    el.addEventListener("scrollend", onScrollEnd, { passive: true });
     el.addEventListener("scroll", onScroll, { passive: true });
     maybePrefetchOlder(el);
-    return () => el.removeEventListener("scroll", onScroll);
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+      el.removeEventListener("scrollend", onScrollEnd);
+      el.removeEventListener("scroll", onScroll);
+    };
   }, [maybePrefetchOlder]);
 
   return (
@@ -321,35 +413,48 @@ export function App() {
             <button
               type="button"
               className="load-older-btn"
-              onClick={() => postToApp({ type: "load_older", generation: state.generation, before_seq: firstSeq })}
+              onClick={() => {
+                scrollStateRef.current = { ...scrollStateRef.current, sticky: false };
+                postToApp({ type: "load_older", generation: state.generation, before_seq: firstSeq });
+              }}
             >
               {strings.loadOlder}
             </button>
           ) : null}
 
-          {historyRows}
-          {transient.map(wrapRow)}
+          {allItems.map(wrapRow)}
 
           {activity ? <ActivityRow label={activity.label} waitingDots={activity.waitingDots} /> : null}
         </div>
-        <div className={clsx("jump-bottom-anchor", showJumpToBottom && "shown")}>
-          <button
-              type="button"
-              className="jump-bottom-fab"
-              aria-label={strings.latestMessage}
-              aria-hidden={!showJumpToBottom}
-              tabIndex={showJumpToBottom ? 0 : -1}
-              onClick={() => {
-                const el = scrollRef.current;
-                if (!el) return;
-                scrollStateRef.current = engageStickyScroll(el.scrollTop);
-                setShowJumpToBottom(false);
-                el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-              }}
-            >
-              <ArrowDownwardIcon size={20} />
-            </button>
-        </div>
+      </div>
+      <div className={clsx("jump-bottom-anchor", showJumpToBottom && "shown")}>
+        <button
+          type="button"
+          className="jump-bottom-fab"
+          aria-label={strings.latestMessage}
+          aria-hidden={!showJumpToBottom}
+          tabIndex={showJumpToBottom ? 0 : -1}
+          onClick={() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            setShowJumpToBottom(false);
+            if (state.style?.reduced_motion) {
+              el.scrollTop = el.scrollHeight;
+              scrollStateRef.current = engageStickyScroll(el.scrollTop);
+            } else {
+              smoothScrollRef.current = true;
+              el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+              window.setTimeout(() => {
+                if (smoothScrollRef.current) {
+                  smoothScrollRef.current = false;
+                  scrollStateRef.current = engageStickyScroll(el.scrollTop);
+                }
+              }, 450);
+            }
+          }}
+        >
+          <ArrowDownwardIcon size={20} />
+        </button>
       </div>
     </div>
   );

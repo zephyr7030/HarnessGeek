@@ -178,10 +178,17 @@
   display: block;
   text-align: center;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: visible;
   max-width: 100%;
-  padding: 4px 0;
+  padding: 6px 0;
   margin: 12px 0;
+}
+
+.ds-markdown-math:not(.katex-display) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: bottom;
 }
 
 .md-code-block {

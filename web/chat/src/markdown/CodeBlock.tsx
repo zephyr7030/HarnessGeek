@@ -1,5 +1,5 @@
 // Adapted from deepseek-ai/chat-demo@cdf9617 (MIT License).
-import { memo, useEffect, useMemo, useReducer, useState } from "react";
+import { memo, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { postToApp } from "../bridge.ts";
 import { CheckIcon, CopyIcon } from "../components/Icons.tsx";
 import type { ChatStrings } from "../strings.ts";
@@ -16,9 +16,14 @@ export const CodeBlock = memo(function CodeBlock({
   strings: ChatStrings;
 }) {
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const rerender = useReducer((n: number) => n + 1, 0)[1];
   const lang = getHighlightLang(infostring);
   const loaded = lang !== null && isHighlightLoaded(lang);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (lang === null || loaded) return;
@@ -35,8 +40,12 @@ export const CodeBlock = memo(function CodeBlock({
   }, [lang, loaded, rerender]);
 
   const renderedHtml = useMemo(() => {
-    if (lang !== null && isHighlightLoaded(lang) && Prism.languages[lang]) {
-      return Prism.highlight(code, Prism.languages[lang], lang);
+    if (lang !== null && code.length <= 50_000 && isHighlightLoaded(lang) && Prism.languages[lang]) {
+      try {
+        return Prism.highlight(code, Prism.languages[lang], lang);
+      } catch {
+        // Fall through to plain encoded text if a grammar fails on unusual input.
+      }
     }
     return Prism.util.encode(code) as string;
   }, [code, lang, loaded]);
@@ -54,7 +63,11 @@ export const CodeBlock = memo(function CodeBlock({
             onClick={() => {
               postToApp({ type: "copy", text: code });
               setCopied(true);
-              window.setTimeout(() => setCopied(false), 1500);
+              if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+              copyTimerRef.current = window.setTimeout(() => {
+                copyTimerRef.current = null;
+                setCopied(false);
+              }, 1500);
             }}
           >
             {copied ? <CheckIcon size={15} /> : <CopyIcon size={15} />}

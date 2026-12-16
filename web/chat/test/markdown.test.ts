@@ -74,6 +74,9 @@ describe("markdown parsing & highlight", () => {
     assert.equal(sanitizeUrl("example.com"), "https://example.com/");
     assert.equal(sanitizeUrl("javascript:alert(1)"), undefined);
     assert.equal(sanitizeUrl("file:///etc/passwd"), undefined);
+    assert.equal(sanitizeUrl("/sdcard/backup.sh"), undefined);
+    assert.equal(sanitizeUrl("./README.md"), undefined);
+    assert.equal(sanitizeUrl("README.md"), undefined);
   });
 });
 

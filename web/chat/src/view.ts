@@ -187,7 +187,7 @@ function joinThinking(record: TranscriptRecord): string {
   return record.body.thinking
     .filter((block) => block.type === "thinking" && block.text)
     .map((block) => block.text ?? "")
-    .join("");
+    .join("\n\n");
 }
 
 function foldItems(
@@ -407,25 +407,46 @@ export function deriveRecordedView(
         }
         break;
       }
-      case "tool_call":
+      case "tool_call": {
+        const res = results.get(body.call_id);
+        const fullOverride = res ? toolResults[res.seq] : undefined;
+        const resultBody =
+          fullOverride && fullOverride.body.kind === "tool_result" ? fullOverride.body : res?.body ?? null;
         if (body.tool === ASK_USER) {
           const input = asObject(asObject(body.arguments)?.input);
+          const question = typeof input?.question === "string" ? input.question : "";
           const rawOptions = Array.isArray(input?.options) ? input.options : [];
-          recorded.push({
-            type: "ask",
-            key: `a${record.seq}`,
-            seq: record.seq,
-            callId: body.call_id,
-            question: typeof input?.question === "string" ? input.question : "",
-            options: rawOptions.filter((opt): opt is string => typeof opt === "string"),
-            answer: answers.get(body.call_id) ?? null,
-            cancelled: results.has(body.call_id),
-          });
+          // A malformed, duplicate, or automation-rejected ask_user fails with outcome="error";
+          // render it as a normal failed tool row instead of a fake cancelled question card.
+          if (resultBody?.outcome === "error" || question.trim().length === 0) {
+            const toolDiffs = diffs.get(body.call_id) ?? [];
+            recorded.push({
+              type: "tool",
+              key: `c${record.seq}`,
+              seq: record.seq,
+              callId: body.call_id,
+              tool: body.tool,
+              arguments: body.arguments,
+              result: resultBody,
+              resultSeq: res?.seq ?? null,
+              diffs: toolDiffs,
+              hasTextDiff: toolDiffs.some((d) => d.change.type === "text"),
+              added: toolDiffs.reduce((sum, d) => sum + (d.change.added ?? 0), 0),
+              removed: toolDiffs.reduce((sum, d) => sum + (d.change.removed ?? 0), 0),
+            });
+          } else {
+            recorded.push({
+              type: "ask",
+              key: `a${record.seq}`,
+              seq: record.seq,
+              callId: body.call_id,
+              question,
+              options: rawOptions.filter((opt): opt is string => typeof opt === "string"),
+              answer: answers.get(body.call_id) ?? null,
+              cancelled: resultBody?.outcome === "cancelled",
+            });
+          }
         } else {
-          const res = results.get(body.call_id);
-          const fullOverride = res ? toolResults[res.seq] : undefined;
-          const resultBody =
-            fullOverride && fullOverride.body.kind === "tool_result" ? fullOverride.body : res?.body ?? null;
           const toolDiffs = diffs.get(body.call_id) ?? [];
           recorded.push({
             type: "tool",
@@ -443,6 +464,7 @@ export function deriveRecordedView(
           });
         }
         break;
+      }
       case "summary":
         recorded.push({
           type: "summary",

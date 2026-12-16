@@ -100,6 +100,7 @@ const ThinkingView = memo(function ThinkingView({
       <button
         type="button"
         className="collapse-header"
+        aria-expanded={open}
         onClick={() => {
           touched.current = true;
           setOpen((v) => !v);
@@ -245,7 +246,7 @@ const ToolView = memo(function ToolView({
   return (
     <div className="tool-block">
       <div className="tool-header-row">
-        <button type="button" className="tool-row" onClick={() => setOpen((v) => !v)}>
+        <button type="button" className="tool-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
           {outcome === null ? (
             <span className="spinner" aria-hidden="true" />
           ) : (
@@ -268,6 +269,7 @@ const ToolView = memo(function ToolView({
           <button
             type="button"
             className="diff-badge-btn"
+            aria-label={item.hasTextDiff ? `${strings.fileChanges} +${item.added} \u2212${item.removed}` : strings.fileChanges}
             onClick={() =>
               postToApp({
                 type: "open_diff",
@@ -279,7 +281,7 @@ const ToolView = memo(function ToolView({
             {item.hasTextDiff ? (
               <>
                 <span className="added">+{item.added}</span>
-                <span className="removed">-{item.removed}</span>
+                <span className="removed">&minus;{item.removed}</span>
               </>
             ) : (
               <span className="changes-link">{strings.fileChanges}</span>
@@ -353,6 +355,10 @@ const AskView = memo(function AskView({
   generation: number;
   strings: ChatStrings;
 }) {
+  const [submitting, setSubmitting] = useState(false);
+  useEffect(() => {
+    if (item.answer !== null || item.cancelled) setSubmitting(false);
+  }, [item.answer, item.cancelled]);
   const open = item.answer === null && !item.cancelled;
   return (
     <div className="ask-card">
@@ -365,9 +371,10 @@ const AskView = memo(function AskView({
               key={`${item.key}-opt-${index}`}
               type="button"
               className={`ask-option ${chosen ? "chosen" : ""}`}
-              disabled={!open}
+              disabled={!open || submitting}
               onClick={() => {
-                if (!open) return;
+                if (!open || submitting) return;
+                setSubmitting(true);
                 postToApp({
                   type: "answer",
                   generation,
@@ -381,6 +388,7 @@ const AskView = memo(function AskView({
               {chosen ? (
                 <span className="added ask-mark">
                   <CheckIcon size={18} />
+                  <span className="sr-only">{strings.askChosen}</span>
                 </span>
               ) : open ? (
                 <span className="muted ask-mark">
@@ -397,12 +405,14 @@ const AskView = memo(function AskView({
             <span className="ask-opt-text">{item.answer}</span>
             <span className="added ask-mark">
               <CheckIcon size={18} />
+              <span className="sr-only">{strings.askChosen}</span>
             </span>
           </div>
         ) : open ? (
           <button
             type="button"
             className="ask-option"
+            disabled={submitting}
             onClick={() =>
               postToApp({
                 type: "answer_other",
@@ -468,8 +478,8 @@ const EndedView = memo(function EndedView({
     <div className={`ended-block ${cut ? "muted" : "error"}`}>
       <div className="ended-row">
         <span>{text}</span>
-        {item.cause && item.error ? (
-          <button type="button" className="text-btn" onClick={() => setDetails((v) => !v)}>
+        {item.error && (item.cause || item.status === "interrupted") ? (
+          <button type="button" className="text-btn" aria-expanded={details} onClick={() => setDetails((v) => !v)}>
             {strings.errorDetails}
           </button>
         ) : null}
@@ -562,7 +572,7 @@ const FoldedView = memo(function FoldedView({
   imageRevision,
   running,
   editEnabled,
-  turnEndKeys,
+  touchSlop,
   taskOutputs,
   strings,
   onUpdate,
@@ -573,7 +583,7 @@ const FoldedView = memo(function FoldedView({
   imageRevision: number;
   running: boolean;
   editEnabled: boolean;
-  turnEndKeys: Set<string>;
+  touchSlop?: number;
   taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
   onUpdate?: () => void;
@@ -581,7 +591,7 @@ const FoldedView = memo(function FoldedView({
   const [open, setOpen] = useState(false);
   return (
     <div className="folded-block">
-      <button type="button" className="collapse-header" onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="collapse-header" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span>{strings.foldedSteps(item.items.length)}</span>
         <span className={clsx("chevron", !open && "closed")}>
           <ExpandMoreIcon size={16} />
@@ -598,8 +608,8 @@ const FoldedView = memo(function FoldedView({
               imageRevision={imageRevision}
               running={running}
               editEnabled={editEnabled}
-              endsTurn={turnEndKeys.has(child.key)}
-              turnEndKeys={turnEndKeys}
+              touchSlop={touchSlop}
+              endsTurn={false}
               taskOutputs={taskOutputs}
               strings={strings}
               onUpdate={onUpdate}
@@ -618,8 +628,8 @@ export const ChatItemRow = memo(function ChatItemRow({
   imageRevision,
   running,
   editEnabled,
+  touchSlop,
   endsTurn,
-  turnEndKeys,
   taskOutputs,
   strings,
   onUpdate,
@@ -630,8 +640,8 @@ export const ChatItemRow = memo(function ChatItemRow({
   imageRevision: number;
   running: boolean;
   editEnabled: boolean;
+  touchSlop?: number;
   endsTurn: boolean;
-  turnEndKeys: Set<string>;
   taskOutputs: Record<string, JsonValue>;
   strings: ChatStrings;
   onUpdate?: () => void;
@@ -645,6 +655,7 @@ export const ChatItemRow = memo(function ChatItemRow({
           sessionId={sessionId}
           imageRevision={imageRevision}
           editEnabled={editEnabled}
+          touchSlop={touchSlop}
           strings={strings}
         />
       );
@@ -694,7 +705,7 @@ export const ChatItemRow = memo(function ChatItemRow({
           imageRevision={imageRevision}
           running={running}
           editEnabled={editEnabled}
-          turnEndKeys={turnEndKeys}
+          touchSlop={touchSlop}
           taskOutputs={taskOutputs}
           strings={strings}
           onUpdate={onUpdate}

@@ -11,17 +11,20 @@ export const Link = memo(function Link({
   node: LinkNode;
   children: ReactNode;
 }) {
-  if (node.url.startsWith("#") || node.url.startsWith("mailto:")) {
+  const lower = node.url.trim().toLowerCase();
+  if (lower.startsWith("#") || lower.startsWith("mailto:")) {
     return <>{children}</>;
   }
   const href = sanitizeUrl(node.url);
+  if (!href) {
+    return <span>{children}</span>;
+  }
   return (
     <a
       href={href}
       title={node.title || undefined}
       rel="noreferrer"
       onClick={(event) => {
-        if (!href) return;
         event.preventDefault();
         postToApp({ type: "open_link", url: href });
       }}
