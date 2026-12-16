@@ -440,7 +440,7 @@ impl ListSummary {
     pub(crate) fn of(records: &[TranscriptRecord]) -> Self {
         Self {
             updated_ms: records.last().map(|record| record.at_ms),
-            source: first_source(records),
+            source: session_source(records),
             waiting: matches!(runner::session_state(records), SessionState::Waiting { .. }),
             last_end: crate::agent::store::effective(records).into_iter().rev().find_map(|record| match &record.body {
                 records::RecordBody::TurnEnd { status, .. } => Some((record.seq, *status)),
@@ -570,8 +570,19 @@ fn shrink_record(mut record: Value, room: usize) -> Value {
     record
 }
 
-fn first_source(records: &[TranscriptRecord]) -> Option<UserSource> {
-    records.iter().find_map(|record| match &record.body {
+/// Effective list source of a session: an automation (or session-created) conversation becomes a
+/// normal user conversation once the user sends a message, interjection, or answer (ui.md §3).
+fn session_source(records: &[TranscriptRecord]) -> Option<UserSource> {
+    let effective = crate::agent::store::effective(records);
+    if effective.iter().any(|record| {
+        matches!(
+            &record.body,
+            records::RecordBody::User { source: UserSource::User | UserSource::Interjection | UserSource::Answer, .. }
+        )
+    }) {
+        return Some(UserSource::User);
+    }
+    effective.iter().find_map(|record| match &record.body {
         records::RecordBody::User { source, .. } => Some(*source),
         _ => None,
     })
@@ -674,6 +685,18 @@ mod tests {
         assert_eq!(list_state_name(None, &ListSummary::of(&completed), Some(2)), "idle");
         // Legacy meta (`read_seq == None`) treats everything as read.
         assert_eq!(list_state_name(None, &ListSummary::of(&completed), None), "idle");
+
+        // Pure automation stays `automation`; user takeover (message/interjection) promotes it to `user`.
+        assert_eq!(ListSummary::of(&completed).source, Some(UserSource::Automation));
+        let mut taken_over = completed.clone();
+        taken_over.push(rec(3, runner::user_record("follow up".into(), UserSource::User)));
+        assert_eq!(ListSummary::of(&taken_over).source, Some(UserSource::User));
+        let mut interjected = completed.clone();
+        interjected.push(rec(3, runner::user_record("wait".into(), UserSource::Interjection)));
+        assert_eq!(ListSummary::of(&interjected).source, Some(UserSource::User));
+        // Rewinding the user takeover restores `automation`.
+        taken_over.push(rec(4, records::RecordBody::Rewind { to_seq: 2 }));
+        assert_eq!(ListSummary::of(&taken_over).source, Some(UserSource::Automation));
 
         // Waiting for answer.
         let waiting = vec![

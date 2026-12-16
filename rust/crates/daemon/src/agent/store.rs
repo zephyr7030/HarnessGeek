@@ -22,6 +22,7 @@ use std::{
 const META: &str = "meta.json";
 const TRANSCRIPT: &str = "transcript.jsonl";
 const DERIVED: &str = "summary.json";
+const DERIVED_VERSION: u32 = 2;
 const BLOBS: &str = "blobs";
 #[cfg(any(unix, test))]
 const IMAGE_CHUNK_BYTES: u64 = 512 * 1024;
@@ -81,6 +82,8 @@ pub struct SessionMeta {
 
 #[derive(Serialize, Deserialize)]
 struct Derived<T> {
+    #[serde(default)]
+    version: u32,
     transcript_len: u64,
     value: T,
 }
@@ -193,8 +196,9 @@ impl SessionStore {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(0),
             Err(error) => Err(io_error("cannot read transcript", &error)),
         };
-        // A cache that does not read is derived again and replaced, like a stale one.
+        // A cache that does not read or has an older derivation version is derived again and replaced.
         if let Ok(Some(cached)) = read_json::<Derived<T>>(&directory.join(DERIVED))
+            && cached.version == DERIVED_VERSION
             && cached.transcript_len == transcript_len()?
         {
             return Ok(cached.value);
@@ -205,7 +209,7 @@ impl SessionStore {
         let transcript_len = transcript_len()?;
         let value = derive(&self.read_records(id)?);
         if directory.join(META).is_file() {
-            write_json(&directory.join(DERIVED), &Derived { transcript_len, value: &value })?;
+            write_json(&directory.join(DERIVED), &Derived { version: DERIVED_VERSION, transcript_len, value: &value })?;
         }
         Ok(value)
     }
