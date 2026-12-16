@@ -1,5 +1,38 @@
 # Changelog / 更新日志
 
+## 0.2.3 — screen-operation edge glow, automation reliability & core hardening / 屏幕操作边缘流光、自动化体验修复与内核全面加固
+
+### English
+
+**New**
+- **Foreground screen-operation overlay**: while the agent operates another app's screen, an Android 13+ AGSL `RuntimeShader` edge glow and a compact top task pill (status dot, task/step label, 1-tap Stop button, tap to jump back to the chat, horizontal swipe to tuck) appear in the foreground, automatically hiding for 2 VSync frames around `visual.observe` screenshots and filtering out of UI hierarchy dumps. `SYSTEM_ALERT_WINDOW` is granted automatically alongside notifications.
+- **Automation takeover promotion**: once the user sends a message, interjection, or answer in an automation-started conversation, it automatically promotes into the normal time-grouped conversation list instead of remaining permanently under the Automations folder.
+
+**Changed**
+- Stopped, failed, and interrupted turns now keep earlier completed thinking/tool segments folded under `N steps done` (leaving only non-ok tools and the trailing stop step visible), skip whitespace-only assistant replies, and show `visual.interact` operations (e.g. `interact tap`) instead of observation UUIDs.
+- Turn environment timestamps now use RFC3339 with seconds, and `# Environment` explicitly states the active agent name.
+- Recorded the associated `session_id` in `AutomationExecutionSummary` and clamped automation element clicks to visible display bounds.
+
+**Fixed**
+- **Visual & `FLAG_SECURE` resilience**: `visual.aim` now matches controls structurally (ignoring volatile rotating search hints and full-screen XML hashes), oversized node text truncates cleanly, foreground package detection scans past `max_nodes`, paste supports up to 64 KiB, and `visual.observe` detects Android `FLAG_SECURE` windows so the model stops retrying black screenshots or altering device power settings.
+- **Agent & provider state machine**: eliminated TOCTOU races in `chat.edit`/`chat.regenerate`, blocked `resume` on waiting/empty sessions, unified `Err` turn finalization (`close_open_calls` + `keep_unrun`), fixed compaction accounting for freshly cleared tool results, and hardened Anthropic/OpenAI/Gemini streaming, SSE EOF flush, HTTP-date validation, and cached `rustls` TLS config.
+- **Tools, Magisk & build**: fixed `netlink` alignment underflow, recursive N-level union schema validation, `filesystem.read` `ESPIPE`/offset bounds, symlink/size-safe `filesystem.write` edits, `guard` `spawn_failed` isolation, artifact clock-skew/temp-file pruning, noisy `frontend_request` lifecycle log flooding, `update.sh` atomic staging, cross-platform `d8` builds, and bundled `deepseek-ai/chat-demo` MIT license text.
+
+### 简体中文
+
+**新增**
+- **屏幕操作前景浮层**：智能体（含后台自动化）操作其他应用屏幕时，前台展示 Android 13+ AGSL `RuntimeShader` 边缘流光与顶部紧凑任务胶囊（呼吸状态点、任务与步骤提示、一键停止按钮、点击返回对话、横向拖动贴边收起）；`visual.observe` 截屏时自动同步隐藏两帧并从控件树过滤，确保模型看到的截图与控件树零污染；root 后台自动授予 `SYSTEM_ALERT_WINDOW` 权限。
+- **自动化接管后恢复为普通对话**：用户在自动化发起的会话中发送消息、插话或回答后，该会话自动从「自动化」文件夹移出，恢复到按时间分组的普通对话列表。
+
+**改进**
+- 停止、中断或出错的轮次保留前面已成功完成的思考与工具折叠（仅展开失败/取消项与最后停住的一步），过滤纯空白助手回复，并让 `visual.interact` 摘要显示具体操作（如 `interact tap`）而非 `observation_id` UUID。
+- 每轮设备环境时间改为带秒的 RFC3339 格式，`# Environment` 显式列出当前智能体名称；自动化执行摘要记录关联 `session_id`，并将元素点击裁剪到屏幕可见区域内。
+
+**修复**
+- **看屏与 `FLAG_SECURE` 容错**：`visual.aim` 改为按控件结构特征匹配（忽略轮播搜索词等动态文本及无节点整屏哈希），超长节点文本按 UTF-8 边界安全截断，跨过 `max_nodes` 追踪前台包名，文本粘贴上限提升至 64 KiB；`visual.observe` 自动识别 Android `FLAG_SECURE` 窗口并明确提示模型，避免在黑屏截图中死循环或修改系统常亮设置。
+- **智能体状态机与三家模型流**：消除 `chat.edit`/`chat.regenerate` 竞态、禁止对等待回答/空会话执行 `resume`、统一异常收尾（关闭悬空调用并保留未执行插话）、修正刚清理工具结果的上下文容量估算，并加固 Anthropic/OpenAI/Gemini 流式解析、SSE EOF 冲刷、HTTP 日期校验与全局复用 `rustls` 配置。
+- **工具、模块脚本与构建**：修复 `netlink` 对齐下溢、多层嵌套联合 schema 校验、`filesystem.read` 偏移/`ESPIPE` 边界与 `Edit` 防符号链接/超限防护、`guard` 启动失败不误锁命令、`artifacts` 时钟回拨与 `.part` 误删、抑制 `frontend_request` 高频心跳刷屏、`update.sh` 先暂存后替换、跨平台 `d8` 构建与补全 `deepseek-ai/chat-demo` MIT 许可原文。
+
 ## 0.2.2 — return to chat, redesigned settings & UI/backend hardening / 视觉自动回前台、设置页重排与全面加固
 
 ### English
