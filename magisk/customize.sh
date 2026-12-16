@@ -29,7 +29,7 @@ set_perm_recursive "$MODPATH/framework" 0 0 0755 0644
 # itself once the module is live (update.sh).
 if [ -f "$MODPATH/frontend.apk" ] && [ -z "$HARNESSGEEK_UPDATE" ]; then
     ui_print "- Installing the HarnessGeek app"
-    if [ "$BOOTMODE" = "true" ] && sh "$MODPATH/frontend.sh"; then
+    if [ "$BOOTMODE" = "true" ] && sh "$MODPATH/frontend.sh" </dev/null >/dev/null 2>&1; then
         ui_print "- The app is installed"
     else
         ui_print "- The app will be installed after the next boot"

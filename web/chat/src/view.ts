@@ -127,7 +127,7 @@ export interface RecordedView {
 
 const ASK_USER = "ask_user";
 const TURN_OPENINGS = new Set(["user", "automation", "session"]);
-const SUMMARY_KEYS = ["command", "path", "url", "name", "query", "package", "text", "id"];
+const SUMMARY_KEYS = ["operation", "command", "path", "url", "name", "query", "package", "text", "id"];
 const SUMMARY_LIMIT = 80;
 const UPLOAD_PREFIX = /^(att|img)-[0-9a-f]{8}-/;
 
@@ -213,7 +213,40 @@ function foldItems(
     if (piece.length === 0) return;
     const turn = ends[endIndex];
     if (turn && !turn.completed) {
-      folded.push(...piece);
+      // Stopped, failed, or interrupted turn (docs/ui.md §2.1): keep earlier completed
+      // thinking/tool runs folded (matching running-turn grouping, without exploding the
+      // whole history on stop), while leaving any non-ok tool and the trailing step where
+      // the turn stopped visible.
+      let tailStart = piece.length;
+      if (tailStart > 0 && piece[tailStart - 1].type === "tool") {
+        tailStart -= 1;
+        while (tailStart > 0 && piece[tailStart - 1].type === "thinking") {
+          tailStart -= 1;
+        }
+      } else if (tailStart > 0 && piece[tailStart - 1].type === "thinking") {
+        while (tailStart > 0 && piece[tailStart - 1].type === "thinking") {
+          tailStart -= 1;
+        }
+      }
+      let group: ChatViewItem[] = [];
+      const flushGroup = () => {
+        if (group.some((step) => step.type === "tool")) pushFoldedGroup(group);
+        else folded.push(...group);
+        group = [];
+      };
+      for (let i = 0; i < tailStart; i += 1) {
+        const step = piece[i];
+        if (step.type === "thinking" || (step.type === "tool" && step.result?.outcome === "ok")) {
+          group.push(step);
+        } else {
+          flushGroup();
+          folded.push(step);
+        }
+      }
+      flushGroup();
+      for (let i = tailStart; i < piece.length; i += 1) {
+        folded.push(piece[i]);
+      }
     } else if (turn && turn.completed) {
       let answer: ReplyItem | null = null;
       for (let i = piece.length - 1; i >= 0; i -= 1) {
@@ -395,7 +428,7 @@ export function deriveRecordedView(
             live: false,
           });
         }
-        if (body.text.length > 0 || !body.complete) {
+        if (body.text.trim().length > 0 || !body.complete) {
           recorded.push({
             type: "reply",
             key: `r${record.seq}`,

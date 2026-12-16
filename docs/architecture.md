@@ -124,7 +124,7 @@ supervisor 单线程，用一个 epoll 等下面几类事件，不做其他事�
 
 | crate | 内容 | 依赖 |
 |---|---|---|
-| `common`（库） | 模块身份与数据根、空闲退出码、supervisor 与 daemon 的交接协议、原子写文件（写临时文件、fsync、改名、fsync 目录） | 只有 std、libc |
+| `common`（库） | 模块身份与数据根、空闲退出码、supervisor 与 daemon 的交接协议、原子写文件（写临时文件、fsync、改名、fsync 目录） | 只有 std |
 | `supervisor` | §2.1 的唤醒与拉起 | `common` |
 | `daemon` | `harnessgeekd`：App 链路、生命周期、工具、自动化、任务、智能体、应用内更新；命令看护是 `harnessgeekd guard` 子命令 | `common` 和第三方库 |
 

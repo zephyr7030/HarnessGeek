@@ -34,7 +34,7 @@ $cmake = "$sdk\cmake\3.31.6\bin\cmake.exe"
 $ninja = "$sdk\cmake\3.31.6\bin\ninja.exe"
 $toolchain = "$sdk\ndk\29.0.14206865\build\cmake\android.toolchain.cmake"
 if (Test-Path $build) { Remove-Item -Recurse -Force $build }
-& $cmake -S $source -B $build -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DANDROID_ABI=arm64-v8a' '-DANDROID_PLATFORM=android-30' '-DBUILD_SHARED_LIBS=OFF' "-DLEX_EXECUTABLE=$($wf.Flex)" "-DYACC_EXECUTABLE=$($wf.Bison)"
+& $cmake -S $source -B $build -G Ninja "-DCMAKE_MAKE_PROGRAM=$ninja" "-DCMAKE_TOOLCHAIN_FILE=$toolchain" '-DANDROID_ABI=arm64-v8a' '-DANDROID_PLATFORM=android-33' '-DBUILD_SHARED_LIBS=OFF' "-DLEX_EXECUTABLE=$($wf.Flex)" "-DYACC_EXECUTABLE=$($wf.Bison)"
 if ($LASTEXITCODE -ne 0) { throw "libpcap Android configure failed" }
 & $cmake --build $build --target pcap_static
 if ($LASTEXITCODE -ne 0) { throw "libpcap pcap_static build failed" }

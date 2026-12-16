@@ -14,6 +14,7 @@ fn main() {
     let root =
         std::path::Path::new(&manifest).ancestors().nth(3).expect("the crate manifest lies inside the repository");
     let library = root.join("build/i0-cache/libpcap-1.10.6-android-arm64");
+    println!("cargo:rerun-if-changed={}", library.join("libpcap.a").display());
     println!("cargo:rustc-link-search=native={}", library.display());
     println!("cargo:rustc-link-lib=static=pcap");
 }

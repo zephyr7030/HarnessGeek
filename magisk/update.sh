@@ -53,7 +53,7 @@ stop_backend
 for entry in "$MODDIR"/*; do
     name=${entry##*/}
     case "$name" in
-        disable|remove|update|skip_mount|run) continue ;;
+        disable|remove|update|skip_mount|run|.new-*) continue ;;
     esac
     [ -e "$STAGE/$name" ] || rm -rf "$entry" || fail "cannot remove $name"
 done
@@ -62,7 +62,11 @@ for entry in "$STAGE"/*; do
     case "$name" in
         disable|remove|update|skip_mount) continue ;;
     esac
-    rm -rf "${MODDIR:?}/$name" && cp -dR --preserve=a "$entry" "$MODDIR/$name" || fail "cannot copy $name"
+    rm -rf "${MODDIR:?}/.new-$name" \
+        && /system/bin/cp -dR --preserve=a "$entry" "$MODDIR/.new-$name" \
+        && rm -rf "${MODDIR:?}/$name" \
+        && mv "$MODDIR/.new-$name" "$MODDIR/$name" \
+        || { rm -rf "${MODDIR:?}/.new-$name"; fail "cannot copy $name"; }
 done
 
 # As at boot, with no output: pm hands its streams to the system, which may not use this log.
@@ -72,7 +76,7 @@ printf 'ok\n' > "$RESULT"
 if [ "$RELAUNCH" = 1 ]; then
     PACKAGE=$(cat "$MODDIR/frontend.package")
     ACTIVITY=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
-        -c android.intent.category.LAUNCHER "$PACKAGE" | tail -n 1)
+        -c android.intent.category.LAUNCHER "$PACKAGE" 2>/dev/null | tail -n 1)
     case "$ACTIVITY" in
         "$PACKAGE"/*) am start -n "$ACTIVITY" >/dev/null 2>&1 ;;
     esac

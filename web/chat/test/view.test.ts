@@ -127,7 +127,7 @@ describe("chat view derivation", () => {
     assert.equal(live.text, "next reply");
   });
 
-  it("turns a stopped turn into bubble, thinking, tool row with diff, and reply", () => {
+  it("turns a stopped turn into bubble, folded completed step, and reply, and formats tool summaries", () => {
     const state = buildSessionState([
       user(1, "hi"),
       assistant(2, "", { thinking: "hmm", thinking_ms: 1200 }),
@@ -140,15 +140,20 @@ describe("chat view derivation", () => {
     const view = deriveChatView(state);
     assert.deepEqual(
       view.items.map((i) => i.key),
-      ["u1", "t2", "c3", "r6"],
+      ["u1", "ft2", "r6"],
     );
-    const tool = view.items[2] as ToolItem;
+    const group = view.items[1] as FoldedItem;
+    const tool = group.items[1] as ToolItem;
     assert.equal(tool.result?.outcome, "ok");
     assert.equal(tool.diffs[0].change.added, 6);
     assert.equal(toolSummary(tool.arguments), "write /a.sh");
     assert.equal(
       toolSummary({ action: "write", input: { content: "#!/bin/sh", mode: "create", target: { type: "path", value: "/b.sh" } } }),
       "write /b.sh",
+    );
+    assert.equal(
+      toolSummary({ action: "interact", input: { observation_id: "7a3f-uuid", operation: "tap", node: 12 } }),
+      "interact tap",
     );
     // A one-action tool's arguments are its input.
     assert.equal(toolSummary({ command: "uptime" }), "uptime");
@@ -311,7 +316,36 @@ describe("chat view derivation", () => {
     view = deriveChatView(state);
     assert.deepEqual(
       view.items.map((i) => i.key),
-      ["u1", "ft2", "r7", "u9", "c10", "c12", "e14"],
+      ["u1", "ft2", "r7", "u9", "fc10", "c12", "e14"],
+    );
+  });
+
+  it("keeps earlier completed segments folded and skips whitespace-only replies in stopped turns", () => {
+    const state = buildSessionState([
+      user(1, "auto"),
+      assistant(2, "", { thinking: "step1" }),
+      toolCall(3, "a", "visual", { action: "observe", input: {} }),
+      toolResult(4, "a", "ok", "obs1"),
+      assistant(5, " \n ", { thinking: "step2" }),
+      toolCall(6, "b", "visual", { action: "interact", input: { observation_id: "id-1", operation: "tap" } }),
+      toolResult(7, "b", "ok", "ok"),
+      assistant(8, "检测到登录页", { thinking: "step3" }),
+      toolCall(9, "c", "visual", { action: "observe", input: {} }),
+      toolResult(10, "c", "ok", "obs2"),
+      assistant(11, "", { thinking: "step4" }),
+      toolCall(12, "d", "command", { action: "run", input: { command: "sleep 10" } }),
+      toolResult(13, "d", "cancelled", "cancelled"),
+      turnEnd(14, "stopped"),
+    ]);
+    const view = deriveChatView(state);
+    assert.deepEqual(
+      view.items.map((i) => i.key),
+      ["u1", "ft2", "r8", "fc9", "t11", "c12"],
+    );
+    // Whitespace-only reply at seq 5 is omitted so t2..c3..t5..c6..t8 fold into one group before r8.
+    assert.deepEqual(
+      (view.items[1] as FoldedItem).items.map((i) => i.key),
+      ["t2", "c3", "t5", "c6", "t8"],
     );
   });
 

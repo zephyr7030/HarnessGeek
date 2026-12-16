@@ -10,6 +10,7 @@ import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -147,7 +148,7 @@ abstract class BuildChatWebTask @Inject constructor(
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
-    @get:InputDirectory
+    @get:Internal
     abstract val webRootDir: DirectoryProperty
 
     @TaskAction
@@ -198,6 +199,7 @@ tasks.named("preBuild").configure {
 val sdkPath = androidComponents.sdkComponents.sdkDirectory.get().asFile
 val ndkPath = androidComponents.sdkComponents.ndkDirectory.get().asFile.absolutePath
 val androidBuildTools = sdkPath.resolve("build-tools/" + android.buildToolsVersion)
+val d8Binary = if (System.getProperty("os.name").startsWith("Windows")) "d8.bat" else "d8"
 val javaBinary = if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java"
 val buildJava = File(System.getProperty("java.home"), "bin/$javaBinary")
 
@@ -237,7 +239,7 @@ val helperJars = (33..37).associateWith { api ->
         inputs.file(classesJar)
         outputs.dir(dexDirectory)
         commandLine(
-            sdkPath.resolve("build-tools/36.0.0/d8.bat").absolutePath,
+            androidBuildTools.resolve(d8Binary).absolutePath,
             "--min-api", "33",
             "--output", dexDirectory.get().asFile.absolutePath,
             classesJar.get().asFile.absolutePath,
@@ -334,7 +336,12 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
     val buildRust = tasks.register<Exec>("build${capitalized}MagiskRust") {
         workingDir(rootProject.file("rust"))
         inputs.files(rootProject.fileTree("rust/crates") { include("**/*.rs", "**/Cargo.toml", "daemon/src/tools/schema.json") })
-        inputs.files(rootProject.file("rust/Cargo.toml"), rootProject.file("rust/Cargo.lock"))
+        inputs.files(
+            rootProject.file("rust/Cargo.toml"),
+            rootProject.file("rust/Cargo.lock"),
+            rootProject.file("rust/rust-toolchain.toml"),
+        )
+        inputs.files(rootProject.fileTree("build/i0-cache/libpcap-1.10.6-android-arm64") { include("libpcap.a") })
         outputs.dir(rustTarget)
         val features = if (debugModule) listOf("--features", "daemon/debug-module") else emptyList()
         commandLine(
@@ -358,6 +365,9 @@ fun registerMagiskModule(variant: String, debugModule: Boolean) {
     }
     val stageModule = tasks.register<Sync>("stage${capitalized}MagiskModule") {
         dependsOn(buildRust)
+        inputs.property("versionName", stampedVersionName)
+        inputs.property("versionCode", stampedVersionCode)
+        inputs.property("frontendPackage", frontendPackage)
         from(catalog.flatMap { it.output }) {
             into("catalog")
         }

@@ -35,7 +35,7 @@
 - **root，不弹权限确认。** 给已经 root 的人用。智能体知道哪些范围高危，自己判断要不要先问你。
 - **为闲着而设计。** 没有任务时只留一个很小的 supervisor 等待：测试机上内存 3.4MB，整夜 14 小时只用 0.4 秒 CPU，
   不持唤醒锁。其余部分按需启动、空闲退出。
-- **用你自己的模型。** 兼容 OpenAI 协议的服务（DeepSeek、OpenAI 等）和 Anthropic，思考内容按各家要求回传。
+- **用你自己的模型。** 兼容 OpenAI 协议的服务（DeepSeek、OpenAI 等）、Anthropic 和 Gemini，思考内容按各家要求回传。
 - **该开放的地方开放。** 智能体是 Markdown 文件，skill 沿用 Agent Skills 格式（`SKILL.md`）。不装 Linux 环境，
   不带 Python、Node：后台是原生 Rust。
 
@@ -45,7 +45,7 @@
 |---|---|
 | `filesystem` | 以 root 访问设备上任意位置的文件：查看、读取、写入和精确编辑（每次修改都以 diff 展示给你）、移动、复制、删除、下载 |
 | `command` | 以 root 运行 Shell 命令，长命令自动转为后台任务 |
-| `visual` | 看屏（控件树和截图）、点按、长按、滑动、输入、按键 |
+| `visual` | 看屏（控件树和截图）、点按、长按、滑动、输入、按键、返回对话 |
 | `android` | 应用包、启动 App 和 Activity、intent、剪贴板、通知 |
 | `automation` | 不需要对话也能运行的自动化（见下文） |
 | `task_control` | 列出、查看、取消后台任务 |
@@ -84,7 +84,7 @@
 - 已 root 的手机，Android 13 到 17（API 33–37），**arm64-v8a**。
 - [Magisk](https://github.com/topjohnwu/Magisk)、[KernelSU](https://github.com/tiann/KernelSU) 或
   [APatch](https://github.com/bmax121/APatch)。
-- 一个兼容 OpenAI 协议的服务或 Anthropic 的 API 密钥。
+- 一个兼容 OpenAI 协议的服务、Anthropic 或 Gemini 的 API 密钥。
 
 ## 安装
 

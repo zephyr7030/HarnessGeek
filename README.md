@@ -37,7 +37,7 @@
 - **Built to sit idle.** When nothing runs, one small supervisor waits: 3.4 MB of memory and
   0.4 s of CPU over a 14-hour night on our test phone, with no wake lock. Everything else starts on
   demand and exits when idle.
-- **Your models.** OpenAI-compatible services (DeepSeek, OpenAI and others) and Anthropic, with
+- **Your models.** OpenAI-compatible services (DeepSeek, OpenAI and others), Anthropic and Gemini, with
   each provider's thinking passed back the way it requires.
 - **Open where it counts.** Agents are Markdown files; skills follow the Agent Skills format
   (`SKILL.md`). No Linux chroot, no Python or Node: a native Rust backend.
@@ -48,7 +48,7 @@
 |---|---|
 | `filesystem` | Files anywhere on the device as root: inspect, read, write and edit (every edit shown to you as a diff), move, copy, delete, download |
 | `command` | Shell commands as root; long ones turn into background tasks |
-| `visual` | Observe the screen (UI tree and screenshot), tap, long-press, swipe, type, press keys |
+| `visual` | Observe the screen (UI tree and screenshot), tap, long-press, swipe, type, press keys, return to chat |
 | `android` | Packages, launching apps and activities, intents, clipboard, notifications |
 | `automation` | Automations that run without a conversation (see below) |
 | `task_control` | List, inspect and cancel background tasks |
@@ -89,7 +89,7 @@ conversation.
 - A rooted phone on Android 13 to 17 (API 33–37), **arm64-v8a**.
 - [Magisk](https://github.com/topjohnwu/Magisk), [KernelSU](https://github.com/tiann/KernelSU) or
   [APatch](https://github.com/bmax121/APatch).
-- An API key for an OpenAI-compatible service or Anthropic.
+- An API key for an OpenAI-compatible service, Anthropic or Gemini.
 
 ## Install
 
