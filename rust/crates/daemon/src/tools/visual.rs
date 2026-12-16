@@ -3,6 +3,7 @@
 //! tree first, so it never lands on a screen other than the one the caller observed.
 
 use super::{Tools, artifacts};
+use crate::HelperFamily;
 use crate::error::ErrorCode;
 use crate::error::ToolError;
 use crate::platform::subprocess::{run, spawn};
@@ -228,6 +229,28 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
     };
     *lock(&tools.screen.last_input) = Some(Instant::now());
     Ok(result)
+}
+
+pub(super) fn return_to_chat(tools: &Tools) -> Result<Value, ToolError> {
+    let package_name = crate::build_identity().frontend_package;
+    if tree(tools, 1).ok().and_then(|current| current.package).as_deref() == Some(package_name) {
+        return Ok(json!({
+            "returned": true,
+            "already_foreground": true,
+            "package_name": package_name,
+        }));
+    }
+    let response = tools
+        .helper
+        .request(HelperFamily::Launch, json!({"operation": "launch_package", "package_name": package_name}))?;
+    if response != json!({"completed": true}) {
+        return Err(ToolError::new(ErrorCode::IoError, "framework helper response is invalid"));
+    }
+    Ok(json!({
+        "returned": true,
+        "already_foreground": false,
+        "package_name": package_name,
+    }))
 }
 
 fn coordinate(operation: &str) -> Value {

@@ -61,7 +61,7 @@
 |---|---|---|
 | `filesystem` | inspect、read、write、manage、download | 看、读、写、精确编辑、移动删除、下载（带任务进度） |
 | `command` | run | root 执行命令；超过前台等待阈值转为后台任务 |
-| `visual` | observe、view、interact | 看屏、点按、滑动、输入、按键 |
+| `visual` | observe、view、interact、return_to_chat | 看屏、看图、点按、滑动、输入、按键、返回 HarnessGeek 对话界面 |
 | `android` | package、launch、intent、clipboard、notification | 查包、启动 App 和 intent、剪贴板、通知 |
 | `automation` | list、get、save、set_enabled、delete、run | 管理和运行自动化 |
 | `task_control` | list、get、cancel | 查看和取消后台任务 |
@@ -95,7 +95,7 @@
 | `apk-mod` | 改 APK 的流程：先用系统命令找到安装包、看清单和内容；反编译、回编、对齐、签名需要的工具系统不带，按 `system-tools` 去找，找不到就告诉用户；只在副本上改，签名变了要先卸载原版 |
 | `magisk-module` | 模块目录结构、`customize.sh` / `service.sh` 写法、busybox ash 兼容要点、改动需重启才生效 |
 | `automation` | 怎么写自动化：触发器、步骤、元素查找、失败处理、「智能体」步骤 |
-| `ui-operation` | 操作 App 界面：先观察，按节点的文字、描述或 id 找到节点，按编号点它；同一次观察可用于一串操作（如键盘按键），一个回复发出，之后再观察确认 |
+| `ui-operation` | 操作 App 界面：先观察，按节点的文字、描述或 id 找到节点，按编号点它；同一次观察可用于一串操作（如键盘按键），一个回复发出，之后再观察确认；非自动化对话结束前调用 `visual.return_to_chat` 回到前端 |
 | `harnessgeek-config` | 智能体定义和 skill 的格式与存放位置，如何新建、修改 |
 
 ### 3.5 后台自动做的事（智能体不用调用）

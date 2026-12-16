@@ -1045,6 +1045,44 @@
   },
   {
     "arguments": {
+      "action": "return_to_chat",
+      "input": {
+        "unexpected": true
+      }
+    },
+    "case": "visual.return_to_chat/object",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"visual.return_to_chat\",\"retryable\":false}\nvisual.return_to_chat input: {\"action\": \"return_to_chat\", \"input\": {}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "return_to_chat",
+      "unexpected": true
+    },
+    "case": "visual.return_to_chat/flat",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"visual.return_to_chat\",\"retryable\":false}\nvisual.return_to_chat input: {\"action\": \"return_to_chat\", \"input\": {}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "return_to_chat",
+      "input": "{\"unexpected\":true}"
+    },
+    "case": "visual.return_to_chat/string",
+    "error": "{\"code\":\"INVALID_ARGUMENT\",\"details\":{\"field\":\"payload.input.unexpected\",\"reason\":\"unknown field `unexpected`\"},\"operation\":\"visual.return_to_chat\",\"retryable\":false}\nvisual.return_to_chat input: {\"action\": \"return_to_chat\", \"input\": {}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
+      "action": "return_to_chat",
+      "input": false
+    },
+    "case": "visual.return_to_chat/boolean",
+    "error": "input must be a JSON object; visual.return_to_chat input: {\"action\": \"return_to_chat\", \"input\": {}}",
+    "tool": "visual"
+  },
+  {
+    "arguments": {
       "action": "view",
       "input": {
         "source": {

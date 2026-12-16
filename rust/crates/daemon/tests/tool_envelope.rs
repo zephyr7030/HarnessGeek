@@ -115,6 +115,16 @@ fn dispatch_and_nested_domain_unions_are_unambiguous() {
     })))
     .unwrap();
     serde_json::from_value::<PublicRequest>(request(json!({
+        "tool":"visual","action":"return_to_chat","input":{}
+    })))
+    .unwrap();
+    assert!(
+        serde_json::from_value::<PublicRequest>(request(json!({
+            "tool":"visual","action":"return_to_chat","input":{"extra":true}
+        })))
+        .is_err()
+    );
+    serde_json::from_value::<PublicRequest>(request(json!({
         "tool":"network","action":"capture","input":{
             "operation":"read","file":{"type":"path","value":"/tmp/capture.pcap"},"offset_packet":0,
             "max_packets":200,"include_payload":false

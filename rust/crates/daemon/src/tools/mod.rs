@@ -241,6 +241,7 @@ impl Tools {
                 VisualCall::Observe(input) => visual::observe(self, &input),
                 VisualCall::View(input) => visual::view(self, &input),
                 VisualCall::Interact(input) => visual::interact(self, &input),
+                VisualCall::ReturnToChat(_) => visual::return_to_chat(self),
             },
         }
     }

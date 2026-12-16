@@ -25,7 +25,13 @@ pub enum VisualCall {
     View(VisualViewInput),
     #[serde(rename = "interact")]
     Interact(VisualInteractInput),
+    #[serde(rename = "return_to_chat")]
+    ReturnToChat(VisualReturnToChatInput),
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisualReturnToChatInput {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VisualObserveInput {

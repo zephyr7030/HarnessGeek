@@ -329,6 +329,7 @@ daemon/src/
   其中一个失败时，同一回复里其后的屏幕操作不再执行。点按、长按、滑动都带观察编号，执行前核对：显示没变；带节点的观察要求前台应用
   没变、点下去的位置上还是同一个节点（滑动不核对节点），不带节点的观察要求整个界面没变；不符时返回 `STALE_REFERENCE`。
   输入文字和按键带了观察编号时核对前台应用没变。
+- 返回对话界面：`visual.return_to_chat` 无参数；先检查前台是否为当前构建的 `frontend_package`（`com.harnessgeek` 或 `com.harnessgeek.debug`），不是时经 framework 辅助进程拉起它，用于在非自动化对话里完成视觉操作后回到前端。
 - 自动化的元素查找步骤按文字、id 匹配节点，点它可见 bounds 的中心，输入文字时带上这次观察；`wait_ms` 是硬上限，到点返回 `NOT_FOUND`。
   读控件树在另一个线程上进行，执行每 100 毫秒检查一次取消和截止时间，每次操作前也检查。
 - 命令的 PATH 由 daemon 显式设置为系统路径（`/system/bin`、`/system/xbin`、`/vendor/bin`、`/product/bin`、

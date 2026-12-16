@@ -621,9 +621,14 @@ mod tests {
         assert!(
             !visual.description.contains("target=\"coordinate\"")
                 && visual.description.contains("observation_id, x, y")
-                && visual.description.contains("observation_id, from_x, from_y, to_x, to_y"),
+                && visual.description.contains("observation_id, from_x, from_y, to_x, to_y")
+                && visual.description.contains("return_to_chat")
+                && visual.description.contains("ui-operation"),
             "{}",
             visual.description
+        );
+        assert!(
+            visual.input_schema["properties"]["action"]["enum"].as_array().unwrap().contains(&json!("return_to_chat"))
         );
     }
 
@@ -756,6 +761,24 @@ mod tests {
         let error = tools.request("command", "run", over_limit).await.unwrap_err();
         assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["code"], "RESOURCE_LIMIT");
         assert_eq!(*port.0.lock().unwrap(), ["command.run"]);
+    }
+
+    #[tokio::test]
+    async fn visual_return_to_chat_dispatches_with_or_without_input() {
+        let port = Arc::new(EndlessCommand(std::sync::Mutex::default()));
+        let tools = BackendTools {
+            backend: Backend::Fake(port.clone()),
+            blobs: PathBuf::new(),
+            foreground_wait: Duration::ZERO,
+            workspace: None,
+        };
+        let control = Control::default();
+        for arguments in [json!({"action": "return_to_chat"}), json!({"action": "return_to_chat", "input": {}})] {
+            let call = ToolCall { id: "v".into(), name: "visual".into(), arguments };
+            let output = tools.call(&call, &control).await;
+            assert_eq!(output.outcome, ToolOutcome::Ok, "{:?}", output.output);
+        }
+        assert_eq!(*port.0.lock().unwrap(), ["visual.return_to_chat", "visual.return_to_chat"]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -2125,7 +2125,7 @@
   },
   "tools": [
     {
-      "description": "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: text or base64; page with offset until truncated is false. write: create a new file, replace a whole file, or edit exact text (prefer edit for changes; writes are shown to the user as a diff). manage: move, copy, delete, mkdir (modes and owners: use a command). download: fetch a URL to a file as a background task.",
+      "description": "Files anywhere on the device, as root. inspect: metadata or a directory listing. read: text or base64; page with offset until truncated is false. write: create a new file, replace a whole file, or edit exact text (prefer edit for changes; writes are shown to the user as a diff). manage: move, copy, delete, mkdir (modes and owners: use a command). download: fetch a URL to a file as a background task. Load harnessgeek-config before editing HarnessGeek agents or skills, or magisk-module before editing a Magisk module.",
       "input_schema": {
         "$defs": {
           "DataEncoding": {
@@ -2489,7 +2489,7 @@
       "name": "filesystem"
     },
     {
-      "description": "Run a shell command as root (sh). Waits for the result up to the foreground limit; a command still running after that continues as a background task and its task_id is returned: follow it with task_control, never start it again. No interactive input.",
+      "description": "Run a shell command as root (sh). Waits for the result up to the foreground limit; a command still running after that continues as a background task and its task_id is returned: follow it with task_control, never start it again. No interactive input. Only Android system commands are preinstalled: load system-tools for busybox, Termux, and missing-tool alternatives, apk-mod for APK work, or magisk-module for Magisk modules.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {
@@ -2528,7 +2528,7 @@
       "name": "command"
     },
     {
-      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted), and a screenshot when the nodes show little readable text or include_image is true; ask for one to see icons, images, colours or layout. view: look at an image file or a region of one. interact: tap or long_press a node by its number (observation_id, node), or by observation_id, x, y; swipe using observation_id, from_x, from_y, to_x, to_y; type text (tap the editor first; include observation_id); press keys. An observation with nodes stays usable while the node under each target is unchanged, even when other text on the screen changes (a calculator's display): send several taps on it (keys of a keypad, several checkboxes) as consecutive visual calls in one reply; they run in order and stop at the first that fails. An observation without nodes is refused after any change. Observe again once the sequence is done to confirm.",
+      "description": "The screen. observe: one numbered line per UI node with text, description, id or an action (class, \"text\", desc=, id=, [left,top,right,bottom], flags; layout-only nodes are counted), and a screenshot when the nodes show little readable text or include_image is true; ask for one to see icons, images, colours or layout. view: look at an image file or a region of one. interact: tap or long_press a node by its number (observation_id, node), or by observation_id, x, y; swipe using observation_id, from_x, from_y, to_x, to_y; type text (tap the editor first; include observation_id); press keys. An observation with nodes stays usable while the node under each target is unchanged, even when other text on the screen changes (a calculator's display): send several taps on it (keys of a keypad, several checkboxes) as consecutive visual calls in one reply; they run in order and stop at the first that fails. An observation without nodes is refused after any change. Observe again once the sequence is done to confirm. return_to_chat: bring HarnessGeek back to the foreground; in a conversation not started by an automation, call return_to_chat when visual work finishes before sending your final reply, unless HarnessGeek is already in the foreground. Load ui-operation for the full screen-operation workflow.",
       "input_schema": {
         "$defs": {
           "Region": {
@@ -2783,6 +2783,11 @@
             },
             "type": "object"
           },
+          "VisualReturnToChatInput": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
           "VisualViewInput": {
             "anyOf": [
               {
@@ -2841,7 +2846,8 @@
             "enum": [
               "observe",
               "view",
-              "interact"
+              "interact",
+              "return_to_chat"
             ],
             "type": "string"
           },
@@ -2855,6 +2861,9 @@
               },
               {
                 "$ref": "#/$defs/VisualInteractInput"
+              },
+              {
+                "$ref": "#/$defs/VisualReturnToChatInput"
               }
             ]
           }
@@ -2868,7 +2877,7 @@
       "name": "visual"
     },
     {
-      "description": "Packages (list, details), launching apps and activities, sending intents, the clipboard and posted notifications.",
+      "description": "Packages (list, details), launching apps and activities, sending intents, the clipboard and posted notifications. Load apk-mod before inspecting, modifying, or installing APKs.",
       "input_schema": {
         "$defs": {
           "AndroidClipboardInput": {
@@ -3235,7 +3244,7 @@
       "name": "android"
     },
     {
-      "description": "Automations that run without a conversation: triggers (time, interval, calendar rules, events) and steps (tool calls, conditions, loops, delays). Read the current record and pass its revision when saving or deleting. run starts one now and returns a task_id. Inputs are not listed here: before the first other call in a conversation, call action describe (input {\"action\": NAME} for one action) and follow the schema it returns.",
+      "description": "Automations that run without a conversation: triggers (time, interval, calendar rules, events) and steps (tool calls, conditions, loops, delays). Read the current record and pass its revision when saving or deleting. run starts one now and returns a task_id. Inputs are not listed here: before the first other call in a conversation, call action describe (input {\"action\": NAME} for one action) and follow the schema it returns. Load the automation skill for trigger formats, screen selectors, failure handling, and unattended agent steps.",
       "input_schema": {
         "additionalProperties": false,
         "properties": {

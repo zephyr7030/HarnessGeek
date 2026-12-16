@@ -54,6 +54,7 @@ fn invalid_inputs() -> Vec<(&'static str, &'static str, Value)> {
             json!({"operation": "tap", "observation_id": "00000000-0000-4000-8000-000000000001", "x": -1, "y": 1}),
         ),
         ("visual", "observe", json!({"include_image": "maybe"})),
+        ("visual", "return_to_chat", json!({"unexpected": true})),
         ("visual", "view", json!({"source": {"path": false}})),
         ("ask_user", "ask", json!({"options": ["Yes", "No"]})),
         ("fetch", "get", json!({"url": false})),
@@ -76,7 +77,7 @@ fn malformed_calls() -> Vec<ToolCall> {
         .filter_map(|spec| tool_schema::backend_tool(&spec.name).map(|schema| (spec.name.as_str(), schema)))
         .flat_map(|(tool, schema)| tool_schema::actions(schema).map(move |action| (tool, action)))
         .collect();
-    assert_eq!(runtime.len(), 27);
+    assert_eq!(runtime.len(), 28);
     let own_tools: Vec<_> = tool_schema::model_tools()
         .iter()
         .filter_map(|spec| tool_schema::agent_tool(&spec.name).map(|schema| (&spec.name, schema)))
@@ -265,7 +266,7 @@ fn invalid_arguments() -> String {
     let calls = malformed_calls();
     let port = Arc::new(ValidationPort::default());
     let errors = model_errors(&calls, &port);
-    assert_eq!(port.decoded.load(Ordering::Relaxed), 27 * 3);
+    assert_eq!(port.decoded.load(Ordering::Relaxed), 28 * 3);
     let rows: Vec<_> = calls
         .iter()
         .zip(errors)
