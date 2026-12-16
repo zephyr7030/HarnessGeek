@@ -55,6 +55,9 @@ const APP_IDLE_PERIOD: Duration = Duration::from_secs(60);
 const BACKGROUND_IDLE_PERIOD: Duration = Duration::from_secs(5);
 const SCREENSHOT_WAKE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const FRONTEND_SEARCH_TIMEOUT: Duration = Duration::from_secs(20);
+const REVERSE_CONNECT_RETRY: Duration = Duration::from_millis(150);
+const FRONTEND_BACKOFF_BASE_MS: u64 = 200;
+const FRONTEND_BACKOFF_MAX_MS: u64 = 10_000;
 const MODULE_OBSERVATION_RETRY: Duration = Duration::from_secs(5);
 const FILE_EXPIRY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// The waits before another activation attempt after a failed one.
@@ -109,9 +112,30 @@ struct Daemon {
     alarm: Arc<crate::platform::supervisor::AlarmDelivery>,
     host: Mutex<HostSlot>,
     frontend_connected: AtomicBool,
+    frontend_backoff: Mutex<FrontendConnectBackoff>,
     pusher: Arc<Pusher>,
     agent: OnceLock<Arc<Agent>>,
     update: OnceLock<Arc<Updater>>,
+}
+
+#[derive(Default)]
+struct FrontendConnectBackoff {
+    failures: u32,
+    retry_at: Option<Instant>,
+}
+
+impl FrontendConnectBackoff {
+    fn reset(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+    }
+
+    fn record_failure(&mut self) {
+        let shift = self.failures.min(6);
+        let delay_ms = (FRONTEND_BACKOFF_BASE_MS << shift).min(FRONTEND_BACKOFF_MAX_MS);
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Some(Instant::now() + Duration::from_millis(delay_ms));
+    }
 }
 
 struct HostSlot {
@@ -121,6 +145,7 @@ struct HostSlot {
     failures: usize,
     retry_at: Instant,
     observation_retry_at: Option<Instant>,
+    resetting: bool,
 }
 
 impl Daemon {
@@ -168,8 +193,10 @@ impl Daemon {
                 failures: 0,
                 retry_at: Instant::now(),
                 observation_retry_at: None,
+                resetting: false,
             }),
             frontend_connected: AtomicBool::new(false),
+            frontend_backoff: Mutex::new(FrontendConnectBackoff::default()),
             pusher,
             agent: OnceLock::new(),
             update: OnceLock::new(),
@@ -306,6 +333,7 @@ impl Daemon {
                 .next_host_deadline()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()))
                 .into_iter()
+                .chain(self.next_frontend_wait())
                 .chain(expiry.map(|deadline| deadline.duration_since(SystemTime::now()).unwrap_or_default()))
                 .chain(idle_remaining)
                 .min();
@@ -370,18 +398,24 @@ impl Daemon {
         }
     }
 
-    fn bind_wake_socket(&self) -> Result<ActiveWakeSocket, ToolError> {
+    fn bind_wake_socket(self: &Arc<Self>) -> Result<ActiveWakeSocket, ToolError> {
+        let daemon = Arc::downgrade(self);
         let pusher = Arc::clone(&self.pusher);
         let alarm = Arc::clone(&self.alarm);
         ActiveWakeSocket::bind(&self.base, Arc::clone(&self.recycle), move |wake| match wake {
-            DAEMON_APP_WAKE => pusher.app_woke(),
+            DAEMON_APP_WAKE => {
+                if let Some(daemon) = daemon.upgrade() {
+                    daemon.frontend_backoff.lock().unwrap_or_else(PoisonError::into_inner).reset();
+                }
+                pusher.app_woke();
+            }
             DAEMON_ALARM_WAKE => alarm.wake(),
             _ => (),
         })
     }
 
     fn try_idle_exit(
-        &self,
+        self: &Arc<Self>,
         frontend: u64,
         app_wake: &mut Option<ActiveWakeSocket>,
     ) -> Result<Option<IdleHandoff>, ToolError> {
@@ -434,7 +468,7 @@ impl Daemon {
         let expiry_ms = expiry
             .and_then(|due| crate::timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL))
             .into_iter()
-            .chain(self.remove_expired_files().and_then(|due| crate::timestamp_ms(due, Duration::from_millis(1))))
+            .chain(self.remove_expired_files().and_then(|due| crate::timestamp_ms(due, SCREENSHOT_WAKE_INTERVAL)))
             .min();
         let next_due = host.next_due().into_iter().chain(expiry_ms).min();
         host.shutdown();
@@ -518,6 +552,12 @@ impl Daemon {
         if self.frontend_connected.load(Ordering::Acquire) {
             return;
         }
+        {
+            let backoff = self.frontend_backoff.lock().unwrap_or_else(PoisonError::into_inner);
+            if backoff.retry_at.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+        }
         let Ok(stream) = connect_abstract(self.identity.socket_name) else {
             return;
         };
@@ -528,13 +568,44 @@ impl Daemon {
                 let daemon = Arc::clone(&daemon);
                 Arc::new(move |operation, payload| daemon.handle(operation, payload))
             };
-            if let Err(error) = frontend::serve(stream, &daemon.identity, handler, &daemon.pusher) {
+            let outcome = frontend::serve(stream, &daemon.identity, handler, &daemon.pusher);
+            {
+                let mut backoff = daemon.frontend_backoff.lock().unwrap_or_else(PoisonError::into_inner);
+                match &outcome {
+                    Ok(()) => backoff.reset(),
+                    Err(error) if matches!(error.code, ErrorCode::PermissionDenied | ErrorCode::ProtocolIncompatible) => {
+                        backoff.record_failure();
+                    }
+                    Err(_) => backoff.reset(),
+                }
+            }
+            if let Err(error) = outcome {
                 // The only record of a frontend connection that ended or was refused.
                 eprintln!("harnessgeekd: frontend connection ended: {:?} {}", error.code, error.reason);
             }
             daemon.frontend_connected.store(false, Ordering::Release);
             daemon.recycle.changed();
         });
+    }
+
+    fn next_frontend_wait(&self) -> Option<Duration> {
+        if self.frontend_connected.load(Ordering::Acquire) {
+            return None;
+        }
+        let backoff_wait = self
+            .frontend_backoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retry_at
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let reverse_wait = (self.pusher.activity_snapshot().reverse_requests != 0 && !self.pusher.connected())
+            .then_some(REVERSE_CONNECT_RETRY);
+        match (backoff_wait, reverse_wait) {
+            (Some(backoff), Some(reverse)) => Some(backoff.max(reverse)),
+            (Some(backoff), None) => Some(backoff),
+            (None, Some(reverse)) => Some(reverse),
+            (None, None) => None,
+        }
     }
 
     fn handle(&self, operation: &str, payload: &Value) -> Value {
@@ -633,19 +704,44 @@ impl Daemon {
     }
 
     fn reset_runtime_data(&self) -> Result<Value, ToolError> {
-        let mut slot = self.slot();
-        if let Some(host) = slot.host.as_ref() {
-            host.tools().stop_for_reset()?;
-            slot.host.take().expect("the host being reset exists").shutdown();
-        } else if !slot.failure.as_ref().is_some_and(|error| error.reason == tools::STATE_CORRUPT) {
-            return Err(ToolError::new(ErrorCode::HostTransitionPending, "the backend is not ready to reset"));
+        let tools_to_stop = {
+            let mut slot = self.slot();
+            if slot.resetting {
+                return Err(ToolError::new(ErrorCode::HostTransitionPending, "a backend reset is already running"));
+            }
+            let tools = if let Some(host) = slot.host.as_ref() {
+                Some(Arc::clone(host.tools()))
+            } else if slot.failure.as_ref().is_some_and(|error| error.reason == tools::STATE_CORRUPT) {
+                None
+            } else {
+                return Err(ToolError::new(ErrorCode::HostTransitionPending, "the backend is not ready to reset"));
+            };
+            slot.resetting = true;
+            tools
+        };
+        struct ResetGuard<'a>(&'a Daemon);
+        impl Drop for ResetGuard<'_> {
+            fn drop(&mut self) {
+                self.0.slot().resetting = false;
+            }
+        }
+        let _guard = ResetGuard(self);
+        if let Some(tools) = tools_to_stop {
+            tools.stop_for_reset()?;
+            let host = self.slot().host.take();
+            if let Some(host) = host {
+                host.shutdown();
+            }
         }
         let cleared = tools::clear_state(&self.base);
+        let mut slot = self.slot();
         slot.failures = 0;
         self.activate(&mut slot);
+        let activation_failure = slot.failure.clone();
+        drop(slot);
         cleared?;
-        if let Some(error) = &slot.failure {
-            return Err(error.clone());
+        if let Some(error) = activation_failure {
+            return Err(error);
         }
         Ok(json!({"schema_version": 1, "reset": true}))
     }
@@ -681,7 +777,11 @@ impl LifecycleSnapshot {
     }
 }
 
-struct ActiveWakeSocket(PathBuf);
+struct ActiveWakeSocket {
+    path: PathBuf,
+    stopped: Arc<AtomicBool>,
+    socket: UnixDatagram,
+}
 
 impl ActiveWakeSocket {
     fn bind(base: &Path, recycle: Arc<Recycle>, on_wake: impl Fn(u8) + Send + 'static) -> Result<Self, ToolError> {
@@ -700,15 +800,22 @@ impl ActiveWakeSocket {
         }
         let socket = result
             .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot listen for forwarded App wakes", &error))?;
-        let guard = Self(path);
+        let stopper = socket
+            .try_clone()
+            .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot share App wake socket", &error))?;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker_stopped = Arc::clone(&stopped);
+        let guard = Self { path, stopped, socket: stopper };
         thread::Builder::new()
             .name("daemon-app-wake".to_owned())
             .spawn(move || {
                 let mut byte = [0];
                 loop {
                     match socket.recv(&mut byte) {
+                        Ok(_) if worker_stopped.load(Ordering::Acquire) => break,
                         Ok(1) => on_wake(byte[0]),
                         Ok(_) => {}
+                        Err(_) if worker_stopped.load(Ordering::Acquire) => break,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                         Err(error) => {
                             eprintln!("harnessgeekd: App wake receiver failed: {error}");
@@ -725,7 +832,12 @@ impl ActiveWakeSocket {
 
 impl Drop for ActiveWakeSocket {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_file(&self.0)
+        self.stopped.store(true, Ordering::Release);
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+        if let Ok(poke) = UnixDatagram::unbound() {
+            let _ = poke.send_to(&[0], &self.path);
+        }
+        if let Err(error) = fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
             eprintln!("harnessgeekd: cannot remove App wake socket: {error}");

@@ -14,7 +14,8 @@ pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
     if name.is_empty() || name.len() + 1 > size_of::<libc::sockaddr_un>() - offset_of!(libc::sockaddr_un, sun_path) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid abstract socket name"));
     }
-    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    // Connect non-blocking so an unauthorized peer with a full accept backlog cannot hang the daemon loop.
+    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
     if descriptor < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -30,7 +31,9 @@ pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
         unsafe { libc::close(descriptor) };
         return Err(error);
     }
-    Ok(unsafe { UnixStream::from_raw_fd(descriptor) })
+    let stream = unsafe { UnixStream::from_raw_fd(descriptor) };
+    stream.set_nonblocking(false)?;
+    Ok(stream)
 }
 
 pub fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {

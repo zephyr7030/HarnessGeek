@@ -1269,6 +1269,12 @@ impl Scheduler {
             Err(error) => {
                 eprintln!("harnessgeekd: cannot admit due automations: {}", error.reason);
                 self.retry = true;
+                // Still acknowledge any delivered alarm wake so the supervisor does not wedge awaiting ready.
+                if let Some(wake) = &self.wake {
+                    let retry_ms = Utc::now().timestamp_millis().saturating_add(30_000).max(1);
+                    let _ = wake.project(Some(retry_ms));
+                    self.armed = None;
+                }
                 return;
             }
         };

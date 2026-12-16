@@ -37,14 +37,21 @@ pub(crate) fn signer_digest(path: &Path) -> Result<[u8; 32], String> {
 
 fn signing_block(file: &mut File) -> Result<Vec<u8>, String> {
     let size = file.seek(SeekFrom::End(0)).map_err(|error| format!("cannot read the APK: {error}"))?;
+    if size < EOCD_SIZE {
+        return Err("the APK is not a ZIP archive".to_owned());
+    }
     let tail_size = size.min(EOCD_SIZE + MAX_COMMENT);
     let tail = read_at(file, size - tail_size, tail_size)?;
-    let eocd = (0..=tail.len().saturating_sub(EOCD_SIZE as usize))
+    let eocd = (0..=tail.len() - EOCD_SIZE as usize)
         .rev()
-        .find(|&at| tail[at..at + 4] == EOCD_MAGIC.to_le_bytes())
+        .find(|&at| {
+            tail[at..at + 4] == EOCD_MAGIC.to_le_bytes()
+                && usize::from(u16::from_le_bytes([tail[at + 20], tail[at + 21]]))
+                    == tail.len() - (at + EOCD_SIZE as usize)
+        })
         .ok_or("the APK is not a ZIP archive")?;
     let directory = u64::from(u32::from_le_bytes(tail[eocd + 16..eocd + 20].try_into().map_err(|_| malformed())?));
-    if directory < 24 {
+    if directory < 24 || directory > size {
         return Err("the APK is not signed".to_owned());
     }
     let footer = read_at(file, directory - 24, 24)?;
@@ -53,6 +60,12 @@ fn signing_block(file: &mut File) -> Result<Vec<u8>, String> {
     }
     let block_size = u64::from_le_bytes(footer[..8].try_into().map_err(|_| malformed())?);
     if !(24..=MAX_BLOCK).contains(&block_size) || block_size + 8 > directory {
+        return Err(malformed());
+    }
+    let header_size = u64::from_le_bytes(
+        read_at(file, directory - block_size - 8, 8)?.try_into().map_err(|_| malformed())?,
+    );
+    if header_size != block_size {
         return Err(malformed());
     }
     // The block is its size, the pairs, its size again and the magic; the size counts all but
@@ -184,6 +197,15 @@ mod tests {
         let at = broken.windows(4).position(|window| window == b"cert").unwrap();
         broken[at - 4] = 0xff;
         assert!(digest_of(&broken).is_err());
+        // Tiny/truncated files must return Err rather than panicking on slice indexing.
+        assert!(digest_of(b"").is_err());
+        assert!(digest_of(b"PK").is_err());
+        assert!(digest_of(&EOCD_MAGIC.to_le_bytes()).is_err());
+        // Mismatched leading/trailing block size must be refused.
+        let mut mismatched = apk(&[(V2_ID, signature(b"cert"))]);
+        let lead = b"local entries".len();
+        mismatched[lead] ^= 1;
+        assert!(digest_of(&mismatched).is_err());
     }
 
     /// `HG_APK=<path> cargo test -p daemon -- --ignored --nocapture` prints a real APK's digest,

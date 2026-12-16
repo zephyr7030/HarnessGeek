@@ -46,6 +46,15 @@ type ReverseWaiters = Mutex<HashMap<u64, mpsc::SyncSender<Value>>>;
 struct Outgoing {
     sender: mpsc::SyncSender<LinkFrame>,
     waiters: Arc<ReverseWaiters>,
+    shutdown: Option<UnixStream>,
+}
+
+impl Outgoing {
+    fn close(&self) {
+        if let Some(stream) = &self.shutdown {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 /// The event queue of the connected App, if any.
@@ -156,7 +165,9 @@ impl Pusher {
             .is_err()
         {
             waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
-            *queue = None;
+            if let Some(dropped) = queue.take() {
+                dropped.close();
+            }
             return Err(ToolError::new(ErrorCode::IoError, "frontend cannot receive a reverse request"));
         }
         drop(queue);
@@ -182,8 +193,10 @@ impl Pusher {
         };
         let frame = LinkFrame::Event { session_id: session_id.cloned(), seq, event: event.to_owned(), payload };
         if connection.sender.try_send(frame).is_err() {
-            // Full or closed: dropping the sender ends the writer, which ends the connection.
-            *queue = None;
+            // Full or closed: close the socket immediately so the slow peer reconnects with a fresh snapshot.
+            if let Some(dropped) = queue.take() {
+                dropped.close();
+            }
         }
     }
 }
@@ -338,9 +351,12 @@ pub(crate) fn serve(
     let shutdown = stream
         .try_clone()
         .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error))?;
+    let queue_shutdown = stream
+        .try_clone()
+        .map_err(|error| ToolError::os(ErrorCode::IoError, "cannot share frontend socket", &error))?;
     let waiters = Arc::new(ReverseWaiters::default());
     *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(Outgoing { sender, waiters: Arc::clone(&waiters) });
+        Some(Outgoing { sender, waiters: Arc::clone(&waiters), shutdown: Some(queue_shutdown) });
     pusher.connected.notify_all();
     thread::spawn(move || {
         for frame in events {
@@ -354,7 +370,9 @@ pub(crate) fn serve(
     });
     let served = serve_requests(&mut stream, &writer, handler, &pusher.activity, &waiters);
     activity(&pusher.activity).set_visible(false);
-    *pusher.queue.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if let Some(dropped) = pusher.queue.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        dropped.close();
+    }
     waiters.lock().unwrap_or_else(PoisonError::into_inner).clear();
     served
 }
@@ -436,12 +454,17 @@ fn idle_shutdown_error() -> Value {
 /// is written, and the request is answered with that error instead of never.
 fn respond(writer: &Mutex<UnixStream>, id: u64, payload: Value) {
     let mut stream = writer.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Err(error) = send_json(&mut stream, &LinkFrame::Response { id, payload })
-        && error.code == ErrorCode::ResourceLimit
-    {
-        let payload =
-            error_payload(&ToolError::new(ErrorCode::ResourceLimit, "the answer is larger than a link frame"));
-        let _ = send_json(&mut stream, &LinkFrame::Response { id, payload });
+    if let Err(error) = send_json(&mut stream, &LinkFrame::Response { id, payload }) {
+        if error.code == ErrorCode::ResourceLimit {
+            let payload =
+                error_payload(&ToolError::new(ErrorCode::ResourceLimit, "the answer is larger than a link frame"));
+            if send_json(&mut stream, &LinkFrame::Response { id, payload }).is_err() {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        } else {
+            // A write error or timeout may have left a partial frame; close so the peer reconnects cleanly.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
@@ -498,7 +521,7 @@ mod tests {
         let pusher = Arc::new(Pusher::default());
         let waiters = Arc::new(ReverseWaiters::default());
         let (sender, frames) = mpsc::sync_channel(4);
-        *pusher.queue.lock().unwrap() = Some(Outgoing { sender, waiters: Arc::clone(&waiters) });
+        *pusher.queue.lock().unwrap() = Some(Outgoing { sender, waiters: Arc::clone(&waiters), shutdown: None });
         let frontend = Arc::clone(&pusher);
         let replies = Arc::clone(&waiters);
         let reader = thread::spawn(move || {

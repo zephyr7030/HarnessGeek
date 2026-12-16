@@ -83,8 +83,10 @@ impl ReverseFrontend {
         // Include timed-out starts in cleanup. Android might already have accepted the command.
         state.started = true;
         if let Err(error) = self.service_command("start-foreground-service") {
-            state.started = false;
-            self.stop_service();
+            if state.users <= 1 {
+                state.started = false;
+                self.stop_service();
+            }
             return Err(error);
         }
         Ok(())

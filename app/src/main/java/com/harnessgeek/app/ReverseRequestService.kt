@@ -40,6 +40,7 @@ class ReverseRequestService : Service() {
         }
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({ stopSelf(startId) }, SERVICE_LIMIT_MILLIS)
+        (application as? RootApplication)?.graph?.connection?.pokeDaemon()
         return START_NOT_STICKY
     }
 

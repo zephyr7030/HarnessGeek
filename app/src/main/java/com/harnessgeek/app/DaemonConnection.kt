@@ -140,6 +140,18 @@ class DaemonConnection(
         activityVisible.value = startedActivities > 0
     }
 
+    /** Wakes the daemon immediately after a cold reverse-request service start binds the socket. */
+    fun pokeDaemon() {
+        if (links.value != null) return
+        scope.launch {
+            runCatching {
+                LocalSocket().use { socket ->
+                    socket.connect(LocalSocketAddress("$socketName.wake", LocalSocketAddress.Namespace.ABSTRACT))
+                }
+            }
+        }
+    }
+
     private fun notConnected() = LinkRefusal("NOT_CONNECTED", resources.getString(R.string.link_not_connected))
 
     override fun recheck() {

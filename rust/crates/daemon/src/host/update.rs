@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -161,12 +162,13 @@ impl Updater {
             let mut state = self.state();
             let recent = state.checked_at.is_some_and(|at| at.elapsed() < CHECK_INTERVAL);
             if matches!(state.phase, Phase::Checking | Phase::Downloading | Phase::Ready | Phase::Installing)
-                || (recent && !force)
+                || (!force && (recent || state.phase == Phase::Failed))
             {
                 return;
             }
             state.phase = Phase::Checking;
             state.error = None;
+            state.now = false;
         }
         self.notify();
         let updater = Arc::clone(self);
@@ -218,14 +220,21 @@ impl Updater {
         if let Some(release) = release {
             let updater = Arc::clone(self);
             thread::spawn(move || {
-                let fetched = block_on(updater.download(&release)).and_then(|()| updater.verify(&release));
+                let fetched = match catch_unwind(AssertUnwindSafe(|| {
+                    block_on(updater.download(&release)).and_then(|()| updater.verify(&release))
+                })) {
+                    Ok(result) => result,
+                    Err(_) => Err("the update verification crashed unexpectedly".to_owned()),
+                };
                 let mut state = updater.state();
                 match fetched {
                     Ok(()) => state.phase = Phase::Ready,
                     Err(error) => {
+                        let _ = fs::remove_file(updater.dir.join(PART));
                         let _ = fs::remove_file(updater.dir.join(ZIP));
                         state.phase = Phase::Failed;
                         state.error = Some(error);
+                        state.now = false;
                     }
                 }
                 drop(state);
@@ -349,9 +358,18 @@ impl Updater {
     fn verify(&self, release: &Release) -> Result<(), String> {
         let file = File::open(self.dir.join(ZIP)).map_err(|error| format!("cannot open the update: {error}"))?;
         let mut archive = zip::ZipArchive::new(file).map_err(|_| "the update is not a ZIP archive".to_owned())?;
-        let property =
-            io::read_to_string(archive.by_name("module.prop").map_err(|_| "the update has no module.prop".to_owned())?)
+        let property = {
+            let entry = archive.by_name("module.prop").map_err(|_| "the update has no module.prop".to_owned())?;
+            let mut bytes = Vec::new();
+            entry
+                .take(MAX_MANIFEST_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
                 .map_err(|_| "the update's module.prop is unreadable".to_owned())?;
+            if bytes.len() > MAX_MANIFEST_BYTES {
+                return Err("the update's module.prop is too large".to_owned());
+            }
+            String::from_utf8(bytes).map_err(|_| "the update's module.prop is unreadable".to_owned())?
+        };
         let field =
             |key: &str| property.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).map(str::trim);
         if field("id") != Some(self.module_id) {
@@ -363,9 +381,13 @@ impl Updater {
         }
         let apk = self.dir.join(APK);
         let extracted = (|| {
-            let mut entry = archive.by_name("frontend.apk").map_err(|_| "the update carries no App".to_owned())?;
+            let entry = archive.by_name("frontend.apk").map_err(|_| "the update carries no App".to_owned())?;
             let mut out = File::create(&apk).map_err(|error| format!("cannot unpack the App: {error}"))?;
-            io::copy(&mut entry, &mut out).map_err(|error| format!("cannot unpack the App: {error}"))?;
+            let copied = io::copy(&mut entry.take(MAX_UPDATE_BYTES + 1), &mut out)
+                .map_err(|error| format!("cannot unpack the App: {error}"))?;
+            if copied > MAX_UPDATE_BYTES {
+                return Err("the update's App is too large".to_owned());
+            }
             apk_cert::signer_digest(&apk)
         })();
         let _ = fs::remove_file(&apk);
@@ -384,8 +406,7 @@ impl Updater {
             .map_err(|error| format!("cannot find the installed App: {error}"))?;
         String::from_utf8_lossy(&output.stdout)
             .lines()
-            .find_map(|line| line.strip_prefix("package:"))
-            .filter(|path| path.ends_with("/base.apk"))
+            .find_map(|line| line.strip_prefix("package:").filter(|path| path.ends_with("/base.apk")))
             .map(PathBuf::from)
             .ok_or_else(|| "the App is not installed".to_owned())
     }
@@ -419,16 +440,31 @@ fn allowed_url(url: &str) -> bool {
 async fn fetch_release(source: &str) -> Result<Release, String> {
     let client = client()?;
     let body = tokio::time::timeout(REQUEST_TIMEOUT, async {
-        client.get(source).send().await.and_then(reqwest::Response::error_for_status)?.bytes().await
+        let mut response = client
+            .get(source)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|error| format!("cannot check for updates: {error}"))?;
+        if response.content_length().is_some_and(|len| len > MAX_MANIFEST_BYTES as u64) {
+            return Err("the update manifest is too large".to_owned());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) =
+            response.chunk().await.map_err(|error| format!("cannot check for updates: {error}"))?
+        {
+            if body.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
+                return Err("the update manifest is too large".to_owned());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     })
     .await
-    .map_err(|_| "checking for updates timed out".to_owned())?
-    .map_err(|error| format!("cannot check for updates: {error}"))?;
-    if body.len() > MAX_MANIFEST_BYTES {
-        return Err("the update manifest is too large".to_owned());
-    }
+    .map_err(|_| "checking for updates timed out".to_owned())??;
     let release: Release = serde_json::from_slice(&body).map_err(|_| "the update manifest is invalid".to_owned())?;
     if !allowed_url(&release.zip_url)
+        || !release.changelog.as_deref().is_none_or(allowed_url)
         || release.sha256.len() != 64
         || !release.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
@@ -438,7 +474,20 @@ async fn fetch_release(source: &str) -> Result<Release, String> {
 }
 
 fn client() -> Result<reqwest::Client, String> {
-    crate::agent::provider::http_client()
+    reqwest::Client::builder()
+        .use_preconfigured_tls(crate::tls::client_config())
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("too many redirects")
+            } else if !allowed_url(attempt.url().as_str()) {
+                attempt.error("redirect target is not an allowed HTTPS URL")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build()
+        .map_err(|error| format!("cannot start the HTTP client: {error}"))
 }
 
 /// Each check and download runs on a thread of its own, with a runtime of its own.

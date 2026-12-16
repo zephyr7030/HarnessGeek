@@ -115,7 +115,7 @@ pub mod process {
                 .env(SUPERVISOR_ALARM_ENV, if alarm_available { "1" } else { "0" })
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(if canonical_base.is_dir() { Stdio::piped() } else { Stdio::null() });
+                .stderr(Stdio::piped());
             unsafe {
                 command.pre_exec(|| {
                     unblock_child_signal()?;
@@ -287,15 +287,18 @@ pub mod process {
                 }
                 Ok(Signal::Alarm) => {
                     handoff.rearm = true;
-                    awaiting_ready = true;
-                    if let Err(error) = forward_wake(base, DAEMON_ALARM_WAKE) {
-                        log_error(base, "cannot forward alarm wake", &error);
-                        // The live socket can disappear during a normal idle exit or fill briefly.
-                        if !matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
-                        ) {
-                            return Err(error);
+                    match forward_wake(base, DAEMON_ALARM_WAKE) {
+                        Ok(()) => awaiting_ready = true,
+                        Err(error) => {
+                            log_error(base, "cannot forward alarm wake", &error);
+                            // The live socket can disappear during a normal idle exit or fill briefly;
+                            // do not wedge awaiting_ready if the daemon never received the wake.
+                            if !matches!(
+                                error.kind(),
+                                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::WouldBlock
+                            ) {
+                                return Err(error);
+                            }
                         }
                     }
                 }

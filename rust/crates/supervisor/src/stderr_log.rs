@@ -10,7 +10,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
 };
+
+const WRITE_RETRY_COOLDOWN: Duration = Duration::from_secs(1);
 
 static WRITER: Mutex<()> = Mutex::new(());
 
@@ -111,21 +114,21 @@ pub fn drain(mut reader: impl Read, directory: &Path) {
 
 pub(crate) struct Stream {
     directory: PathBuf,
-    writable: bool,
+    retry_after: Option<Instant>,
     at_line_start: bool,
     prefix: Vec<u8>,
 }
 
 impl Stream {
     pub(crate) fn new(directory: PathBuf) -> Self {
-        Self { directory, writable: true, at_line_start: true, prefix: Vec::with_capacity(TIMESTAMP_PREFIX_LEN) }
+        Self { directory, retry_after: None, at_line_start: true, prefix: Vec::with_capacity(TIMESTAMP_PREFIX_LEN) }
     }
 
     pub(crate) fn push(&mut self, bytes: &[u8]) {
-        let Self { directory, writable, at_line_start, prefix } = self;
-        let write_bytes = |writable: &mut bool, bytes: &[u8]| write_bytes(directory, writable, bytes);
-        let flush_prefix = |writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
-            flush_prefix(directory, writable, at_line_start, prefix);
+        let Self { directory, retry_after, at_line_start, prefix } = self;
+        let write_bytes = |retry_after: &mut Option<Instant>, bytes: &[u8]| write_bytes(directory, retry_after, bytes);
+        let flush_prefix = |retry_after: &mut Option<Instant>, at_line_start: &mut bool, prefix: &mut Vec<u8>| {
+            flush_prefix(directory, retry_after, at_line_start, prefix);
         };
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -136,18 +139,18 @@ impl Stream {
                     if take <= remaining_cap {
                         prefix.extend_from_slice(&rest[..take]);
                         if prefix.len() > 1 {
-                            flush_prefix(writable, at_line_start, prefix);
+                            flush_prefix(retry_after, at_line_start, prefix);
                         } else {
                             // Keep a bare empty line as `\n`.
-                            write_bytes(writable, prefix);
+                            write_bytes(retry_after, prefix);
                             prefix.clear();
                         }
                         *at_line_start = true;
                         rest = &rest[take..];
                     } else {
                         prefix.extend_from_slice(&rest[..remaining_cap]);
-                        flush_prefix(writable, at_line_start, prefix);
-                        write_bytes(writable, &rest[remaining_cap..take]);
+                        flush_prefix(retry_after, at_line_start, prefix);
+                        write_bytes(retry_after, &rest[remaining_cap..take]);
                         *at_line_start = true;
                         rest = &rest[take..];
                     }
@@ -157,16 +160,16 @@ impl Stream {
                     prefix.extend_from_slice(&rest[..take]);
                     rest = &rest[take..];
                     if prefix.len() == TIMESTAMP_PREFIX_LEN {
-                        flush_prefix(writable, at_line_start, prefix);
+                        flush_prefix(retry_after, at_line_start, prefix);
                     }
                 }
             } else if let Some(newline) = rest.iter().position(|&byte| byte == b'\n') {
                 let take = newline + 1;
-                write_bytes(writable, &rest[..take]);
+                write_bytes(retry_after, &rest[..take]);
                 *at_line_start = true;
                 rest = &rest[take..];
             } else {
-                write_bytes(writable, rest);
+                write_bytes(retry_after, rest);
                 rest = &[];
             }
         }
@@ -175,28 +178,33 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        flush_prefix(&self.directory, &mut self.writable, &mut self.at_line_start, &mut self.prefix);
+        flush_prefix(&self.directory, &mut self.retry_after, &mut self.at_line_start, &mut self.prefix);
     }
 }
 
-fn write_bytes(directory: &Path, writable: &mut bool, bytes: &[u8]) {
-    if *writable && !bytes.is_empty() && append(directory, bytes).is_err() {
-        *writable = false;
+fn write_bytes(directory: &Path, retry_after: &mut Option<Instant>, bytes: &[u8]) {
+    if bytes.is_empty() || retry_after.is_some_and(|at| Instant::now() < at) {
+        return;
+    }
+    if append(directory, bytes).is_err() {
+        *retry_after = Some(Instant::now() + WRITE_RETRY_COOLDOWN);
+    } else {
+        *retry_after = None;
     }
 }
 
-fn flush_prefix(directory: &Path, writable: &mut bool, at_line_start: &mut bool, prefix: &mut Vec<u8>) {
+fn flush_prefix(directory: &Path, retry_after: &mut Option<Instant>, at_line_start: &mut bool, prefix: &mut Vec<u8>) {
     if prefix.is_empty() {
         return;
     }
     if *at_line_start {
         if !has_utc_timestamp_prefix(prefix) {
             let ts = format!("{} ", utc_timestamp());
-            write_bytes(directory, writable, ts.as_bytes());
+            write_bytes(directory, retry_after, ts.as_bytes());
         }
         *at_line_start = false;
     }
-    write_bytes(directory, writable, prefix);
+    write_bytes(directory, retry_after, prefix);
     prefix.clear();
 }
 
