@@ -309,4 +309,17 @@
     <string name="action_show_password">Show key</string>
     <string name="action_hide_password">Hide key</string>
     <string name="chat_no_vision">Current model does not support images; remove image attachments or switch models</string>
+    <string name="overlay_step_observe">Observing screen</string>
+    <string name="overlay_step_tap">Tapping</string>
+    <string name="overlay_step_long_press">Long pressing</string>
+    <string name="overlay_step_swipe">Swiping</string>
+    <string name="overlay_step_text">Typing text</string>
+    <string name="overlay_step_key">Pressing key</string>
+    <string name="overlay_step_view">Inspecting image</string>
+    <string name="overlay_step_thinking">Thinking…</string>
+    <string name="overlay_step_returning">Returning to chat</string>
+    <string name="overlay_step_operating">Operating screen</string>
+    <string name="overlay_stopping">Stopping…</string>
+    <string name="overlay_tuck_expand">Expand operation status</string>
+    <string name="overlay_open_chat">Return to HarnessGeek</string>
 </resources>

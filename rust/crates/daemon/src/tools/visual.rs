@@ -199,10 +199,7 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
             }
             hold_window(tools, observation_id.as_ref().map(|id| id.as_str()))?;
             if text.contains('\0') {
-                return Err(ToolError::new(
-                    ErrorCode::Unsupported,
-                    "root focused text cannot contain NUL bytes",
-                ));
+                return Err(ToolError::new(ErrorCode::Unsupported, "root focused text cannot contain NUL bytes"));
             }
             // `input text` maps characters through the virtual keyboard, which covers printable
             // ASCII only, and turns `%s` into a space; longer or non-ASCII text goes via paste.
@@ -350,14 +347,7 @@ fn node_at(nodes: &[VisualNode], (x, y): (u32, u32)) -> Option<Value> {
             i64::from(left) <= x && x < i64::from(right) && i64::from(top) <= y && y < i64::from(bottom)
         })
         .map(|node| {
-            json!([
-                node.resource_id,
-                node.class_name,
-                node.package_name,
-                node.bounds,
-                node.clickable,
-                node.enabled,
-            ])
+            json!([node.resource_id, node.class_name, node.package_name, node.bounds, node.clickable, node.enabled,])
         })
 }
 
@@ -439,9 +429,23 @@ fn display(tools: &Tools) -> Result<DisplayGeometry, ToolError> {
 
 /// Captures the screen as PNG, checks it is the observed display and stores it as JPEG.
 fn capture(tools: &Tools, display: &DisplayGeometry) -> Result<String, ToolError> {
+    struct OverlayRestore<'a>(Option<&'a crate::tools::CaptureHide>);
+    impl Drop for OverlayRestore<'_> {
+        fn drop(&mut self) {
+            if let Some(hide) = self.0 {
+                hide(false);
+            }
+        }
+    }
     let (png, png_path) = scratch(&tools.base, "png")?;
     let encoded = (|| {
-        let ran = spawn("/system/bin/screencap", &["-p"], INPUT_TIMEOUT, MAX_IMAGE_BYTES, Some(&png))?;
+        let ran = {
+            if let Some(hide) = tools.capture_hide.as_ref() {
+                hide(true);
+            }
+            let _restore = OverlayRestore(tools.capture_hide.as_ref());
+            spawn("/system/bin/screencap", &["-p"], INPUT_TIMEOUT, MAX_IMAGE_BYTES, Some(&png))?
+        };
         if !ran.status.success() {
             return Err(ToolError::new(ErrorCode::IoError, "screencap failed"));
         }
@@ -659,10 +663,7 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
 
 fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
     let text = |key: &str| {
-        attributes
-            .get(key)
-            .filter(|value| !value.is_empty())
-            .map(|value| truncate_utf8(value, MAX_NODE_TEXT_BYTES))
+        attributes.get(key).filter(|value| !value.is_empty()).map(|value| truncate_utf8(value, MAX_NODE_TEXT_BYTES))
     };
     let flag = |key: &str| -> Option<Option<bool>> {
         match attributes.get(key).map(String::as_str) {

@@ -280,8 +280,8 @@ pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, ToolError> {
             if raw.len() as u64 > MAX_EDIT_BYTES {
                 return Err(ToolError::new(ErrorCode::ResourceLimit, "filesystem edit target exceeds size limit"));
             }
-            let original = String::from_utf8(raw)
-                .map_err(|_| ToolError::invalid("filesystem edit target is not valid UTF-8"))?;
+            let original =
+                String::from_utf8(raw).map_err(|_| ToolError::invalid("filesystem edit target is not valid UTF-8"))?;
             let edited = replace(&original, &replacements)?;
             (target, edited.into_bytes(), false, Some(read))
         }

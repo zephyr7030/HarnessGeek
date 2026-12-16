@@ -38,6 +38,7 @@ pub(crate) struct HostServices {
     pub recycle: Arc<Recycle>,
     pub alarm: Arc<AlarmDelivery>,
     pub agent: std::sync::Weak<crate::agent::Agent>,
+    pub capture_hide: Option<crate::tools::CaptureHide>,
 }
 
 impl MagiskHost {
@@ -70,6 +71,7 @@ impl MagiskHost {
                 Box::new(move || recycle.changed())
             },
             start_agent(services.agent),
+            services.capture_hide,
             async_runtime.handle().clone(),
         )?);
         // Startup work is admitted before the daemon releases the supervisor's wake source.

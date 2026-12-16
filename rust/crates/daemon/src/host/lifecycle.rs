@@ -17,6 +17,7 @@ use crate::{
     host::magisk::{MagiskHost, VERSION_CODE, observe_module},
     host::recycle::Recycle,
     host::reverse::ReverseFrontend,
+    host::screen_overlay::ScreenOverlay,
     host::session_notifications::{NoticeQueue, grant_frontend_permission},
     host::update::Updater,
     host::wake_lock::WakeLock,
@@ -114,6 +115,7 @@ struct Daemon {
     frontend_connected: AtomicBool,
     frontend_backoff: Mutex<FrontendConnectBackoff>,
     pusher: Arc<Pusher>,
+    overlay: OnceLock<Arc<ScreenOverlay>>,
     agent: OnceLock<Arc<Agent>>,
     update: OnceLock<Arc<Updater>>,
 }
@@ -198,6 +200,7 @@ impl Daemon {
             frontend_connected: AtomicBool::new(false),
             frontend_backoff: Mutex::new(FrontendConnectBackoff::default()),
             pusher,
+            overlay: OnceLock::new(),
             agent: OnceLock::new(),
             update: OnceLock::new(),
         })
@@ -212,6 +215,8 @@ impl Daemon {
         let mut wake_lock = WakeLock::new(self.identity);
         let daemon = Arc::downgrade(&self);
         let frontend = Arc::new(ReverseFrontend::new(self.identity, Arc::clone(&self.pusher)));
+        let overlay = Arc::new(ScreenOverlay::new(Arc::clone(&self.pusher), Arc::clone(&frontend)));
+        let _ = self.overlay.set(Arc::clone(&overlay));
         let notices = NoticeQueue::start(Arc::clone(&frontend), self.identity, move |notice| {
             let Some(daemon) = daemon.upgrade() else {
                 return Ok(false);
@@ -256,6 +261,10 @@ impl Daemon {
                 activity_changed: {
                     let pusher = Arc::clone(&self.pusher);
                     Box::new(move || pusher.lifecycle_changed())
+                },
+                screen_overlay: {
+                    let overlay = Arc::clone(&overlay);
+                    Box::new(move |payload| overlay.update(payload))
                 },
             },
         )?;
@@ -309,7 +318,8 @@ impl Daemon {
             let logged = {
                 let reasons: Vec<&'static str> =
                     lifecycle.reasons.iter().copied().filter(|&reason| reason != "frontend_request").collect();
-                let state = if reasons.is_empty() && lifecycle.state == "active" { "standby" } else { lifecycle.state };
+                let state =
+                    if reasons.is_empty() && lifecycle.state == "working" { "standby" } else { lifecycle.state };
                 LifecycleSnapshot { state, reasons, app_visible: lifecycle.app_visible }
             };
             if last_lifecycle.as_ref() != Some(&logged) {
@@ -535,6 +545,10 @@ impl Daemon {
                     recycle: Arc::clone(&self.recycle),
                     alarm: Arc::clone(&self.alarm),
                     agent: self.agent.get().map(Arc::downgrade).unwrap_or_default(),
+                    capture_hide: self.overlay.get().map(|overlay| {
+                        let overlay = Arc::clone(overlay);
+                        Arc::new(move |hidden| overlay.set_capture_hidden(hidden)) as crate::tools::CaptureHide
+                    }),
                 },
             )
         })();
@@ -581,7 +595,9 @@ impl Daemon {
                 let mut backoff = daemon.frontend_backoff.lock().unwrap_or_else(PoisonError::into_inner);
                 match &outcome {
                     Ok(()) => backoff.reset(),
-                    Err(error) if matches!(error.code, ErrorCode::PermissionDenied | ErrorCode::ProtocolIncompatible) => {
+                    Err(error)
+                        if matches!(error.code, ErrorCode::PermissionDenied | ErrorCode::ProtocolIncompatible) =>
+                    {
                         backoff.record_failure();
                     }
                     Err(_) => backoff.reset(),
@@ -621,7 +637,12 @@ impl Daemon {
             return answered.unwrap_or_else(|error| error_payload(&error));
         }
         let answered = match operation {
-            "status" => Ok(self.status()),
+            "status" => {
+                if let Some(overlay) = self.overlay.get() {
+                    overlay.sync_current();
+                }
+                Ok(self.status())
+            }
             "submit" => self.submit(payload),
             "diagnostics_snapshot" => Ok(self.diagnostics_snapshot()),
             "maintenance_state" => Ok(self.maintenance_state()),

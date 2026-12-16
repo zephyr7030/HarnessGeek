@@ -111,6 +111,13 @@ class DaemonConnection(
     /** The daemon's own facts, or null while no daemon is connected. */
     val daemon: StateFlow<DaemonStatus?> = mutableDaemon.asStateFlow()
 
+    /** Whether any activity of this App is currently started (visible in the foreground). */
+    val visible: StateFlow<Boolean> = activityVisible.asStateFlow()
+
+    /** Whether a root daemon link is currently established. */
+    private val mutableConnected = MutableStateFlow(false)
+    val connected: StateFlow<Boolean> = mutableConnected.asStateFlow()
+
     private class Link(val socket: LocalSocket, val output: DataOutputStream) {
         val reverseRequests = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     }
@@ -314,6 +321,7 @@ class DaemonConnection(
             }
             synchronized(linkStateLock) {
                 links.value = connected
+                mutableConnected.value = true
                 mutableGeneration.value += 1
             }
             scope.launch { refresh() }
@@ -389,6 +397,7 @@ class DaemonConnection(
             runCatching { current.socket.close() }
             synchronized(linkStateLock) {
                 if (links.compareAndSet(current, null)) {
+                    mutableConnected.value = false
                     pending.values.forEach { it.completeExceptionally(LinkRefusal("DISCONNECTED", resources.getString(R.string.link_disconnected))) }
                     mutableDaemon.value = null
                     mutableState.value = ClientState.Connecting

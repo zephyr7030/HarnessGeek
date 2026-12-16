@@ -78,11 +78,20 @@ fn deliver(
 
 pub(crate) fn grant_frontend_permission(identity: ModuleIdentity) -> Result<(), ToolError> {
     let args = grant_permission_args(identity);
-    run_frontend_command("/system/bin/pm", &args)
+    run_frontend_command("/system/bin/pm", &args)?;
+    let overlay_args = grant_overlay_args(identity);
+    if let Err(error) = run_frontend_command("/system/bin/appops", &overlay_args) {
+        eprintln!("harnessgeekd: cannot grant frontend overlay appop: {}", error.reason);
+    }
+    Ok(())
 }
 
 fn grant_permission_args(identity: ModuleIdentity) -> [&'static str; 5] {
     ["grant", "--user", "0", identity.frontend_package, NOTIFICATION_PERMISSION]
+}
+
+fn grant_overlay_args(identity: ModuleIdentity) -> [&'static str; 6] {
+    ["set", "--user", "0", identity.frontend_package, "SYSTEM_ALERT_WINDOW", "allow"]
 }
 
 #[cfg(test)]
@@ -111,6 +120,14 @@ mod tests {
         assert_eq!(
             grant_permission_args(ModuleIdentity::stable()),
             ["grant", "--user", "0", "com.harnessgeek", "android.permission.POST_NOTIFICATIONS",]
+        );
+        assert_eq!(
+            grant_overlay_args(ModuleIdentity::debug()),
+            ["set", "--user", "0", "com.harnessgeek.debug", "SYSTEM_ALERT_WINDOW", "allow"]
+        );
+        assert_eq!(
+            grant_overlay_args(ModuleIdentity::stable()),
+            ["set", "--user", "0", "com.harnessgeek", "SYSTEM_ALERT_WINDOW", "allow"]
         );
     }
 }

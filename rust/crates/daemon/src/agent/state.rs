@@ -41,6 +41,7 @@ pub(crate) struct AgentEvents {
     pub emit: Box<Emit>,
     pub notify: Box<dyn Fn(SessionNotification) + Send + Sync>,
     pub activity_changed: Box<dyn Fn() + Send + Sync>,
+    pub screen_overlay: Box<dyn Fn(Value) + Send + Sync>,
 }
 
 #[derive(Clone, Debug, Default)]

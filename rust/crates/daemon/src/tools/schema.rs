@@ -422,16 +422,7 @@ fn validate_with_union(
     let mut parent_allowed = BTreeSet::new();
     validate_object_members(obj, parent_schema, defs, path, depth, &mut parent_allowed)?;
 
-    validate_with_union_allowed(
-        value,
-        branches,
-        defs,
-        path,
-        visited,
-        depth,
-        &[parent_schema],
-        &parent_allowed,
-    )
+    validate_with_union_allowed(value, branches, defs, path, visited, depth, &[parent_schema], &parent_allowed)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -636,13 +627,7 @@ mod tests {
             Some(ErrorDetailValue::String(s)) => s.as_str(),
             _ => "",
         };
-        assert!(
-            !reason.contains("unknown field `action`"),
-            "unexpected bogus unknown-field error: {err:?}"
-        );
-        assert!(
-            reason.contains("command"),
-            "expected missing `command` field error, got: {err:?}"
-        );
+        assert!(!reason.contains("unknown field `action`"), "unexpected bogus unknown-field error: {err:?}");
+        assert!(reason.contains("command"), "expected missing `command` field error, got: {err:?}");
     }
 }

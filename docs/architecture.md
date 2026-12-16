@@ -453,14 +453,15 @@ daemon 未运行时，App 先连接 supervisor 的唤醒 socket（§2.1）。
 | 方向 | 内容 |
 |---|---|
 | 请求 | 可见性；会话（列表、新建、改名、删除、压缩、快照、读取记录、标记已读）；发送、插话（可带附件）、停止、回答、重新生成、编辑重发、导出；设置、服务商、智能体、skill（含导入）、自动化、任务、诊断；`context.status`（后台状态） |
-| 事件 | 文本和思考增量、工具调用开始和结束、diff 摘要、轮次状态、模型请求重试、提问、任务进度和输出、会话列表变化（每个会话带状态：运行中、等待回答、出错、完成未读、空闲） |
-| 反向请求 | WebView 搜索、发通知 |
+| 事件 | 文本和思考增量、工具调用开始和结束、diff 摘要、轮次状态、模型请求重试、提问、任务进度和输出、会话列表变化（每个会话带状态：运行中、等待回答、出错、完成未读、空闲）、屏幕操作浮层状态（`screen_overlay`） |
+| 反向请求 | WebView 搜索、发通知、屏幕操作浮层唤醒与截屏同步隐藏（`screen_overlay.update`、`screen_overlay.capture_hide`） |
 
 - 需要反向请求而 App 未运行时，daemon 以 root 用 `am start-foreground-service` 启动 App 的短时前台服务
   （包含已被强行停止的状态），App 连上后执行；Android 要求的前台服务通知为静默、低优先级，任务结束即移除。
-- App 由模块安装成功后，安装脚本调用 daemon 授予 `android.permission.POST_NOTIFICATIONS`。通知开关存在 `config/settings.json`，关闭时 daemon 不会向 App 发通知请求。
+- App 由模块安装成功后，安装脚本调用 daemon 授予 `android.permission.POST_NOTIFICATIONS` 及 `appops` `SYSTEM_ALERT_WINDOW`（供屏幕操作浮层使用，ui.md §2.4）。通知开关存在 `config/settings.json`，关闭时 daemon 不会向 App 发通知请求。
   反向操作 `notification.session` 携带 `session_id` 和 `kind`（`question`、`completed` 或 `failed`）。App 回应 `posted`，活动界面已可见时回应 `false`。
   App 以会话 ID 更新同一条系统通知。点通知后等待后台可用，再打开对应会话。等待通知回执期间，daemon 保持运行。
+- 屏幕操作浮层（ui.md §2.4）：智能体进入 `visual` 工具调用时，daemon 通过全局事件 `screen_overlay` 推送 `{active, session_id, title, step_action}`（App 未连接时经反向请求 `screen_overlay.update` 唤醒）；`visual.observe` 截屏前后通过反向请求 `screen_overlay.capture_hide`（`{hidden: bool}`）等待两帧 VSync 同步隐藏与恢复；调用 `visual.return_to_chat` 成功、轮次结束或链路断开时自动清除浮层。
 - 反向操作 `web_search` 携带 `query`，App 对 Bing 的结果页取标题、链接和摘要，返回 §4.7 的同一 JSON 数组。通知和搜索共用短时前台服务，最后一个请求结束后停止服务。
 - 版本：daemon 只在启动时检查自身与模块版本；App 发现与 daemon 版本不同时显示「已更新，重启后生效」。
 - App 显示的后台状态：正常、启动中（已唤醒、等待 daemon 连接）、未运行（supervisor 不可达，模块未启用）、异常。

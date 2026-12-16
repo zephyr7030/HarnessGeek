@@ -62,9 +62,8 @@ fn signing_block(file: &mut File) -> Result<Vec<u8>, String> {
     if !(24..=MAX_BLOCK).contains(&block_size) || block_size + 8 > directory {
         return Err(malformed());
     }
-    let header_size = u64::from_le_bytes(
-        read_at(file, directory - block_size - 8, 8)?.try_into().map_err(|_| malformed())?,
-    );
+    let header_size =
+        u64::from_le_bytes(read_at(file, directory - block_size - 8, 8)?.try_into().map_err(|_| malformed())?);
     if header_size != block_size {
         return Err(malformed());
     }

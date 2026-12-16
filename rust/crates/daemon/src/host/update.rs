@@ -450,9 +450,7 @@ async fn fetch_release(source: &str) -> Result<Release, String> {
             return Err("the update manifest is too large".to_owned());
         }
         let mut body = Vec::new();
-        while let Some(chunk) =
-            response.chunk().await.map_err(|error| format!("cannot check for updates: {error}"))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| format!("cannot check for updates: {error}"))? {
             if body.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
                 return Err("the update manifest is too large".to_owned());
             }

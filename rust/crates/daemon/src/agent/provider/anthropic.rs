@@ -106,11 +106,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
 }
 
 fn part_blocks(parts: &[Part]) -> Vec<Value> {
-    parts
-        .iter()
-        .filter(|part| !matches!(part, Part::Text(text) if text.is_empty()))
-        .map(part_block)
-        .collect()
+    parts.iter().filter(|part| !matches!(part, Part::Text(text) if text.is_empty())).map(part_block).collect()
 }
 
 fn part_block(part: &Part) -> Value {

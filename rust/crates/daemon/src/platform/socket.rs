@@ -15,7 +15,8 @@ pub fn connect_abstract(name: &str) -> std::io::Result<UnixStream> {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid abstract socket name"));
     }
     // Connect non-blocking so an unauthorized peer with a full accept backlog cannot hang the daemon loop.
-    let descriptor = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
+    let descriptor =
+        unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0) };
     if descriptor < 0 {
         return Err(std::io::Error::last_os_error());
     }

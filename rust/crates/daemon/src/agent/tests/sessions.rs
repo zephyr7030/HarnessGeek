@@ -89,6 +89,7 @@ impl Sink {
             emit: Box::new(move |session, seq, event, payload| emit.emit(session, seq, event, payload)),
             notify: Box::new(move |notice| notify.notify(notice)),
             activity_changed: Box::new(|| {}),
+            screen_overlay: Box::new(|_| {}),
         }
     }
 

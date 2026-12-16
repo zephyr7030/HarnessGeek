@@ -1071,9 +1071,7 @@ fn interactions(observation: &Value, input: &AutomationElementInput) -> Option<V
     let height = i64::try_from(observation["display"]["height"].as_u64()?).ok().filter(|&h| h > 0)?;
     let nodes: Vec<VisualNode> = serde_json::from_value(observation["nodes"].clone()).ok()?;
     let node = nodes.iter().find(|node| {
-        node.enabled != Some(false)
-            && node.bounds.on_display(width, height)
-            && matches(node, input.by, &input.value)
+        node.enabled != Some(false) && node.bounds.on_display(width, height) && matches(node, input.by, &input.value)
     })?;
     let point = |low: i32, high: i32, limit: i64| -> Option<u32> {
         let limit = i32::try_from(limit).unwrap_or(i32::MAX);

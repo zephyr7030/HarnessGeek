@@ -220,7 +220,12 @@ fn model_results(batches: Vec<Vec<ToolCall>>, backend: Arc<dyn TestBackend>) -> 
         Backend::Fake(backend.clone()),
         || unreachable!(),
         || unreachable!(),
-        AgentEvents { emit: Box::new(|_, _, _, _| {}), notify: Box::new(|_| {}), activity_changed: Box::new(|| {}) },
+        AgentEvents {
+            emit: Box::new(|_, _, _, _| {}),
+            notify: Box::new(|_| {}),
+            activity_changed: Box::new(|| {}),
+            screen_overlay: Box::new(|_| {}),
+        },
     )
     .unwrap();
     let model = ModelProbe { batches: Mutex::new(batches.into()), results: Mutex::default() };
@@ -254,6 +259,7 @@ fn model_results(batches: Vec<Vec<ToolCall>>, backend: Arc<dyn TestBackend>) -> 
             workspace: None,
         },
         screen: tokio::sync::Mutex::new(None),
+        overlay_active: std::sync::atomic::AtomicBool::new(false),
     };
     let outcome = host.reactor.block_on(runner::run_turn(&session, &setup, &model, &model, &tools));
     assert_eq!(outcome.unwrap(), TurnOutcome::Completed);

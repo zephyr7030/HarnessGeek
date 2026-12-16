@@ -8,9 +8,11 @@ import android.os.SystemClock;
 import android.util.Xml;
 import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 import org.xmlpull.v1.XmlSerializer;
 
@@ -101,16 +103,52 @@ public final class HarnessGeekHierarchyChild {
         }
     }
 
-    /** The bridge answers no root for a moment after it connects. */
+    /** The bridge answers no root for a moment after it connects; never return our own screen overlay. */
     private static AccessibilityNodeInfo rootInActiveWindow(UiAutomation automation)
         throws IOException, InterruptedException {
         long deadline = SystemClock.uptimeMillis() + ROOT_LIMIT_MS;
         while (true) {
             AccessibilityNodeInfo root = automation.getRootInActiveWindow();
-            if (root != null) return root;
+            if (root != null && !isOverlayRoot(root)) return root;
+            if (root != null) {
+                root.recycle();
+                AccessibilityNodeInfo appRoot = topApplicationWindowRoot(automation);
+                if (appRoot != null) return appRoot;
+            }
             if (SystemClock.uptimeMillis() >= deadline) throw new IOException("no active window");
             Thread.sleep(50);
         }
+    }
+
+    private static boolean isOverlayRoot(AccessibilityNodeInfo root) {
+        AccessibilityWindowInfo window = root.getWindow();
+        if (window == null) return false;
+        try {
+            CharSequence title = window.getTitle();
+            return title != null && title.toString().startsWith("HarnessGeekScreenOverlay");
+        } finally {
+            window.recycle();
+        }
+    }
+
+    private static AccessibilityNodeInfo topApplicationWindowRoot(UiAutomation automation) {
+        List<AccessibilityWindowInfo> windows = automation.getWindows();
+        if (windows == null) return null;
+        AccessibilityNodeInfo chosen = null;
+        for (AccessibilityWindowInfo window : windows) {
+            try {
+                if (chosen == null && window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                    CharSequence title = window.getTitle();
+                    if (title == null || !title.toString().startsWith("HarnessGeekScreenOverlay")) {
+                        AccessibilityNodeInfo root = window.getRoot();
+                        if (root != null) chosen = root;
+                    }
+                }
+            } finally {
+                window.recycle();
+            }
+        }
+        return chosen;
     }
 
     /** One node in pre-order, as `uiautomator dump` writes it; children not shown are skipped. */

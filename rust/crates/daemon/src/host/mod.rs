@@ -15,6 +15,8 @@ mod recycle;
 #[cfg(unix)]
 mod reverse;
 #[cfg(unix)]
+mod screen_overlay;
+#[cfg(unix)]
 mod session_notifications;
 #[cfg(unix)]
 mod update;

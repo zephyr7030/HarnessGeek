@@ -107,14 +107,20 @@ pub(crate) struct Tools {
     unclean: std::sync::atomic::AtomicBool,
     pub(crate) automations: automation::Automations,
     start_agent: Box<StartAgent>,
+    pub(crate) capture_hide: Option<CaptureHide>,
 }
 
 /// Starts an agent run with a prompt, for an automation's agent step, returning its session id.
 #[cfg(unix)]
 pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<crate::id::UuidV4, ToolError> + Send + Sync;
 
+/// Temporarily hides (`true`) or restores (`false`) the frontend screen-operation overlay around screenshots.
+#[cfg(unix)]
+pub(crate) type CaptureHide = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+
 #[cfg(unix)]
 impl Tools {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         base: std::path::PathBuf,
         helper: std::sync::Arc<FrameworkProvider>,
@@ -122,6 +128,7 @@ impl Tools {
         sdk_int: u32,
         changed: Box<dyn Fn() + Send + Sync>,
         start_agent: Box<StartAgent>,
+        capture_hide: Option<CaptureHide>,
         reactor: tokio::runtime::Handle,
     ) -> Result<Self, ToolError> {
         let tasks = tasks::Tasks::open(&base, changed)?;
@@ -133,6 +140,7 @@ impl Tools {
             unclean: AtomicBool::new(false),
             automations,
             start_agent,
+            capture_hide,
             base,
             framework_jar,
             screen: visual::Screen::default(),

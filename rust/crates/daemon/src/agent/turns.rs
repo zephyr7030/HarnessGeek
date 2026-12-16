@@ -571,7 +571,7 @@ impl Agent {
                 }
                 control = Arc::new(Control::default());
                 *run = Some(Arc::clone(&control));
-            };
+            }
             drop(permit);
             slot_guard.disarm();
             host.sessions_changed();
@@ -719,6 +719,7 @@ impl Agent {
             skills,
             runtime: runtime_tools,
             screen: tokio::sync::Mutex::default(),
+            overlay_active: std::sync::atomic::AtomicBool::new(false),
         };
         let vision = spec.vision;
         let resolve = move |name: &str| resolve_blob(&blobs, vision, name);
@@ -938,6 +939,35 @@ struct TurnTools<'a> {
     skills: Vec<catalog::Skill>,
     runtime: BackendTools,
     screen: tokio::sync::Mutex<Option<Arc<crate::tools::screen::ScreenPermit>>>,
+    overlay_active: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for TurnTools<'_> {
+    fn drop(&mut self) {
+        if self.overlay_active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            (self.host.events.screen_overlay)(json!({"active": false}));
+        }
+    }
+}
+
+fn visual_step_action(arguments: &Value) -> &'static str {
+    let action = arguments.get("action").and_then(Value::as_str).unwrap_or_default();
+    match action {
+        "observe" => "observe",
+        "view" => "view",
+        "return_to_chat" => "returning",
+        "interact" => {
+            match arguments.pointer("/input/operation").or_else(|| arguments.get("operation")).and_then(Value::as_str) {
+                Some("tap") => "tap",
+                Some("long_press") => "long_press",
+                Some("swipe") => "swipe",
+                Some("text") => "text",
+                Some("key") => "key",
+                _ => "operating",
+            }
+        }
+        _ => "operating",
+    }
 }
 
 impl Tools for TurnTools<'_> {
@@ -1011,8 +1041,31 @@ impl Tools for TurnTools<'_> {
                             Err(error) => return tool_error(error.reason),
                         }
                     }
+                    let title = self.host.sessions.meta(self.id).ok().map(|meta| meta.title).unwrap_or_default();
+                    let step_action = visual_step_action(&call.arguments);
+                    let is_return = step_action == "returning";
+                    self.overlay_active.store(true, std::sync::atomic::Ordering::Release);
+                    (self.host.events.screen_overlay)(json!({
+                        "active": true,
+                        "session_id": self.id,
+                        "title": title,
+                        "step_action": step_action,
+                    }));
                     let lease = screen.as_ref().map(|screen| screen.id());
-                    return self.runtime.dispatch(call, control, lease).await.unwrap_or_else(tool_error);
+                    let output = self.runtime.dispatch(call, control, lease).await.unwrap_or_else(tool_error);
+                    if is_return && output.outcome == records::ToolOutcome::Ok {
+                        if self.overlay_active.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                            (self.host.events.screen_overlay)(json!({"active": false}));
+                        }
+                    } else if self.overlay_active.load(std::sync::atomic::Ordering::Acquire) {
+                        (self.host.events.screen_overlay)(json!({
+                            "active": true,
+                            "session_id": self.id,
+                            "title": title,
+                            "step_action": "thinking",
+                        }));
+                    }
+                    return output;
                 }
                 _ => return self.runtime.call(call, control).await,
             };
