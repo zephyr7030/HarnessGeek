@@ -10,10 +10,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.ModalDrawerSheet
@@ -44,13 +42,11 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal val ChatDrawerSwipeThreshold = 56.dp
 @Stable
@@ -76,7 +72,11 @@ internal class ChatDrawerState(private val scope: CoroutineScope) {
         return scope.launch {
             val target = if (open) 1f else 0f
             if (reveal != target) {
-                val spec = if (velocity == 0f) Motion.enter<Float>(Motion.MEDIUM) else Motion.settle()
+                val spec = when {
+                    velocity != 0f -> Motion.settle()
+                    open -> Motion.enter<Float>(Motion.MEDIUM)
+                    else -> Motion.exit<Float>(Motion.MEDIUM)
+                }
                 animate(reveal, target, velocity, spec) { value, _ -> reveal = value }
             }
             showing = open
@@ -140,8 +140,8 @@ internal fun ChatDrawerHost(
             throw cancelled
         }
     }
-    val closeSwipe = Modifier.pointerInput(state, state.showing, widthPx, threshold, fling) {
-        if (!state.showing || widthPx <= 0f) return@pointerInput
+    val closeSwipe = Modifier.pointerInput(state, widthPx, threshold, fling) {
+        if (widthPx <= 0f) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (!state.showing) return@awaitEachGesture
@@ -188,10 +188,9 @@ internal fun ChatDrawerHost(
         // drawer stops its motion while hidden.
         ModalDrawerSheet(
             modifier = Modifier
-                .absoluteOffset { IntOffset(((state.reveal - 1f) * widthPx).roundToInt(), 0) }
+                .graphicsLayer { translationX = (state.reveal - 1f) * widthPx }
                 .width(width)
                 .fillMaxHeight()
-                .imePadding()
                 .then(closeSwipe)
                 .focusRequester(sheetFocus)
                 .focusable(enabled = state.showing)

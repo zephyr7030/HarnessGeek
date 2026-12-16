@@ -142,8 +142,9 @@ internal fun SkillsPage(viewModel: SettingsViewModel, open: (String) -> Unit, ba
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importSkill(reader, uri)
     }
-    val builtin = stringResource(R.string.settings_builtin)
     val user = stringResource(R.string.settings_user_skill)
+    val hasBuiltins = state.skills.any { it.builtin }
+    val userSkills = state.skills.filterNot { it.builtin }
     var delete by remember { mutableStateOf<String?>(null) }
     Page(stringResource(R.string.settings_skills), back, viewModel, actions = {
         if (viewModel.importingSkill) {
@@ -154,17 +155,27 @@ internal fun SkillsPage(viewModel: SettingsViewModel, open: (String) -> Unit, ba
             }
         }
     }) {
-        if (state.skills.isEmpty()) {
+        if (!hasBuiltins && userSkills.isEmpty()) {
             Text(stringResource(R.string.settings_skills_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyColumn {
-            items(state.skills, key = { it.name }, contentType = { "skill" }) { skill ->
+            if (hasBuiltins) {
+                item(key = "__system_skills__", contentType = "system-skill") {
+                    val disabled = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.settings_system_skills), color = disabled) },
+                        supportingContent = { Text(stringResource(R.string.settings_system_skills_summary), color = disabled) },
+                    )
+                    if (userSkills.isNotEmpty()) HorizontalDivider()
+                }
+            }
+            items(userSkills, key = { it.name }, contentType = { "skill" }) { skill ->
                 ListItem(
                     headlineContent = { Text(skill.name) },
-                    supportingContent = { Text(listOf(if (skill.builtin) builtin else user, skill.description).filter(String::isNotEmpty).joinToString(" · ")) },
+                    supportingContent = { Text(listOf(user, skill.description).filter(String::isNotEmpty).joinToString(" · ")) },
                     trailingContent = {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (!skill.builtin) CatalogDeleteButton(skill.name) { delete = skill.name }
+                            CatalogDeleteButton(skill.name) { delete = skill.name }
                             Switch(skill.enabled, { viewModel.setSkill(skill.name, it) })
                         }
                     },

@@ -115,6 +115,8 @@
     <string name="settings_skills_empty">没有安装 skill。</string>
     <string name="settings_builtin">内置</string>
     <string name="settings_user_skill">用户</string>
+    <string name="settings_system_skills">系统 skill</string>
+    <string name="settings_system_skills_summary">内置系统 skill，不可操作或编辑</string>
     <string name="settings_context">清理与摘要</string>
     <string name="settings_clear_trigger">清理触发点（token）</string>
     <string name="settings_keep_tool_results">保留工具结果数</string>

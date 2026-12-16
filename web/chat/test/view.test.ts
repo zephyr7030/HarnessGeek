@@ -501,6 +501,8 @@ describe("row entrance", () => {
     assert.deepEqual(enteringKeys(["u0", "r0", "u1", "r2"], seen), []);
     // A fold that replaces seen rows before the newest seen row does not enter either.
     assert.deepEqual(enteringKeys(["u1", "ft5", "r2"], seen), []);
+    // A running-turn fold wrapping an already-seen first row at the tail must not flash back in.
+    assert.deepEqual(enteringKeys(["u1", "ft2"], new Set(["u1", "t2", "c3"])), []);
     assert.deepEqual(enteringKeys(["u1", "r2"], new Set()), ["u1", "r2"]);
   });
 });

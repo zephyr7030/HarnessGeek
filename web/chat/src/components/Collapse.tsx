@@ -17,7 +17,13 @@ export function Collapse({ open, children }: { open: boolean; children: ReactNod
     }
     instant.current = false;
     // Without animations no transition ends, so nothing would unmount it.
-    if (document.body.classList.contains("reduce-motion")) setMounted(false);
+    if (document.body.classList.contains("reduce-motion")) {
+      setMounted(false);
+      return;
+    }
+    // Safety net when a hidden WebView skips transitionend while closing.
+    const timer = window.setTimeout(() => setMounted(false), 320);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   if (!open && !mounted) return null;

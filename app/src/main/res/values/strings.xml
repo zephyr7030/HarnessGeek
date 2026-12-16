@@ -117,6 +117,8 @@
     <string name="settings_skills_empty">No skill installed.</string>
     <string name="settings_builtin">Built-in</string>
     <string name="settings_user_skill">User</string>
+    <string name="settings_system_skills">System skills</string>
+    <string name="settings_system_skills_summary">Built-in system skills, not editable</string>
     <string name="settings_context">Context cleanup and summaries</string>
     <string name="settings_clear_trigger">Clear old tool results above (tokens)</string>
     <string name="settings_keep_tool_results">Tool results kept</string>

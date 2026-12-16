@@ -587,9 +587,11 @@ export function deriveActivity(
 
 /**
  * The keys of rows added at the end of the conversation since `seen`: they enter with a transition
- * (ui.md §1). Rows loaded above the ones already seen, such as an older page, do not.
+ * (ui.md §1). Rows loaded above the ones already seen, such as an older page, do not; a fold that
+ * wraps an already-seen first row (`f<key>`) does not re-enter either.
  */
 export function enteringKeys(keys: readonly string[], seen: ReadonlySet<string>): string[] {
-  const lastSeen = keys.reduce((last, key, index) => (seen.has(key) ? index : last), -1);
-  return keys.filter((key, index) => index > lastSeen && !seen.has(key));
+  const alreadyPresent = (key: string): boolean => seen.has(key) || (key.startsWith("f") && seen.has(key.slice(1)));
+  const lastSeen = keys.reduce((last, key, index) => (alreadyPresent(key) ? index : last), -1);
+  return keys.filter((key, index) => index > lastSeen && !alreadyPresent(key));
 }

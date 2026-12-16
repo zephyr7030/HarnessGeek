@@ -7,13 +7,10 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.imePadding
 import android.provider.Settings
 import android.database.ContentObserver
 import android.os.Handler
@@ -55,7 +52,6 @@ import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
-import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -92,6 +88,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -105,6 +102,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -387,9 +385,9 @@ private fun ChatPage(
             }
         }
     }
+    var inputBandPx by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar, Modifier.keyboardPadding(keyboard)) },
         topBar = {
             TopAppBar(
                 expandedHeight = if (renaming) 80.dp else 64.dp,
@@ -418,6 +416,7 @@ private fun ChatPage(
                         Column(Modifier.clickable(enabled = session != null, onClickLabel = stringResource(R.string.chat_rename), role = Role.Button) { renaming = true }) {
                             Text(
                                 session?.title?.ifEmpty { null } ?: untitled,
+                                style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -440,11 +439,12 @@ private fun ChatPage(
         // input's rest height as its bottom and learns the top these moves hide.
         val growth = remember { InputGrowth() }
         var inputRest by remember { mutableIntStateOf(0) }
-        var inputGrown by remember { mutableIntStateOf(0) }
+        var inputHiddenTop by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
+        val navBars = WindowInsets.navigationBars
         val inputSpace = with(density) { inputRest.toDp() }
         val readWebBottomInsetCssPx = { inputRest / density.density }
-        val readWebTopInsetCssPx = { (keyboard.hiddenTop + inputGrown) / density.density }
+        val readWebTopInsetCssPx = { (keyboard.hiddenTop + inputHiddenTop) / density.density }
         // How far a swipe has pulled the conversation aside; the new one follows it in.
         var offset by remember { mutableFloatStateOf(0f) }
         var pageWidth by remember { mutableIntStateOf(0) }
@@ -452,15 +452,18 @@ private fun ChatPage(
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { NEW_CHAT_SWIPE.toPx() }
         val fling = with(LocalDensity.current) { Motion.FlingVelocity.toPx() }
-        // A conversation opened from the drawer fades in; one a swipe pulled in is in place already.
+        // A conversation opened from the drawer fades in; initial composition and swiped-in chats stay opaque.
         val shown = remember { Animatable(1f) }
+        var lastConversationKey by remember { mutableIntStateOf(state.conversationKey) }
         var slid by remember { mutableStateOf(false) }
         LaunchedEffect(state.conversationKey) {
+            val changed = state.conversationKey != lastConversationKey
+            lastConversationKey = state.conversationKey
             settlingSwipe?.cancel()
             offset = 0f
             if (slid) {
                 slid = false
-            } else {
+            } else if (changed) {
                 shown.snapTo(0f)
                 shown.animateTo(1f, Motion.enter(Motion.MEDIUM))
             }
@@ -481,13 +484,15 @@ private fun ChatPage(
                 settlingSwipe = scope.launch {
                     val changed = swipe.phase == ChatSwipePhase.Release && swipe.completes(threshold, fling) &&
                         viewModel.newChat(alreadyNew) {
-                            animate(offset, -width, -swipe.velocity, Motion.exit(Motion.LONG)) { value, _ ->
+                            // SpringSpec preserves the finger's release speed; TweenSpec would drop it to zero.
+                            animate(offset, -width, -swipe.velocity, Motion.settle()) { value, _ ->
                                 offset = value
                             }
                             slid = true
                         }
                     if (!changed) {
-                        animate(offset, 0f, -swipe.velocity, Motion.settle()) { value, _ -> offset = value }
+                        val reboundVelocity = if (state.emptyNewChat) (-swipe.velocity).coerceAtLeast(0f) else -swipe.velocity
+                        animate(offset, 0f, reboundVelocity, Motion.settle()) { value, _ -> offset = value }
                     }
                 }
             }
@@ -571,6 +576,7 @@ private fun ChatPage(
                             state = state,
                             viewModel = viewModel,
                             growth = growth,
+                            onInputSettled = { inputHiddenTop = growth.grownPx },
                             openProviders = openProviders,
                             answerFocus = answerFocus,
                             consumedFocusTick = consumedFocusTick,
@@ -582,10 +588,20 @@ private fun ChatPage(
             },
         ) { (page, input), constraints ->
             // The input is measured first: its opening, known in this same pass, places the page.
+            // Rest height stays fixed at the single-row capsule + margins + nav bar, so opening,
+            // typing extra lines, attachments, and the edit banner all translate the page smoothly
+            // without sending per-frame inset messages to WebView.
             val band = input.measure(constraints.copy(minHeight = 0))
-            val grown = growth.px.coerceIn(0, band.height)
-            inputRest = band.height - grown
-            inputGrown = grown
+            if (inputBandPx != band.height) inputBandPx = band.height
+            val restBand = if (growth.restCapsulePx > 0) {
+                (growth.restCapsulePx + 16.dp.roundToPx() + navBars.getBottom(this)).coerceAtMost(band.height)
+            } else {
+                band.height
+            }
+            val grown = (band.height - restBand).coerceAtLeast(0)
+            growth.grownPx = grown
+            if (inputRest != restBand) inputRest = restBand
+            if (!growth.animating && inputHiddenTop != grown) inputHiddenTop = grown
             val content = page.measure(constraints)
             layout(constraints.maxWidth, constraints.maxHeight) {
                 content.placeWithLayer(0, 0) { translationY = -grown.toFloat() }
@@ -599,6 +615,14 @@ private fun ChatPage(
         viewModel = viewModel,
         keyboard = keyboard,
         onDismiss = { setModelSheet(false) },
+    )
+    // Anchor above the input band + keyboard and draw above InWindowModelSheet so prompts never
+    // block typing/sending or get hidden behind the model sheet scrim.
+    SnackbarHost(
+        hostState = snackbar,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .offset { IntOffset(0, -(inputBandPx + keyboard.px(this))) },
     )
     }
     state.regeneratingSeq?.let { targetSeq ->
@@ -673,6 +697,7 @@ private fun InputArea(
     state: ChatState,
     viewModel: ChatViewModel,
     growth: InputGrowth,
+    onInputSettled: () -> Unit,
     openProviders: () -> Unit,
     answerFocus: Int,
     consumedFocusTick: Int,
@@ -802,6 +827,9 @@ private fun InputArea(
     val textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface)
     val measurer = rememberTextMeasurer()
     var restWidth by remember { mutableIntStateOf(0) }
+    val singleLineHeight = remember(textStyle, density) {
+        measurer.measure("Ag", textStyle).size.height + with(density) { 12.dp.roundToPx() }
+    }
     val draft = text.toString()
     val fitsOneRow = remember(draft, restWidth, textStyle) {
         draft.isEmpty() || (restWidth > 0 && '\n' !in draft &&
@@ -809,6 +837,24 @@ private fun InputArea(
     }
     val open = focused || refocus || editing != null || files.isNotEmpty() || !fitsOneRow
     val progress = animateFloatAsState(if (open) 1f else 0f, Motion.standard(Motion.MEDIUM), label = "open")
+    var trayFiles by remember { mutableStateOf(files.toList()) }
+    if (files.isNotEmpty()) trayFiles = files.toList()
+    val trayProgress = animateFloatAsState(
+        if (files.isNotEmpty()) 1f else 0f,
+        if (files.isNotEmpty()) Motion.enter(Motion.MEDIUM) else Motion.exit(Motion.MEDIUM),
+        label = "tray",
+    )
+    val editTransition = remember { MutableTransitionState(editing != null) }.apply { targetState = editing != null }
+    val settledCallback by rememberUpdatedState(onInputSettled)
+    val inputAnimating = (open && progress.value < 1f) ||
+        (!open && progress.value > 0f) ||
+        (files.isNotEmpty() && trayProgress.value < 1f) ||
+        (files.isEmpty() && trayProgress.value > 0f) ||
+        editTransition.currentState != editTransition.targetState
+    growth.animating = inputAnimating
+    LaunchedEffect(inputAnimating) {
+        if (!inputAnimating) settledCallback()
+    }
     // A tap anywhere on the input's band that no key takes opens the input, not only one on
     // the line of text.
     Column(
@@ -825,7 +871,7 @@ private fun InputArea(
         var bannerEdit by remember { mutableStateOf(editing) }
         if (editing != null && editing != bannerEdit) bannerEdit = editing
         AnimatedVisibility(
-            visible = editing != null,
+            visibleState = editTransition,
             enter = expandVertically(Motion.enter(Motion.MEDIUM)) + fadeIn(Motion.enter(Motion.MEDIUM)),
             exit = shrinkVertically(Motion.exit(Motion.MEDIUM)) + fadeOut(Motion.exit(Motion.MEDIUM)),
         ) {
@@ -834,16 +880,18 @@ private fun InputArea(
         InputBox {
             ComposerLayout(
                 progress = { progress.value },
+                trayProgress = { trayProgress.value },
+                singleLineHeightPx = singleLineHeight,
                 growth = growth,
                 onRestWidth = { restWidth = it },
-                tray = if (files.isEmpty()) null else ({
+                tray = if (files.isEmpty() && trayProgress.value == 0f) null else ({
                     // Many attachments scroll in a short strip: the text and the keys keep their room.
                     FlowRow(
                         Modifier.heightIn(max = ATTACHMENTS_MAX_HEIGHT).verticalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        files.forEach { file ->
+                        trayFiles.forEach { file ->
                             Pill(
                                 label = file.name,
                                 leading = if (file.image) Icons.Outlined.Image else Icons.Outlined.AttachFile,
@@ -932,14 +980,31 @@ private fun InWindowModelSheet(
     keyboard: KeyboardLift,
     onDismiss: () -> Unit,
 ) {
-    // Composed while it slides out too; a sheet dragged down keeps its offset as it leaves.
-    val shown = remember { MutableTransitionState(false) }.apply { targetState = visible }
-    if (!shown.currentState && !shown.targetState) return
-    val drag = remember { Animatable(0f) }
-    LaunchedEffect(visible) { if (visible) drag.snapTo(0f) }
-    val scope = rememberCoroutineScope()
+    // One normalized reveal [0..1] drives scrim, slide and drag-to-dismiss, so a dragged release
+    // continues seamlessly from its position and speed without snapping on quick reopen.
+    var mounted by remember { mutableStateOf(visible) }
+    if (visible) mounted = true
+    val reveal = remember { Animatable(if (visible) 1f else 0f) }
+    var dismissVelocity by remember { mutableFloatStateOf(0f) }
     var sheetHeight by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
     val fling = with(LocalDensity.current) { Motion.FlingVelocity.toPx() }
+    LaunchedEffect(visible) {
+        if (visible) {
+            dismissVelocity = 0f
+            reveal.animateTo(1f, Motion.enter(Motion.MEDIUM))
+        } else if (mounted) {
+            val velocity = dismissVelocity
+            dismissVelocity = 0f
+            if (velocity != 0f) {
+                reveal.animateTo(0f, Motion.settle(), initialVelocity = velocity)
+            } else {
+                reveal.animateTo(0f, Motion.exit(Motion.MEDIUM))
+            }
+            mounted = false
+        }
+    }
+    if (!mounted) return
     BackHandler(enabled = visible, onBack = onDismiss)
     Box(Modifier.fillMaxSize().pointerInput(visible) {
         if (!visible) return@pointerInput
@@ -949,91 +1014,91 @@ private fun InWindowModelSheet(
             awaitChatDragStart(down)?.change?.consume()
         }
     }) {
-        AnimatedVisibility(shown, enter = fadeIn(Motion.enter(Motion.MEDIUM)), exit = fadeOut(Motion.exit(Motion.MEDIUM))) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.32f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = visible,
-                        onClick = onDismiss,
-                    ),
-            )
-        }
-        AnimatedVisibility(
-            shown,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(Motion.enter(Motion.MEDIUM)) { it },
-            exit = slideOutVertically(Motion.exit(Motion.MEDIUM)) { it },
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = reveal.value }
+                .background(Color.Black.copy(alpha = 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = visible,
+                    onClick = onDismiss,
+                ),
+        )
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .onSizeChanged { sheetHeight = it.height }
+                .graphicsLayer {
+                    translationY = (1f - reveal.value) * size.height - keyboard.px(this).toFloat()
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 1.dp,
         ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .keyboardPadding(keyboard)
-                    .onSizeChanged { sheetHeight = it.height }
-                    .offset { IntOffset(0, drag.value.roundToInt()) }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                tonalElevation = 1.dp,
-            ) {
-                Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                    // The handle pulls the sheet down; let go far or fast enough and it closes.
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .draggable(
-                                state = rememberDraggableState { delta ->
-                                    scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) }
-                                },
-                                orientation = Orientation.Vertical,
-                                enabled = visible,
-                                onDragStopped = { velocity ->
-                                    if (velocity >= fling || drag.value > sheetHeight / 3f) {
-                                        onDismiss()
-                                    } else {
-                                        drag.animateTo(0f, Motion.settle(), velocity)
-                                    }
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        BottomSheetDefaults.DragHandle()
-                    }
-                    val recent = state.recentModels
-                    val choose = { reference: String ->
-                        viewModel.chooseModel(reference)
-                        onDismiss()
-                    }
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
-                            item { SheetHeader(stringResource(R.string.chat_agent)) }
-                            item {
-                                FlowRow(
-                                    Modifier.padding(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    state.agents.forEach { agent ->
-                                        Pill(
-                                            label = agent.name,
-                                            selected = agent.name == state.agentName,
-                                            role = Role.RadioButton,
-                                            onClick = { viewModel.chooseAgent(agent.name) },
-                                        )
+            Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+                // The handle pulls the sheet down; let go far or fast enough and it closes.
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .draggable(
+                            state = rememberDraggableState { delta ->
+                                if (sheetHeight > 0) {
+                                    scope.launch {
+                                        reveal.snapTo((reveal.value - delta / sheetHeight.toFloat()).coerceIn(0f, 1f))
                                     }
                                 }
+                            },
+                            orientation = Orientation.Vertical,
+                            enabled = visible,
+                            onDragStopped = { velocity ->
+                                val revealVelocity = if (sheetHeight > 0) -velocity / sheetHeight.toFloat() else 0f
+                                if (velocity >= fling || reveal.value < 2f / 3f) {
+                                    dismissVelocity = revealVelocity
+                                    onDismiss()
+                                } else {
+                                    scope.launch { reveal.animateTo(1f, Motion.settle(), initialVelocity = revealVelocity) }
+                                }
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BottomSheetDefaults.DragHandle()
+                }
+                val recent = state.recentModels
+                val choose = { reference: String ->
+                    viewModel.chooseModel(reference)
+                    onDismiss()
+                }
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
+                        item { SheetHeader(stringResource(R.string.chat_agent)) }
+                        item {
+                            FlowRow(
+                                Modifier.padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.agents.forEach { agent ->
+                                    Pill(
+                                        label = agent.name,
+                                        selected = agent.name == state.agentName,
+                                        role = Role.RadioButton,
+                                        onClick = { viewModel.chooseAgent(agent.name) },
+                                    )
+                                }
                             }
-                            if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
                         }
-                        modelChoices(state.providers, recent, state.modelRef, choose)
+                        if (recent.isEmpty()) item { SheetHeader(stringResource(R.string.chat_model)) }
                     }
+                    modelChoices(state.providers, recent, state.modelRef, choose)
                 }
             }
         }
@@ -1101,6 +1166,8 @@ private val OPEN_TEXT_INSET = 14.dp
 @Composable
 private fun ComposerLayout(
     progress: () -> Float,
+    trayProgress: () -> Float,
+    singleLineHeightPx: Int,
     growth: InputGrowth,
     onRestWidth: (Int) -> Unit,
     tray: (@Composable () -> Unit)?,
@@ -1113,6 +1180,7 @@ private fun ComposerLayout(
     Layout(contents = listOf(tray ?: {}, leading, field, footer, trailing)) { slots, constraints ->
         val (trays, leads, fields, footers, trails) = slots
         val t = progress()
+        val trayT = trayProgress()
         val width = constraints.maxWidth
         val pad = KEY_GAP.roundToPx()
         val key = InputButtonSize.roundToPx()
@@ -1127,14 +1195,19 @@ private fun ComposerLayout(
         val lead = leads.first().measure(Constraints())
         val trail = trails.first().measure(Constraints())
         val foot = footers.first().measure(Constraints.fixedWidth(restWidth))
-        val trayHeight = trayPlaceable?.let { it.height + pad } ?: 0
-        val restHeight = maxOf(key, text.height) + 2 * pad
+        val trayHeight = trayPlaceable?.let { lerp(0, it.height + pad, trayT) } ?: 0
+        val restHeight = maxOf(key, singleLineHeightPx) + 2 * pad
         val openHeight = inset + trayHeight + text.height + pad + key + pad
         val height = lerp(restHeight, openHeight, t)
-        growth.px = height - restHeight
+        growth.restCapsulePx = restHeight
         layout(width, height) {
             val keysY = height - pad - key
-            trayPlaceable?.placeRelativeWithLayer(inset, inset) { alpha = t }
+            if (trayT > 0f) {
+                trayPlaceable?.placeRelativeWithLayer(inset, inset) {
+                    alpha = t * trayT
+                    clip = true
+                }
+            }
             text.placeRelative(
                 lerp(restX, inset, t),
                 lerp((restHeight - text.height) / 2, inset + trayHeight, t),
@@ -1154,11 +1227,13 @@ private fun ComposerLayout(
 private const val FOOTER_FADE_START = 0.35f
 
 /**
- * How far the input's capsule stands above its rest height. It is written while the capsule is
- * measured, inside the input's own measuring, so the page placed after it moves in that frame.
+ * Shared measure-phase metrics for the input band so the outer Layout lifts WebView in the same
+ * frame without sending per-frame inset messages during composer animations.
  */
 private class InputGrowth {
-    var px = 0
+    var restCapsulePx = 0
+    var grownPx = 0
+    var animating = false
 }
 
 private fun lerp(from: Int, to: Int, fraction: Float): Int = (from + (to - from) * fraction).roundToInt()
@@ -1240,15 +1315,15 @@ private fun AttachButton(enabled: Boolean, vision: Boolean, pickImage: () -> Uni
 }
 
 private val ATTACHMENTS_MAX_HEIGHT = 96.dp
-/** A keyboard height change larger than this in one step, with no animation running, came without one. */
-private const val KEYBOARD_JUMP_PX = 160f
+/** A keyboard height jump larger than this when no system animation ran is eased smoothly. */
+private val KEYBOARD_JUMP_THRESHOLD = 48.dp
 
 /**
  * How far the keyboard lifts the page above the navigation bar: the one source for everything
  * that moves with the keyboard. While the system animates the keyboard (its target differs from
  * where it is) this is the keyboard's own frame, read in the draw or layout phase, so the page
- * moves in that same frame. Only a keyboard that appears at once and reports its height
- * afterwards (some third-party keyboards do) is eased by [eased].
+ * moves in that same frame. Only a keyboard that appears at once without a system animation is
+ * eased by [eased], without letting unrelated inset ticks cancel the in-flight transition.
  */
 @Stable
 private class KeyboardLift(
@@ -1256,8 +1331,10 @@ private class KeyboardLift(
     private val target: WindowInsets,
     private val navigation: WindowInsets,
     initial: Float,
+    private val jumpThresholdPx: Float,
 ) {
     val eased = Animatable(initial)
+    var sawSystemAnimation = false
 
     /**
      * The conversation's top that the lift hides, for the page to clear: raised as soon as a
@@ -1275,7 +1352,11 @@ private class KeyboardLift(
     fun px(density: Density): Int {
         val raw = raw(density)
         if (animating(density)) return raw
-        return if (eased.isRunning || abs(raw - eased.value) > KEYBOARD_JUMP_PX) eased.value.roundToInt() else raw
+        return if (eased.isRunning || (!sawSystemAnimation && abs(raw - eased.value) > jumpThresholdPx)) {
+            eased.value.roundToInt()
+        } else {
+            raw
+        }
     }
 }
 
@@ -1286,25 +1367,47 @@ private fun rememberKeyboardLift(): KeyboardLift {
     val ime = WindowInsets.ime
     val animationTarget = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
-    val lift = remember(ime, animationTarget, navigation, density) {
+    val jumpThresholdPx = with(density) { KEYBOARD_JUMP_THRESHOLD.toPx() }
+    val lift = remember(ime, animationTarget, navigation, density, jumpThresholdPx) {
         val now = Snapshot.withoutReadObservation { (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0) }
-        KeyboardLift(ime, animationTarget, navigation, now.toFloat())
+        KeyboardLift(ime, animationTarget, navigation, now.toFloat(), jumpThresholdPx)
     }
     val instant = animationsOff()
-    LaunchedEffect(lift, density, instant) {
+    LaunchedEffect(lift, density, instant, jumpThresholdPx) {
+        var easeJob: Job? = null
+        var easeTarget: Int? = null
         snapshotFlow { Triple(lift.raw(density), lift.targetRaw(density), lift.animating(density)) }
-            .collectLatest { (raw, target, animating) ->
+            .collect { (raw, target, animating) ->
                 when {
                     animating -> {
+                        lift.sawSystemAnimation = true
+                        easeJob?.cancel()
+                        easeJob = null
+                        easeTarget = null
                         lift.hiddenTop = max(lift.hiddenTop, target)
                         lift.eased.snapTo(raw.toFloat())
                     }
-                    !instant && abs(raw - lift.eased.value) > KEYBOARD_JUMP_PX -> {
-                        lift.hiddenTop = max(lift.hiddenTop, raw)
-                        lift.eased.animateTo(raw.toFloat(), Motion.standard(Motion.MEDIUM))
+                    lift.sawSystemAnimation -> {
+                        // System IME animation just finished: commit its final frame without triggering fallback ease.
+                        lift.sawSystemAnimation = false
+                        easeJob?.cancel()
+                        easeJob = null
+                        easeTarget = null
+                        lift.eased.snapTo(raw.toFloat())
                         lift.hiddenTop = raw
                     }
-                    else -> {
+                    !instant && abs(raw - lift.eased.value) > jumpThresholdPx -> {
+                        if (easeJob?.isActive == true && easeTarget == raw) return@collect
+                        easeJob?.cancel()
+                        easeTarget = raw
+                        lift.hiddenTop = max(lift.hiddenTop, raw)
+                        easeJob = launch {
+                            lift.eased.animateTo(raw.toFloat(), Motion.standard(Motion.MEDIUM))
+                            lift.hiddenTop = raw
+                            easeTarget = null
+                        }
+                    }
+                    easeJob?.isActive != true -> {
                         lift.eased.snapTo(raw.toFloat())
                         lift.hiddenTop = raw
                     }
@@ -1485,11 +1588,24 @@ private fun Drawer(
             )
         }
     }
-    Column(Modifier.fillMaxHeight().padding(top = 8.dp)) {
-        ListItem(
-            headlineContent = { Text(stringResource(R.string.chat_new)) },
-            leadingContent = { Icon(Icons.Outlined.AddComment, null) },
-            modifier = Modifier.clickable(onClick = newChat),
+    Column(Modifier.fillMaxHeight().then(if (renaming != null) Modifier.imePadding() else Modifier).padding(top = 8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(onClick = newChat)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.AddComment, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(12.dp))
+            Text(stringResource(R.string.chat_new), style = MaterialTheme.typography.titleSmall)
+        }
+        val folderChevron = animateFloatAsState(
+            if (automatedExpanded) 0f else -90f,
+            Motion.standard(Motion.MEDIUM),
+            label = "folder-chevron",
         )
         LazyColumn(Modifier.weight(1f), state = list) {
             if (automated.isNotEmpty()) {
@@ -1513,7 +1629,7 @@ private fun Drawer(
                             contentDescription = null,
                             modifier = Modifier
                                 .size(20.dp)
-                                .graphicsLayer { rotationZ = if (automatedExpanded) 0f else -90f },
+                                .graphicsLayer { rotationZ = folderChevron.value },
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.width(8.dp))
@@ -1528,7 +1644,15 @@ private fun Drawer(
                 }
                 if (automatedExpanded) {
                     items(automated, key = { it.id }, contentType = { "session" }) { session ->
-                        SessionRowItem(session)
+                        Box(
+                            Modifier.animateItem(
+                                fadeInSpec = Motion.enter(Motion.MEDIUM),
+                                placementSpec = Motion.standard(Motion.MEDIUM),
+                                fadeOutSpec = Motion.exit(Motion.MEDIUM),
+                            ),
+                        ) {
+                            SessionRowItem(session)
+                        }
                     }
                 }
             }
@@ -1546,15 +1670,20 @@ private fun Drawer(
                 }
             }
         }
-        HorizontalDivider()
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         // The backend's state is not shown here: the conversation only opens over a running one.
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable(onClick = openSettings).padding(16.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(onClick = openSettings)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Outlined.Settings, null)
+            Icon(Icons.Outlined.Settings, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(12.dp))
-            Text(stringResource(R.string.settings_title))
+            Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.titleSmall)
             // A newer release waits in Settings, the only place that offers it (owner, 2026-12-08).
             if (updatePending) {
                 Spacer(Modifier.width(8.dp))
@@ -1620,9 +1749,12 @@ private fun SwipeSessionRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(24.dp)
-    val width = with(LocalDensity.current) { DrawerActionsWidth.toPx() }
+    val density = LocalDensity.current
+    val width = with(density) { DrawerActionsWidth.toPx() }
+    val fling = with(density) { Motion.FlingVelocity.toPx() }
     var offset by remember(session.id) { mutableFloatStateOf(0f) }
     var dragging by remember(session.id) { mutableStateOf(false) }
+    var releaseVelocity by remember(session.id) { mutableFloatStateOf(0f) }
     val showActions by remember { derivedStateOf { offset > 0f } }
     val show by rememberUpdatedState(reveal)
     val dismiss by rememberUpdatedState(hide)
@@ -1633,14 +1765,22 @@ private fun SwipeSessionRow(
     val canCompact = session.state != "running" && session.state != "queued" && session.state != "waiting"
     LaunchedEffect(revealed, width, dragging) {
         if (!dragging) {
-            animate(offset, if (revealed) width else 0f, animationSpec = Motion.settle()) { value, _ -> offset = value }
+            val velocity = releaseVelocity
+            releaseVelocity = 0f
+            val target = if (revealed) width else 0f
+            val spec = when {
+                velocity != 0f -> Motion.settle()
+                revealed -> Motion.enter<Float>(Motion.MEDIUM)
+                else -> Motion.exit<Float>(Motion.MEDIUM)
+            }
+            animate(offset, target, velocity, spec) { value, _ -> offset = value }
         }
     }
     Box(
         Modifier.fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(shape)
-            .pointerInput(width) {
+            .pointerInput(width, fling) {
                 // Closed rows accept only a right swipe so a left swipe still closes the drawer;
                 // revealed rows accept a left swipe anywhere on the row to fold the menu back.
                 awaitEachGesture {
@@ -1652,17 +1792,24 @@ private fun SwipeSessionRow(
                     if (swipingRight == startRevealed) return@awaitEachGesture
                     drag.change.consume()
                     dragging = true
-                    val startOffset = if (startRevealed) width else 0f
+                    releaseVelocity = 0f
+                    val startOffset = offset
                     offset = (startOffset + distance).coerceIn(0f, width)
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    tracker.addPosition(drag.change.uptimeMillis, drag.change.position)
                     try {
                         val finished = horizontalDrag(drag.change.id) { change ->
+                            tracker.addPosition(change.uptimeMillis, change.position)
                             distance += change.positionChange().x
                             change.consume()
                             offset = (startOffset + distance).coerceIn(0f, width)
                         }
                         if (finished) {
-                            if (startRevealed && offset <= width / 2f) dismiss()
-                            else if (!startRevealed && offset >= width / 2f) show()
+                            val vx = tracker.calculateVelocity().x
+                            releaseVelocity = vx
+                            if (startRevealed && (offset <= width / 2f || vx <= -fling)) dismiss()
+                            else if (!startRevealed && (offset >= width / 2f || vx >= fling)) show()
                         }
                     } finally {
                         dragging = false

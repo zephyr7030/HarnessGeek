@@ -442,12 +442,18 @@ internal fun Page(title: String, back: () -> Unit, viewModel: SettingsViewModel,
 }
 
 @Composable
-private fun Group(@StringRes title: Int) {
+private fun Group(@StringRes title: Int, divider: Boolean = true) {
+    if (divider) {
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        )
+    }
     Text(
         stringResource(title),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 16.dp, top = if (divider) 12.dp else 16.dp, bottom = 4.dp),
     )
 }
 
@@ -477,9 +483,15 @@ fun SettingsHome(
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
     val notSet = stringResource(R.string.settings_not_set)
+    val userSkillsEnabled = state.skills.count { !it.builtin && it.enabled }
+    val skillsSummary = if (userSkillsEnabled > 0) {
+        stringResource(R.string.settings_skills_count, userSkillsEnabled)
+    } else {
+        stringResource(R.string.settings_system_skills)
+    }
     Page(stringResource(R.string.settings_title), back, viewModel) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Group(R.string.settings_group_models)
+            Group(R.string.settings_group_models, divider = false)
             Entry(stringResource(R.string.settings_providers), state.providers.joinToString { it.name }.ifEmpty { notSet }) { open(SettingsPage.Providers) }
             Entry(stringResource(R.string.settings_default_model), state.settings?.text("default_model") ?: stringResource(R.string.settings_default_model_unset)) {
                 open(SettingsPage.DefaultModel)
@@ -488,7 +500,7 @@ fun SettingsHome(
             // The SummaryModel page stays for when it returns.
             Group(R.string.settings_group_agents)
             Entry(stringResource(R.string.settings_agents), state.agents.joinToString { it.name }) { open(SettingsPage.Agents) }
-            Entry(stringResource(R.string.settings_skills), stringResource(R.string.settings_skills_count, state.skills.count { it.enabled })) { open(SettingsPage.Skills) }
+            Entry(stringResource(R.string.settings_skills), skillsSummary) { open(SettingsPage.Skills) }
             Group(R.string.settings_group_context)
             Entry(stringResource(R.string.settings_context)) { open(SettingsPage.Context) }
             Group(R.string.settings_group_run)
