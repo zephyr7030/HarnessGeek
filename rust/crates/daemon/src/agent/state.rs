@@ -280,7 +280,7 @@ impl Agent {
                     .into_iter()
                     .find(|provider| provider.name == name)
                     .map(|provider| provider.api_key)
-                    .ok_or_else(|| ToolError::invalid("an API key is required"))?
+                    .unwrap_or_default()
             }
         };
         // The timer is made inside the reactor, which it needs.

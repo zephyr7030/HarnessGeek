@@ -284,6 +284,12 @@ impl ProtocolStream for Stream {
                         text_end: Some(self.text.len() as u64),
                     });
                 }
+            } else if let Some(signature) = signature {
+                self.thinking.push(ThinkingBlock::Signature {
+                    signature: signature.to_owned(),
+                    call_id: None,
+                    text_end: Some(self.text.len() as u64),
+                });
             }
         }
         if let Some(reason) = candidate["finishReason"].as_str() {
@@ -293,7 +299,7 @@ impl ProtocolStream for Stream {
                     return Err(ProviderError::new(
                         Failure::Stream,
                         "the model wrote a malformed function call",
-                        self.completion(None),
+                        Completion::default(),
                     ));
                 }
                 "MISSING_THOUGHT_SIGNATURE" => {

@@ -264,6 +264,14 @@ fn http_date(value: &str) -> Option<u64> {
     let [hour, minute, second] = clock.as_slice() else {
         return None;
     };
+    if !(1970..=9999).contains(&year)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(hour)
+        || !(0..60).contains(minute)
+        || !(0..=60).contains(second)
+    {
+        return None;
+    }
     // Days from the civil date (Howard Hinnant's algorithm).
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = shifted.div_euclid(400);

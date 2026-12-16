@@ -246,10 +246,10 @@ impl Agent {
             if kind == "conversations" {
                 let directory = self.sessions.blobs(&id);
                 let size = directory.parent().map_or(Usage::default(), tree_usage).bytes;
-                if self.delete(&id).is_ok() {
-                    removed.add(size);
-                } else {
-                    skipped += 1;
+                match self.delete(&id) {
+                    Ok(_) => removed.add(size),
+                    Err(error) if error.code == ErrorCode::RevisionConflict => skipped += 1,
+                    Err(error) => return Err(error),
                 }
                 continue;
             }
@@ -527,6 +527,15 @@ fn shrink_record(mut record: Value, room: usize) -> Value {
     if record.to_string().len() <= room {
         return record;
     }
+    if let Some(diff) = record.pointer("/body/change/diff").and_then(Value::as_str).map(str::to_owned) {
+        let over = record.to_string().len().saturating_sub(room);
+        let budget = serde_json::to_string(&diff).map_or(0, |s| s.len()).saturating_sub(over + 64);
+        record["body"]["change"]["diff"] = json!(cut_json_text(&diff, budget));
+        record["cut"] = json!(true);
+        if record.to_string().len() <= room {
+            return record;
+        }
+    }
     for key in ["output", "text", "arguments"] {
         let Some(field) = record["body"].get(key) else {
             continue;
@@ -536,11 +545,26 @@ fn shrink_record(mut record: Value, room: usize) -> Value {
             other => other.to_string(),
         };
         let over = record.to_string().len().saturating_sub(room);
-        let keep = text.len().saturating_sub(over + 64);
-        record["body"][key] = json!(cut_text(&text, keep));
+        let current_len = serde_json::to_string(field).map_or(text.len(), |s| s.len());
+        let budget = current_len.saturating_sub(over + 64);
+        record["body"][key] = json!(cut_json_text(&text, budget));
         record["cut"] = json!(true);
         if record.to_string().len() <= room {
-            break;
+            return record;
+        }
+    }
+    if let Some(blocks) = record["body"].get_mut("thinking").and_then(Value::as_array_mut) {
+        let mut changed = false;
+        for block in blocks.iter_mut() {
+            if let Some(text) = block.get("text").and_then(Value::as_str).map(str::to_owned)
+                && text.len() > 256
+            {
+                block["text"] = json!(cut_json_text(&text, 256));
+                changed = true;
+            }
+        }
+        if changed {
+            record["cut"] = json!(true);
         }
     }
     record

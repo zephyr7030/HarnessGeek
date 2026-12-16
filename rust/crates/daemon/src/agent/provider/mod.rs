@@ -184,7 +184,20 @@ pub async fn complete(
             }
         }
     }
-    Err(ProviderError::retryable("the model stream ended before it finished", stream.finish_partial(clock.elapsed())))
+    if let Some(data) = decoder.finish() {
+        let mut sink = |event: StreamEvent<'_>| {
+            clock.observe(&event);
+            on_event(event);
+        };
+        match stream.accept(&data, &mut sink) {
+            Ok(Flow::Continue) | Ok(Flow::Done) => {}
+            Err(mut error) => {
+                error.partial = Box::new(stream.finish_partial(clock.elapsed()));
+                return Err(error);
+            }
+        }
+    }
+    stream.finish(clock.elapsed())
 }
 
 enum Flow {
@@ -233,11 +246,20 @@ fn join_url(base: &str, path: &str) -> String {
     format!("{}/{path}", base.trim_end_matches('/'))
 }
 
-async fn status_error(response: reqwest::Response) -> ProviderError {
+async fn status_error(mut response: reqwest::Response) -> ProviderError {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
-    let body = response.bytes().await.unwrap_or_default();
-    let body = &body[..body.len().min(ERROR_BODY_LIMIT)];
+    let mut body_buf = Vec::new();
+    while body_buf.len() < ERROR_BODY_LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let take = chunk.len().min(ERROR_BODY_LIMIT - body_buf.len());
+                body_buf.extend_from_slice(&chunk[..take]);
+            }
+            _ => break,
+        }
+    }
+    let body = body_buf.as_slice();
     let value = serde_json::from_slice::<Value>(body).ok();
     let field = |pointers: &[&str]| {
         pointers.iter().find_map(|pointer| {

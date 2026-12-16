@@ -32,6 +32,13 @@ const TITLE_PROMPT: &str = "Return only a short title for a conversation that op
     message, in the language of that message: at most 24 Latin letters or 12 CJK characters. Omit \
     quotation marks, markdown and final punctuation.";
 const TITLE_OUTPUT_TOKENS: u64 = 64;
+const TITLE_REASONING_OUTPUT_TOKENS: u64 = 512;
+
+enum BeginKind {
+    Direct { rewind_to: Option<u64>, record: Option<records::RecordBody>, model: Option<String> },
+    Edit { seq: u64, text: String },
+    Regenerate { seq: u64, model: Option<String> },
+}
 
 /// The selected configuration belongs to the admitted turn, including time spent queued.
 pub(crate) struct TurnConfig {
@@ -147,34 +154,18 @@ impl Agent {
 
     /// Appends the record that starts or resumes a turn, then runs it.
     pub fn start(self: &Arc<Self>, id: &UuidV4, record: records::RecordBody) -> Result<Value, ToolError> {
-        self.begin(id, None, Some(record), None)
+        self.begin(id, BeginKind::Direct { rewind_to: None, record: Some(record), model: None })
     }
 
     /// Runs the session's turn again from its last complete record (the error's "retry").
     pub(crate) fn resume(self: &Arc<Self>, id: &UuidV4) -> Result<Value, ToolError> {
-        self.begin(id, None, None, None)
+        self.begin(id, BeginKind::Direct { rewind_to: None, record: None, model: None })
     }
 
     /// Edit and resend: voids the user message at `seq` and everything after it, then sends
     /// `text` in its place with the same attachments.
     pub(crate) fn edit(self: &Arc<Self>, id: &UuidV4, seq: u64, text: String) -> Result<Value, ToolError> {
-        let live = self.open(id)?;
-        let attachments = {
-            let transcript = lock(&live.transcript);
-            match crate::agent::store::effective(transcript.records())
-                .into_iter()
-                .find(|record| record.seq == seq)
-                .map(|record| &record.body)
-            {
-                Some(records::RecordBody::User { attachments, source: UserSource::User, .. }) => attachments.clone(),
-                _ => {
-                    return Err(ToolError::new(ErrorCode::NotFound, "no message of the user has that seq"));
-                }
-            }
-        };
-        let record =
-            records::RecordBody::User { text, attachments, source: UserSource::User, answers_call: None, config: None };
-        self.begin(id, Some(seq - 1), Some(record), None)
+        self.begin(id, BeginKind::Edit { seq, text })
     }
 
     /// Regenerate: voids the turn that produced the reply at `seq` back to the message that
@@ -186,58 +177,22 @@ impl Agent {
         seq: u64,
         model: Option<String>,
     ) -> Result<Value, ToolError> {
-        let live = self.open(id)?;
-        let opening = {
-            let transcript = lock(&live.transcript);
-            let records = crate::agent::store::effective(transcript.records());
-            if !records
-                .iter()
-                .any(|record| record.seq == seq && matches!(record.body, records::RecordBody::Assistant { .. }))
-            {
-                return Err(ToolError::new(ErrorCode::NotFound, "no reply has that seq"));
-            }
-            records
-                .iter()
-                .rev()
-                .filter(|record| record.seq < seq)
-                .find(|record| {
-                    matches!(
-                        record.body,
-                        records::RecordBody::User {
-                            source: UserSource::User | UserSource::Automation | UserSource::Session,
-                            ..
-                        }
-                    )
-                })
-                .map(|record| (record.seq, record.body.clone()))
-                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the reply opens no turn"))?
-        };
-        match (opening, model) {
-            ((seq, records::RecordBody::User { text, attachments, source, .. }), Some(model)) => {
-                let record = records::RecordBody::User { text, attachments, source, answers_call: None, config: None };
-                self.begin(id, Some(seq - 1), Some(record), Some(model))
-            }
-            ((seq, _), model) => self.begin(id, Some(seq), None, model),
-        }
+        self.begin(id, BeginKind::Regenerate { seq, model })
     }
 
     /// The one way a run starts: under the run lock, switches to `model`, voids the records
     /// after `rewind_to`, appends `record`, and runs the turn. A new message needs a session
     /// that is not waiting for an answer. Nothing changes unless the run is accepted.
-    fn begin(
-        self: &Arc<Self>,
-        id: &UuidV4,
-        rewind_to: Option<u64>,
-        mut record: Option<records::RecordBody>,
-        model: Option<String>,
-    ) -> Result<Value, ToolError> {
+    fn begin(self: &Arc<Self>, id: &UuidV4, kind: BeginKind) -> Result<Value, ToolError> {
         let live = self.open(id)?;
         let (control, config) = {
             let mut run = lock(&live.run);
             if let Some(existing) = run.as_ref() {
-                if rewind_to.is_none()
-                    && model.is_none()
-                    && let Some(records::RecordBody::User { text, attachments, source: UserSource::User, .. }) = record
+                if let BeginKind::Direct {
+                    rewind_to: None,
+                    model: None,
+                    record: Some(records::RecordBody::User { text, attachments, source: UserSource::User, .. }),
+                } = kind
                 {
                     existing.interject(text, attachments);
                     return Ok(json!({"accepted": true}));
@@ -250,6 +205,68 @@ impl Agent {
             // A delete can win after open() returns and before this lock is taken.
             let mut meta = self.sessions.meta(id)?;
             let mut transcript = lock(&live.transcript);
+            let (rewind_to, mut record, model) = match kind {
+                BeginKind::Direct { rewind_to, record, model } => (rewind_to, record, model),
+                BeginKind::Edit { seq, text } => {
+                    let attachments = match crate::agent::store::effective(transcript.records())
+                        .into_iter()
+                        .find(|record| record.seq == seq)
+                        .map(|record| &record.body)
+                    {
+                        Some(records::RecordBody::User { attachments, source: UserSource::User, .. }) => {
+                            attachments.clone()
+                        }
+                        _ => {
+                            return Err(ToolError::new(ErrorCode::NotFound, "no message of the user has that seq"));
+                        }
+                    };
+                    let replacement = records::RecordBody::User {
+                        text,
+                        attachments,
+                        source: UserSource::User,
+                        answers_call: None,
+                        config: None,
+                    };
+                    (Some(seq - 1), Some(replacement), None)
+                }
+                BeginKind::Regenerate { seq, model } => {
+                    let effective = crate::agent::store::effective(transcript.records());
+                    if !effective
+                        .iter()
+                        .any(|record| record.seq == seq && matches!(record.body, records::RecordBody::Assistant { .. }))
+                    {
+                        return Err(ToolError::new(ErrorCode::NotFound, "no reply has that seq"));
+                    }
+                    let opening = effective
+                        .iter()
+                        .rev()
+                        .filter(|record| record.seq < seq)
+                        .find(|record| {
+                            matches!(
+                                record.body,
+                                records::RecordBody::User {
+                                    source: UserSource::User | UserSource::Automation | UserSource::Session,
+                                    ..
+                                }
+                            )
+                        })
+                        .map(|record| (record.seq, record.body.clone()))
+                        .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "the reply opens no turn"))?;
+                    match (opening, model) {
+                        ((open_seq, records::RecordBody::User { text, attachments, source, .. }), Some(model)) => {
+                            let replacement = records::RecordBody::User {
+                                text,
+                                attachments,
+                                source,
+                                answers_call: None,
+                                config: None,
+                            };
+                            (Some(open_seq - 1), Some(replacement), Some(model))
+                        }
+                        ((open_seq, _), model) => (Some(open_seq), None, model),
+                    }
+                }
+            };
             let kept: Vec<TranscriptRecord> = crate::agent::store::effective(transcript.records())
                 .into_iter()
                 .filter(|earlier| rewind_to.is_none_or(|to| earlier.seq <= to))
@@ -259,6 +276,15 @@ impl Agent {
                 &record,
                 Some(records::RecordBody::User { source, .. }) if *source != UserSource::Answer
             );
+            let is_resume = record.is_none() && rewind_to.is_none();
+            if is_resume {
+                if runner::session_state(&kept) != SessionState::Idle {
+                    return Err(ToolError::new(ErrorCode::RevisionConflict, "the session is waiting for an answer"));
+                }
+                if kept.is_empty() {
+                    return Err(ToolError::new(ErrorCode::InvalidArgument, "there is no turn to retry"));
+                }
+            }
             if let Some(records::RecordBody::User { source: UserSource::Answer, answers_call, .. }) = &record {
                 match runner::session_state(&kept) {
                     SessionState::Waiting { call_id } if answers_call.as_ref() == Some(&call_id) => {}
@@ -267,10 +293,9 @@ impl Agent {
                     }
                 }
             }
-            if opens_turn
-                && (runner::session_state(&kept) != SessionState::Idle
-                    || (rewind_to.is_some()
-                        && matches!(runner::session_state(transcript.records()), SessionState::Waiting { .. })))
+            if (opens_turn && runner::session_state(&kept) != SessionState::Idle)
+                || (rewind_to.is_some()
+                    && matches!(runner::session_state(transcript.records()), SessionState::Waiting { .. }))
             {
                 return Err(ToolError::new(ErrorCode::RevisionConflict, "the session is waiting for an answer"));
             }
@@ -326,14 +351,16 @@ impl Agent {
                 let appended = transcript.append(runner::now_ms(), None, record)?;
                 self.emit_record(id, appended);
                 // An untitled conversation is named after its first message; the user can rename it.
-                if let Some(title) = title {
-                    self.sessions.change_meta(id, |meta| {
+                if let Some(title) = title
+                    && let Err(error) = self.sessions.change_meta(id, |meta| {
                         if !meta.title.is_empty() || meta.title_origin != TitleOrigin::Default {
                             return false;
                         }
                         meta.title = title;
                         true
-                    })?;
+                    })
+                {
+                    eprintln!("harnessgeekd: cannot save default session title: {}", error.reason);
                 }
             }
             let control = Arc::new(Control::default());
@@ -386,7 +413,7 @@ impl Agent {
             *lock(&live.running) = true;
             host.sessions_changed();
             let mut control = control;
-            let outcome = loop {
+            loop {
                 let outcome = match &config {
                     Ok(config) => host.run(&id, &live, &control, config).await,
                     Err(error) => Err(error.clone()),
@@ -437,15 +464,60 @@ impl Agent {
                             .drain(..)
                             .map(|item| user_record_with(item.text, item.attachments, UserSource::Interjection)),
                     );
-                } else if matches!(&outcome, Ok(ended) if *ended != TurnOutcome::Stopped)
+                } else if matches!(&outcome, Ok(TurnOutcome::Completed))
                     && runner::session_state(transcript.records()) == SessionState::Idle
                 {
-                    next.extend(
-                        messages.drain(..).map(|item| user_record_with(item.text, item.attachments, UserSource::User)),
-                    );
+                    next.extend(messages.drain(..).enumerate().map(|(index, item)| {
+                        let source = if index == 0 { UserSource::User } else { UserSource::Interjection };
+                        user_record_with(item.text, item.attachments, source)
+                    }));
+                }
+                if let Err(error) = outcome {
+                    // Close any open tool calls before recording TurnEnd::Failed so the session stays valid,
+                    // then preserve pending interjections and atomically clear the run slot under the same lock.
+                    if let Ok(closed) = runner::close_open_calls(&mut transcript) {
+                        for record in &closed {
+                            host.emit_record(&id, record);
+                        }
+                    }
+                    if let Ok(record) = transcript.append(
+                        runner::now_ms(),
+                        None,
+                        records::RecordBody::TurnEnd {
+                            status: records::TurnEndStatus::Failed,
+                            error: Some(error.reason.to_owned()),
+                            cause: None,
+                        },
+                    ) {
+                        host.emit_record(&id, record);
+                    }
+                    if let Err(keep_err) = host.keep_unrun(&id, &mut transcript, messages) {
+                        host.emit_global("error", json!({"session_id": id, "reason": keep_err.reason}));
+                    }
+                    *lock(&live.running) = false;
+                    *run = None;
+                    break;
                 }
                 if let Err(error) = host.keep_unrun(&id, &mut transcript, messages) {
-                    break Err(error);
+                    if let Ok(closed) = runner::close_open_calls(&mut transcript) {
+                        for record in &closed {
+                            host.emit_record(&id, record);
+                        }
+                    }
+                    if let Ok(record) = transcript.append(
+                        runner::now_ms(),
+                        None,
+                        records::RecordBody::TurnEnd {
+                            status: records::TurnEndStatus::Failed,
+                            error: Some(error.reason.to_owned()),
+                            cause: None,
+                        },
+                    ) {
+                        host.emit_record(&id, record);
+                    }
+                    *lock(&live.running) = false;
+                    *run = None;
+                    break;
                 }
                 if next.is_empty() {
                     if matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
@@ -454,11 +526,9 @@ impl Agent {
                             kind: SessionNotificationKind::Question,
                         });
                     }
-                    if outcome.is_ok() {
-                        *lock(&live.running) = false;
-                        *run = None;
-                    }
-                    break outcome;
+                    *lock(&live.running) = false;
+                    *run = None;
+                    break;
                 }
                 if !matches!(outcome, Ok(TurnOutcome::Waiting { .. })) {
                     config = host.sessions.meta(&id).and_then(|meta| host.turn_config(meta));
@@ -479,30 +549,30 @@ impl Agent {
                     }
                 }
                 if let Some(error) = failure {
-                    break Err(error);
+                    if let Ok(closed) = runner::close_open_calls(&mut transcript) {
+                        for record in &closed {
+                            host.emit_record(&id, record);
+                        }
+                    }
+                    if let Ok(record) = transcript.append(
+                        runner::now_ms(),
+                        None,
+                        records::RecordBody::TurnEnd {
+                            status: records::TurnEndStatus::Failed,
+                            error: Some(error.reason.to_owned()),
+                            cause: None,
+                        },
+                    ) {
+                        host.emit_record(&id, record);
+                    }
+                    *lock(&live.running) = false;
+                    *run = None;
+                    break;
                 }
                 control = Arc::new(Control::default());
                 *run = Some(Arc::clone(&control));
             };
             drop(permit);
-            if let Err(error) = outcome {
-                // A failure outside the turn (configuration, storage) ends it with its reason.
-                let mut run = lock(&live.run);
-                let mut transcript = lock(&live.transcript);
-                if let Ok(record) = transcript.append(
-                    runner::now_ms(),
-                    None,
-                    records::RecordBody::TurnEnd {
-                        status: records::TurnEndStatus::Failed,
-                        error: Some(error.reason.to_owned()),
-                        cause: None,
-                    },
-                ) {
-                    host.emit_record(&id, record);
-                }
-                *lock(&live.running) = false;
-                *run = None;
-            }
             slot_guard.disarm();
             host.sessions_changed();
         });
@@ -666,13 +736,21 @@ impl Agent {
     }
 
     fn spawn_title(self: &Arc<Self>, id: UuidV4, live: Arc<Live>, mut model: HttpModel, input: TitleInput) {
+        if input.user.trim().is_empty() {
+            return;
+        }
         self.title_requests.fetch_add(1, Ordering::AcqRel);
         (self.events.activity_changed)();
         let title_request = PendingTitle(Arc::clone(self));
         self.reactor.spawn(async move {
             let pending = title_request;
             let host = &pending.0;
-            model.spec.max_output = model.spec.max_output.min(TITLE_OUTPUT_TOKENS);
+            let cap = match model.spec.thinking {
+                crate::agent::settings::ThinkingStyle::ReasoningEffort
+                | crate::agent::settings::ThinkingStyle::ThinkingLevel => TITLE_REASONING_OUTPUT_TOKENS,
+                _ => TITLE_OUTPUT_TOKENS,
+            };
+            model.spec.max_output = model.spec.max_output.min(cap);
             let messages = [Message::User(vec![Part::Text(input.user)])];
             let request = ChatRequest {
                 session_id: id.as_str(),
@@ -797,10 +875,21 @@ impl Agent {
         self.reactor.spawn(async move {
             let mut slot_guard = RunSlotGuard::new(Arc::clone(&host), Arc::clone(&live));
             let done = host.compact_now(&id, &live, &control, &config).await;
+            let stopped = control.stopped();
             let pending = {
                 let mut run = lock(&live.run);
-                *lock(&live.running) = false;
-                run.take().map(|control| control.take_pending().0).unwrap_or_default()
+                let pending = run.take().map(|control| control.take_pending().0).unwrap_or_default();
+                if stopped && !pending.is_empty() {
+                    let mut transcript = lock(&live.transcript);
+                    if let Err(error) = host.keep_unrun(&id, &mut transcript, pending) {
+                        host.emit_global("error", json!({"session_id": id, "reason": error.reason}));
+                    }
+                    *lock(&live.running) = false;
+                    Vec::new()
+                } else {
+                    *lock(&live.running) = false;
+                    pending
+                }
             };
             slot_guard.disarm();
             if let Err(error) = done {

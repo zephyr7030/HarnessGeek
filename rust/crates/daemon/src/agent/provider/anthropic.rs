@@ -16,7 +16,7 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
     let mut messages: Vec<Value> = Vec::new();
     for message in request.messages {
         let (role, blocks) = match message {
-            Message::User(parts) => ("user", parts.iter().map(part_block).collect::<Vec<_>>()),
+            Message::User(parts) => ("user", part_blocks(parts)),
             Message::Assistant { thinking, text, tool_calls } => {
                 let mut blocks = Vec::new();
                 for block in thinking {
@@ -52,13 +52,16 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
                         json!({
                             "type": "tool_result",
                             "tool_use_id": result.call_id,
-                            "content": result.content.iter().map(part_block).collect::<Vec<_>>(),
+                            "content": part_blocks(&result.content),
                             "is_error": result.is_error,
                         })
                     })
                     .collect(),
             ),
         };
+        if blocks.is_empty() {
+            continue;
+        }
         // Tool results and an interjection after them form one user turn.
         match messages.last_mut() {
             Some(last) if last["role"] == role => {
@@ -93,13 +96,21 @@ pub fn body(endpoint: &Endpoint<'_>, request: &ChatRequest<'_>) -> Value {
             body["thinking"] = json!({"type": "adaptive", "display": "summarized"});
         }
         (ThinkingStyle::Adaptive, false) => body["output_config"] = json!({"effort": "low"}),
-        (ThinkingStyle::BudgetTokens, true) => {
-            let budget = (model.max_output / 2).max(MIN_THINKING_BUDGET);
+        (ThinkingStyle::BudgetTokens, true) if model.max_output > MIN_THINKING_BUDGET => {
+            let budget = (model.max_output / 2).max(MIN_THINKING_BUDGET).min(model.max_output - 1);
             body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
         }
         _ => {}
     }
     body
+}
+
+fn part_blocks(parts: &[Part]) -> Vec<Value> {
+    parts
+        .iter()
+        .filter(|part| !matches!(part, Part::Text(text) if text.is_empty()))
+        .map(part_block)
+        .collect()
 }
 
 fn part_block(part: &Part) -> Value {

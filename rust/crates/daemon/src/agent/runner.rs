@@ -463,7 +463,9 @@ async fn compact_if_needed(
         let transcript = lock(session.transcript);
         let records = transcript.records();
         let cleared = compact::cleared_through(records, thresholds);
-        let over = force || compact::estimated_input(records, &setup.system, cleared) >= thresholds.summary_trigger;
+        let over = force
+            || compact::estimated_input_after_clear(records, &setup.system, thresholds, cleared)
+                >= thresholds.summary_trigger;
         let pending = over
             .then(|| compact::fallback_boundary(records, thresholds.summary_keep))
             .flatten()
@@ -613,13 +615,31 @@ pub fn open_question(records: &[TranscriptRecord]) -> Option<String> {
 
 pub fn session_state(records: &[TranscriptRecord]) -> SessionState {
     let (turn_open, open_calls) = open_calls(records);
-    let waiting = open_calls.iter().find(|(_, asks)| *asks).map(|(id, _)| id.clone());
-    let others: Vec<String> = open_calls.into_iter().filter(|(_, asks)| !asks).map(|(id, _)| id).collect();
+    let waiting_index = open_calls.iter().position(|(_, asks)| *asks);
+    let waiting = waiting_index.map(|index| open_calls[index].0.clone());
+    let others: Vec<String> = open_calls
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != waiting_index)
+        .map(|(_, (id, _))| id)
+        .collect();
     match waiting {
         Some(call_id) if others.is_empty() => SessionState::Waiting { call_id },
         _ if turn_open || !others.is_empty() => SessionState::Interrupted { open_calls: others },
         _ => SessionState::Idle,
     }
+}
+
+/// Closes every open tool call (including any unanswered `ask_user`) with a cancelled result
+/// so a subsequent `TurnEnd` never leaves dangling calls in the transcript.
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn close_open_calls(transcript: &mut Transcript) -> Result<Vec<TranscriptRecord>, ToolError> {
+    let (_, calls) = open_calls(transcript.records());
+    let mut appended = Vec::with_capacity(calls.len());
+    for (call_id, _) in calls {
+        appended.push(transcript.append(now_ms(), None, cancelled_result(&call_id))?.clone());
+    }
+    Ok(appended)
 }
 
 /// Whether a turn is open, and its calls no result closed yet, each with whether it asks.

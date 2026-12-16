@@ -50,6 +50,10 @@ fn record_tokens(record: &TranscriptRecord) -> u64 {
 /// together reach `clear_at_least` (a batch worth breaking the cache for).
 pub fn cleared_through(records: &[TranscriptRecord], thresholds: &Thresholds) -> u64 {
     let records = effective(records);
+    cleared_watermark(&records, thresholds)
+}
+
+fn cleared_watermark(records: &[&TranscriptRecord], thresholds: &Thresholds) -> u64 {
     let mut watermark = 0;
     let mut results: Vec<(u64, u64)> = Vec::new();
     for record in records {
@@ -93,6 +97,50 @@ fn uncovered<'a>(records: &[&'a TranscriptRecord]) -> Vec<&'a TranscriptRecord> 
         .copied()
         .filter(|record| record.seq > covered && !matches!(record.body, RecordBody::Summary { .. }))
         .collect()
+}
+
+/// The input size of the next request: the last reported size plus what came after it,
+/// subtracting tool results cleared after that reported request.
+pub fn estimated_input_after_clear(
+    records: &[TranscriptRecord],
+    system: &str,
+    thresholds: &Thresholds,
+    cleared: u64,
+) -> u64 {
+    let records = effective(records);
+    let latest_summary = records.iter().rposition(|record| matches!(record.body, RecordBody::Summary { .. }));
+    let last_usage =
+        records.iter().rposition(|record| matches!(record.body, RecordBody::Assistant { usage: Some(_), .. }));
+    match last_usage {
+        Some(index) if latest_summary.is_none_or(|summary| summary < index) => {
+            let RecordBody::Assistant { usage: Some(usage), .. } = &records[index].body else { unreachable!() };
+            let prior_cleared = cleared_watermark(&records[..index], thresholds);
+            let newly_cleared: u64 = records[..index]
+                .iter()
+                .filter(|record| {
+                    matches!(record.body, RecordBody::ToolResult { .. })
+                        && record.seq > prior_cleared
+                        && record.seq <= cleared
+                })
+                .map(|record| record_tokens(record))
+                .sum();
+            usage.input_tokens.saturating_sub(newly_cleared)
+                + records[index..]
+                    .iter()
+                    .filter(|record| !is_cleared(record, cleared))
+                    .map(|record| record_tokens(record))
+                    .sum::<u64>()
+        }
+        _ => {
+            estimate(system)
+                + summary_in_effect(&records).map_or(0, |(text, _)| estimate(text))
+                + uncovered(&records)
+                    .into_iter()
+                    .filter(|record| !is_cleared(record, cleared))
+                    .map(record_tokens)
+                    .sum::<u64>()
+        }
+    }
 }
 
 /// The input size of the next request: the last reported size plus what came after it.
@@ -347,6 +395,22 @@ mod tests {
                 + estimate(&serde_json::to_string(&assistant(500)).unwrap())
         );
         assert!(estimated_input(&transcript, "", 3) < estimated_input(&transcript, "", 0));
+    }
+
+    #[test]
+    fn newly_cleared_tool_results_are_subtracted_from_last_usage() {
+        let thresholds = Thresholds {
+            clear_trigger: 1000,
+            keep_results: 1,
+            clear_at_least: 100,
+            summary_trigger: 1200,
+            summary_keep: 100,
+        };
+        let transcript = records(vec![user("a"), result(1200), result(40), assistant(1150)]);
+        let cleared = cleared_through(&transcript, &thresholds);
+        assert_eq!(cleared, 2);
+        let after = estimated_input_after_clear(&transcript, "", &thresholds, cleared);
+        assert!(after < thresholds.summary_trigger, "expected {after} < {}", thresholds.summary_trigger);
     }
 
     #[test]

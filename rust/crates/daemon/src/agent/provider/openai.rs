@@ -301,8 +301,12 @@ impl ProtocolStream for Stream {
             self.text.push_str(text);
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
-            let index =
-                call["index"].as_u64().and_then(|index| usize::try_from(index).ok()).unwrap_or(self.calls.len());
+            let incoming_id = call["id"].as_str().filter(|id| !id.is_empty());
+            let index = match call["index"].as_u64().and_then(|index| usize::try_from(index).ok()) {
+                Some(index) => index,
+                None if incoming_id.is_some() || self.calls.is_empty() => self.calls.len(),
+                None => self.calls.len() - 1,
+            };
             if index > self.calls.len() {
                 return Err(ProviderError::fatal("the model stream skipped a tool call"));
             }
@@ -310,10 +314,10 @@ impl ProtocolStream for Stream {
                 self.calls.push(PendingCall { id: String::new(), name: String::new(), arguments: String::new() });
             }
             let pending = &mut self.calls[index];
-            if let Some(id) = call["id"].as_str() {
+            if let Some(id) = incoming_id {
                 pending.id = id.to_owned();
             }
-            if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+            if let Some(name) = call.pointer("/function/name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
                 pending.name.push_str(name);
                 sink(StreamEvent::ToolCall { id: &pending.id, name: &pending.name });
             }

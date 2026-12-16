@@ -38,6 +38,28 @@ impl Decoder {
         }
         events
     }
+
+    /// Flushes any trailing event when the underlying stream reaches EOF without a final blank line.
+    pub fn finish(&mut self) -> Option<String> {
+        if !self.line.is_empty() {
+            if self.line.last() == Some(&b'\r') {
+                self.line.pop();
+            }
+            let line = String::from_utf8_lossy(&self.line).into_owned();
+            self.line.clear();
+            if let Some(value) = line.strip_prefix("data:") {
+                let value = value.strip_prefix(' ').unwrap_or(value);
+                match &mut self.data {
+                    Some(data) => {
+                        data.push('\n');
+                        data.push_str(value);
+                    }
+                    None => self.data = Some(value.to_owned()),
+                }
+            }
+        }
+        self.data.take()
+    }
 }
 
 #[cfg(test)]
