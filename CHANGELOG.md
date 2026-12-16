@@ -1,5 +1,45 @@
 # Changelog / 更新日志
 
+## 0.2.2 — return to chat, redesigned settings & UI/backend hardening / 视觉自动回前台、设置页重排与全面加固
+
+### English
+
+**New**
+- Added `visual.return_to_chat` and mapped built-in skills into tool descriptions so non-automated visual runs return cleanly to the chat screen before replying.
+- Long-pressing a user message bubble opens a lightweight Material 3 action menu (Edit & resend / Copy) with automatic placement near the top edge.
+- Added a dedicated **Storage** page in Settings and one-tap **Export diagnostics** / **Reset backend data** entries directly under **Data & diagnostics**.
+
+**Changed**
+- Redesigned Settings from scratch into 5 clean groups (**Models**, **Agents & Skills**, **Behavior & policy**, **Data & diagnostics**, **About**), removed the legacy duplicate About screen, separated parameter forms from immediate actions, and refined bilingual copy.
+- Collapsed built-in skills in Settings → Skills into a single disabled system row; refined MD3 minimalism across the chat shell, input capsule hairline border, file picker navigation stack, and diff viewer.
+- Horizontal scrolling inside wide tables and code blocks now only hands off to drawer/new-chat gestures at the scroll edges.
+
+**Fixed**
+- Eliminated the drawer/model-sheet close hitch and post-close touch freeze by moving swipe detectors to stationary hosts, releasing scrim/back interception immediately on close, and tightening settle springs.
+- Fixed the landscape-keyboard-to-portrait rotation bug where the chat view floated mid-screen above an empty white gap.
+- Hardened chat WebView timeline identity (`sessionEpoch`), touch-aware scroll follow, failed `ask_user` rendering, URL sanitization, and dark/WCAG AA contrast.
+- Fixed cold-start reverse requests (notifications & WebView search) timing out when the App is not running, and hardened daemon IPC against abstract-socket hijacking and slow-client queue overflows.
+- Hardened the in-app updater (HTTPS redirect checks, bounded manifest/ZIP reads, `apk_cert` bounds checks, failure persistence across reconnects, temp file cleanup) and supervisor alarm/log handling.
+
+### 简体中文
+
+**新增**
+- 新增 `visual.return_to_chat` 动作并将内置 Skill 映射到工具描述中，非自动化视觉操作结束后可自动回到对话界面再输出最终回复。
+- 长按用户消息气泡弹出轻量 Material 3 操作菜单（编辑后重发 / 复制），顶部区域自动向下翻转避免裁切。
+- 设置页新增独立的「存储空间」子页（不带保存按钮），并在「数据与诊断」分组直接提供「导出诊断信息」与「重置后台数据」入口。
+
+**改进**
+- 从零重排设置页为 5 个清晰分组（模型、智能体与 Skill、行为与策略、数据与诊断、关于），移除旧项目残留的重复关于页与重复开源许可入口，参数表单与即时维护动作彻底分离，并统一中英文文案。
+- 设置 → Skill 中将内置 Skill 收拢为一条不可操作的灰色「系统 Skill」项；优化全局 Material 3 极简视觉、输入框 1dp 细描边、文件选择器返回栈与 diff 视图体验。
+- 宽表格与代码块横向滚动改为边缘透传，不再与抽屉/左滑开新对话手势冲突。
+
+**修复**
+- 修复左滑关闭对话列表（抽屉）与模型面板末尾卡顿及动画结束后长时间断触的问题：手势移至静止容器、收起开始即释放遮罩拦截并收紧回弹弹簧。
+- 修复横屏打开键盘后切回竖屏导致对话与输入区悬浮在屏幕中段、下方留白的问题。
+- 加固对话 WebView 单时间线渲染、`sessionEpoch` 会话隔离、触摸滚动跟随、失败 `ask_user` 展示、链接安全校验及深色/对比度样式。
+- 修复 App 未运行时反向请求（通知与内置搜索）冷启动超时的问题，加固抽象 socket 防占坑/防自旋及慢客户端满队立即断连。
+- 加固应用内更新器（每跳 HTTPS 重定向校验、清单与 ZIP 解压限长、`apk_cert` 越界防护、重启失败原因保留、失败清理残片）与 supervisor 闹钟转发和日志写入恢复。
+
 ## 0.2.1 — quicker screen work, smoother motion / 屏幕操作更快，动效更顺
 
 ### English
