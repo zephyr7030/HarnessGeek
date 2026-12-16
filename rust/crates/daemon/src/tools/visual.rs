@@ -116,6 +116,9 @@ pub(super) fn observe(tools: &Tools, input: &VisualObserveInput) -> Result<Value
             Ok(image_ref) => {
                 result["image_ref"] = json!(image_ref);
                 result["image_format"] = json!("jpeg");
+                if is_foreground_secure() {
+                    result["secure_window"] = json!(true);
+                }
             }
             Err(error) => result["image_unavailable_reason"] = json!(error.code),
         }
@@ -195,15 +198,15 @@ pub(super) fn interact(tools: &Tools, input: &VisualInteractInput) -> Result<Val
                 return Err(ToolError::invalid("visual text is out of bounds"));
             }
             hold_window(tools, observation_id.as_ref().map(|id| id.as_str()))?;
-            if text.len() > 8_192 || text.contains('\0') {
+            if text.contains('\0') {
                 return Err(ToolError::new(
                     ErrorCode::Unsupported,
-                    "root focused text exceeds the input command representation",
+                    "root focused text cannot contain NUL bytes",
                 ));
             }
             // `input text` maps characters through the virtual keyboard, which covers printable
-            // ASCII only, and turns `%s` into a space.
-            if text.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) && !text.contains("%s") {
+            // ASCII only, and turns `%s` into a space; longer or non-ASCII text goes via paste.
+            if text.len() <= 8_192 && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) && !text.contains("%s") {
                 run_input(&["text", text])?;
             } else {
                 paste(tools, text)?;
@@ -304,12 +307,15 @@ fn target(tools: &Tools, id: &str, node: Option<u32>, x: Option<u32>, y: Option<
     }
 }
 
-/// Checks that a coordinate input from observation `id` still meets what the caller saw. An
-/// observation with nodes holds the app in front and, except for a swipe, the node under the
-/// point; one without nodes holds the whole scene.
+/// Checks that a coordinate input from observation `id` still meets what the caller saw. Every
+/// observation holds the display geometry and foreground package; an observation with nodes also
+/// holds the structural control under the target point (ignoring volatile text such as rotating
+/// search hints or timers) for non-swipe actions.
 fn aim(tools: &Tools, id: &str, operation: &str, from: (u32, u32), to: Option<(u32, u32)>) -> Result<(), ToolError> {
     let observed = observation(tools, id)?;
-    let scene = observed.scene.clone().ok_or_else(|| stale("visual reference expired"))?;
+    if observed.scene.is_none() {
+        return Err(stale("visual reference expired"));
+    }
     for (x, y) in std::iter::once(from).chain(to) {
         if x >= observed.display.width || y >= observed.display.height {
             return Err(ToolError::invalid("visual coordinate lies outside the observation"));
@@ -319,19 +325,21 @@ fn aim(tools: &Tools, id: &str, operation: &str, from: (u32, u32), to: Option<(u
         return Err(stale("visual display changed"));
     }
     let fresh = tree(tools, observed.nodes.as_ref().map_or(1, |(max, _)| *max))?;
-    let Some((_, nodes)) = &observed.nodes else {
-        return if fresh.sha256 == scene { Ok(()) } else { Err(stale("visual scene changed")) };
-    };
     if fresh.package != observed.package {
         return Err(stale("visual window changed"));
     }
-    if operation != "swipe" && node_at(&fresh.nodes, from) != node_at(nodes, from) {
+    if let Some((_, nodes)) = &observed.nodes
+        && operation != "swipe"
+        && node_at(&fresh.nodes, from) != node_at(nodes, from)
+    {
         return Err(stale("visual target changed"));
     }
     Ok(())
 }
 
-/// The last node, in the tree's own order, whose bounds hold the point.
+/// Structural identity of the last node, in the tree's own order, whose bounds hold the point.
+/// Excludes `text` and `content_description` so rotating placeholders or clocks do not invalidate
+/// an otherwise unchanged target control.
 fn node_at(nodes: &[VisualNode], (x, y): (u32, u32)) -> Option<Value> {
     let (x, y) = (i64::from(x), i64::from(y));
     nodes
@@ -343,8 +351,6 @@ fn node_at(nodes: &[VisualNode], (x, y): (u32, u32)) -> Option<Value> {
         })
         .map(|node| {
             json!([
-                node.text,
-                node.content_description,
                 node.resource_id,
                 node.class_name,
                 node.package_name,
@@ -527,6 +533,7 @@ fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
     }
     let text = std::str::from_utf8(xml).map_err(|_| invalid())?;
     let mut nodes = Vec::new();
+    let mut package = None;
     let (mut count, mut stack, mut root_seen, mut cursor) = (0_usize, Vec::new(), false, 0);
     while let Some(relative) = text[cursor..].find('<') {
         let start = cursor + relative;
@@ -554,6 +561,12 @@ fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
             "hierarchy" if !root_seen && stack.is_empty() && !self_closing => root_seen = true,
             "node" if stack.first() == Some(&"hierarchy") => {
                 count += 1;
+                if package.is_none() {
+                    package = attributes
+                        .get("package")
+                        .filter(|value| !value.is_empty())
+                        .map(|value| truncate_utf8(value, MAX_NODE_TEXT_BYTES));
+                }
                 if nodes.len() < max_nodes as usize {
                     nodes.push(node(&attributes).ok_or_else(invalid)?);
                 }
@@ -568,7 +581,7 @@ fn parse_tree(xml: &[u8], max_nodes: u32) -> Result<Tree, ToolError> {
         return Err(invalid());
     }
     Ok(Tree {
-        package: nodes.iter().find_map(|node| node.package_name.clone()),
+        package,
         nodes,
         truncated: count > max_nodes as usize,
         sha256: Sha256::digest(xml).iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -633,8 +646,24 @@ fn decode(raw: &str) -> Option<String> {
     Some(decoded)
 }
 
+fn truncate_utf8(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
 fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
-    let text = |key: &str| attributes.get(key).filter(|value| !value.is_empty()).cloned();
+    let text = |key: &str| {
+        attributes
+            .get(key)
+            .filter(|value| !value.is_empty())
+            .map(|value| truncate_utf8(value, MAX_NODE_TEXT_BYTES))
+    };
     let flag = |key: &str| -> Option<Option<bool>> {
         match attributes.get(key).map(String::as_str) {
             None => Some(None),
@@ -649,7 +678,7 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
     };
     let (first, second) = attributes.get("bounds")?.strip_prefix('[')?.strip_suffix(']')?.split_once("][")?;
     let ((left, top), (right, bottom)) = (pair(first)?, pair(second)?);
-    let node = VisualNode {
+    Some(VisualNode {
         text: text("text"),
         content_description: text("content-desc"),
         resource_id: text("resource-id"),
@@ -668,12 +697,42 @@ fn node(attributes: &BTreeMap<&str, String>) -> Option<VisualNode> {
         password: flag("password")?,
         selected: flag("selected")?,
         editable: None,
+    })
+}
+
+/// Checks whether any currently visible window on screen carries Android `FLAG_SECURE`, which
+/// causes `screencap` to redact its surface to black.
+fn is_foreground_secure() -> bool {
+    let Ok(output) = std::process::Command::new("/system/bin/dumpsys").args(["-t", "2", "window", "windows"]).output()
+    else {
+        return false;
     };
-    let bounded = [&node.text, &node.content_description, &node.resource_id, &node.class_name, &node.package_name]
-        .into_iter()
-        .flatten()
-        .all(|value| value.len() <= MAX_NODE_TEXT_BYTES);
-    bounded.then_some(node)
+    if !output.status.success() {
+        return false;
+    }
+    has_visible_secure_window(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn has_visible_secure_window(dump: &str) -> bool {
+    for block in dump.split("Window #").skip(1) {
+        let on_screen = block.contains("mHasSurface=true")
+            && !block.contains("isOnScreen=false")
+            && !block.contains("isVisible=false");
+        if !on_screen {
+            continue;
+        }
+        let secure = block.lines().any(|line| {
+            let Some((_, rest)) = line.split_once("fl=") else {
+                return false;
+            };
+            rest.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|token| matches!(token, "SECURE" | "FLAG_SECURE"))
+        });
+        if secure {
+            return true;
+        }
+    }
+    false
 }
 
 fn stale(reason: &'static str) -> ToolError {
@@ -730,5 +789,47 @@ mod tests {
         assert_eq!(modifier_keys(0x5000), Some(vec![114]));
         assert_eq!(modifier_keys(0x1001), Some(vec![59, 113]));
         assert_eq!(modifier_keys(0x100000), None);
+    }
+
+    #[test]
+    fn node_truncates_oversized_text_and_parse_tree_finds_package_past_max_nodes() {
+        let huge = "中".repeat(2_000); // 6000 bytes > MAX_NODE_TEXT_BYTES
+        let xml = format!(
+            r#"<hierarchy><node text="{huge}" bounds="[0,0][10,10]"><node package="com.example.app" bounds="[0,0][10,10]"/></node></hierarchy>"#
+        );
+        let parsed = parse_tree(xml.as_bytes(), 1).unwrap();
+        assert_eq!(parsed.package.as_deref(), Some("com.example.app"));
+        assert!(parsed.nodes[0].text.as_ref().unwrap().len() <= MAX_NODE_TEXT_BYTES);
+    }
+
+    #[test]
+    fn node_at_ignores_rotating_text_and_detects_secure_window() {
+        let make = |text: &str| VisualNode {
+            text: Some(text.to_owned()),
+            content_description: Some(text.to_owned()),
+            resource_id: Some("com.taobao.taobao:id/search_bar".to_owned()),
+            class_name: Some("android.widget.TextView".to_owned()),
+            package_name: Some("com.taobao.taobao".to_owned()),
+            bounds: NodeBounds { left: 10, top: 10, right: 200, bottom: 80 },
+            checkable: None,
+            checked: None,
+            clickable: Some(true),
+            enabled: Some(true),
+            focusable: None,
+            focused: None,
+            scrollable: None,
+            long_clickable: None,
+            password: None,
+            selected: None,
+            editable: None,
+        };
+        assert_eq!(node_at(&[make("耐克运动鞋")], (50, 40)), node_at(&[make("耳机蓝牙")], (50, 40)));
+
+        let secure_dump = "  Window #1 Window{abc u0 com.taobao.taobao/com.ali.user.mobile.login.ui.UserLoginActivity}:\n    mHasSurface=true isOnScreen=true isVisible=true\n    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION fl=LAYOUT_IN_SCREEN SECURE HARDWARE_ACCELERATED}\n";
+        let hidden_secure_dump = "  Window #1 Window{abc u0 com.taobao.taobao/Login}:\n    mHasSurface=true isOnScreen=false isVisible=false\n    mAttrs={(0,0)(fillxfill) fl=SECURE}\n";
+        let normal_dump = "  Window #1 Window{abc u0 com.android.launcher}:\n    mHasSurface=true isOnScreen=true isVisible=true\n    mAttrs={(0,0)(fillxfill) fl=LAYOUT_IN_SCREEN HARDWARE_ACCELERATED}\n";
+        assert!(has_visible_secure_window(secure_dump));
+        assert!(!has_visible_secure_window(hidden_secure_dump));
+        assert!(!has_visible_secure_window(normal_dump));
     }
 }

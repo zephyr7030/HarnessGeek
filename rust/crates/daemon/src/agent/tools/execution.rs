@@ -570,7 +570,15 @@ pub(super) fn compact_observation(result: &mut Value) {
         out.push_str("(more nodes than max_nodes: the list is cut)\n");
     }
     match (&result["image_ref"], &result["image_unavailable_reason"]) {
-        (Value::String(_), _) => out.push_str("screenshot: attached\n"),
+        (Value::String(_), _) => {
+            if result["secure_window"] == Value::Bool(true) {
+                out.push_str(
+                    "screenshot: attached (secure_window: true; Android FLAG_SECURE redacts this window to black — rely on UI nodes or stop instead of retrying screenshots or changing screen power)\n",
+                );
+            } else {
+                out.push_str("screenshot: attached\n");
+            }
+        }
         (_, Value::String(reason)) => out.push_str(&format!("screenshot: unavailable ({reason})\n")),
         _ => out.push_str("screenshot: not taken (ask with include_image true)\n"),
     }

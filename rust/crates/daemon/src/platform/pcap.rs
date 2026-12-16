@@ -231,7 +231,7 @@ mod pcap_ffi {
             let link_type = match unsafe { pcap_datalink(handle) } {
                 DLT_EN10MB => PCAP_LINKTYPE_ETHERNET,
                 DLT_RAW => PCAP_LINKTYPE_RAW,
-                other => return Err(format!("capture device reports link type {other}")),
+                _ => return Ok(CaptureActivation::NoPcapLinkType),
             };
             let Some(filter) = self.filter.as_ref() else {
                 return Ok(CaptureActivation::Active(link_type));

@@ -141,7 +141,7 @@ fn walk_netlink<'a>(
 /// loop knows the kernel has finished answering.
 pub fn reply_is_complete(bytes: &[u8]) -> bool {
     let mut offset = 0usize;
-    while bytes.len() - offset >= NLMSG_HEADER_BYTES {
+    while bytes.len().saturating_sub(offset) >= NLMSG_HEADER_BYTES {
         let header = &bytes[offset..offset + NLMSG_HEADER_BYTES];
         let length = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]) as usize;
         let kind = u16::from_ne_bytes([header[4], header[5]]);
@@ -161,7 +161,7 @@ pub fn reply_is_complete(bytes: &[u8]) -> bool {
 /// source's fact to report instead of becoming a parse failure.
 pub fn complete_prefix(bytes: &[u8]) -> &[u8] {
     let mut offset = 0usize;
-    while bytes.len() - offset >= NLMSG_HEADER_BYTES {
+    while bytes.len().saturating_sub(offset) >= NLMSG_HEADER_BYTES {
         let header = &bytes[offset..offset + NLMSG_HEADER_BYTES];
         let length = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]) as usize;
         if length < NLMSG_HEADER_BYTES || offset + length > bytes.len() {
@@ -917,3 +917,18 @@ fn netlink_route_lookup_request(target: IpAddr) -> Vec<u8> {
 const NLM_F_REQUEST: u16 = 0x1;
 #[cfg(unix)]
 const NLM_F_DUMP: u16 = 0x300;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unaligned_final_netlink_message_does_not_underflow() {
+        // 17-byte message (header 16 + 1 payload byte): 4-byte alignment advances offset to 20 > 17.
+        let mut msg = vec![0u8; 17];
+        msg[0..4].copy_from_slice(&(17u32).to_ne_bytes());
+        msg[4..6].copy_from_slice(&(RTM_NEWLINK).to_ne_bytes());
+        assert!(!reply_is_complete(&msg));
+        assert_eq!(complete_prefix(&msg), &msg[..]);
+    }
+}

@@ -81,29 +81,37 @@ fn run(status: RawFd, lifetime: RawFd, program: &str, arguments: &[String]) -> R
             confine()
         });
     }
-    let mut child = command.spawn().map_err(|_| "cannot start the command")?;
-    let group = child.id() as i32;
-    let ticks = start_ticks(group).ok_or("cannot read the command's start time")?;
-    writeln!(status, "started {group} {ticks}").map_err(|_| "cannot write the status")?;
-    // Whatever ends the wait, the group is stopped before the guard reports or exits.
-    let ended = loop {
-        match TERMINATION.load(Ordering::SeqCst) {
-            libc::SIGTERM | libc::SIGINT => break Ok(("cancelled", None)),
-            libc::SIGALRM => break Ok(("timeout", None)),
-            _ => {}
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => {
+            let _ = writeln!(status, "spawn_failed -");
+            return Err("cannot start the command");
         }
-        if closed(&mut lifetime) {
-            break Ok(("owner_lost", None));
-        }
-        match child.try_wait() {
-            Ok(Some(exit)) => {
-                break Ok(("exited", exit.code().or_else(|| exit.signal().map(|signal| 128 + signal))));
-            }
-            Ok(None) => {}
-            Err(_) => break Err("cannot wait for the command"),
-        }
-        thread::sleep(Duration::from_millis(20));
     };
+    let group = child.id() as i32;
+    let ended: Result<(&'static str, Option<i32>), &'static str> = (|| {
+        let ticks = start_ticks(group).ok_or("cannot read the command's start time")?;
+        writeln!(status, "started {group} {ticks}").map_err(|_| "cannot write the status")?;
+        // Whatever ends the wait, the group is stopped before the guard reports or exits.
+        loop {
+            match TERMINATION.load(Ordering::SeqCst) {
+                libc::SIGTERM | libc::SIGINT => return Ok(("cancelled", None)),
+                libc::SIGALRM => return Ok(("timeout", None)),
+                _ => {}
+            }
+            if closed(&mut lifetime) {
+                return Ok(("owner_lost", None));
+            }
+            match child.try_wait() {
+                Ok(Some(exit)) => {
+                    return Ok(("exited", exit.code().or_else(|| exit.signal().map(|signal| 128 + signal))));
+                }
+                Ok(None) => {}
+                Err(_) => return Err("cannot wait for the command"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    })();
     if !stop_group(group).map_err(|()| "cannot signal the command's group")? {
         return Err("the command's group outlived SIGKILL");
     }

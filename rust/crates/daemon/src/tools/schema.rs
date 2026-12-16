@@ -422,34 +422,60 @@ fn validate_with_union(
     let mut parent_allowed = BTreeSet::new();
     validate_object_members(obj, parent_schema, defs, path, depth, &mut parent_allowed)?;
 
+    validate_with_union_allowed(
+        value,
+        branches,
+        defs,
+        path,
+        visited,
+        depth,
+        &[parent_schema],
+        &parent_allowed,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_with_union_allowed(
+    value: &Value,
+    branches: &[Value],
+    defs: &Map<String, Value>,
+    path: &str,
+    visited: &BTreeSet<String>,
+    depth: usize,
+    outer_schemas: &[&Value],
+    outer_allowed: &BTreeSet<String>,
+) -> Result<(), SchemaFailure> {
+    let obj = value.as_object().expect("object validated before union");
     // Check if branches share a discriminator property (`const` on `tool`, `action`, `operation`,
     // `type`, `action_type`, etc.).
-    if let Some(disc_failure_or_branch) = select_discriminated_branch(obj, branches, defs, path, visited) {
-        let branch = disc_failure_or_branch?;
+    if let Some(selected) = select_discriminated_branch(obj, branches, defs, path, visited) {
+        let branch = selected?;
         let mut branch_visited = visited.clone();
         let (def_name, branch_schema) = effective_node(branch, defs, &mut branch_visited);
         validate_special_def(def_name.as_deref(), value, path)?;
 
-        let mut allowed = parent_allowed.clone();
+        let mut allowed = outer_allowed.clone();
         validate_object_members(obj, branch_schema, defs, path, depth, &mut allowed)?;
+
+        let mut schemas = outer_schemas.to_vec();
+        schemas.push(branch_schema);
 
         if let Some(nested) =
             branch_schema.get("oneOf").or_else(|| branch_schema.get("anyOf")).and_then(Value::as_array)
         {
             return validate_with_union_allowed(
                 value,
-                branch_schema,
                 nested,
                 defs,
                 path,
                 &branch_visited,
                 depth + 1,
-                parent_schema,
+                &schemas,
                 &allowed,
             );
         }
 
-        check_unknown_fields(obj, &[parent_schema, branch_schema], &allowed, path)?;
+        check_unknown_fields(obj, &schemas, &allowed, path)?;
         return Ok(());
     }
 
@@ -458,11 +484,28 @@ fn validate_with_union(
     let mut matched = 0usize;
     for branch in branches {
         let mut branch_visited = visited.clone();
-        let (_, branch_schema) = effective_node(branch, defs, &mut branch_visited);
-        let mut allowed = parent_allowed.clone();
+        let (def_name, branch_schema) = effective_node(branch, defs, &mut branch_visited);
+        let mut allowed = outer_allowed.clone();
+        let mut schemas = outer_schemas.to_vec();
+        schemas.push(branch_schema);
         let res: Result<(), SchemaFailure> = (|| {
+            validate_special_def(def_name.as_deref(), value, path)?;
             validate_object_members(obj, branch_schema, defs, path, depth, &mut allowed)?;
-            check_unknown_fields(obj, &[parent_schema, branch_schema], &allowed, path)?;
+            if let Some(nested) =
+                branch_schema.get("oneOf").or_else(|| branch_schema.get("anyOf")).and_then(Value::as_array)
+            {
+                return validate_with_union_allowed(
+                    value,
+                    nested,
+                    defs,
+                    path,
+                    &branch_visited,
+                    depth + 1,
+                    &schemas,
+                    &allowed,
+                );
+            }
+            check_unknown_fields(obj, &schemas, &allowed, path)?;
             Ok(())
         })();
         match res {
@@ -487,31 +530,6 @@ fn validate_with_union(
         return Err(SchemaFailure::at(path, "ambiguous input: matched multiple alternatives".to_owned()));
     }
     Err(best.map(|(_, err)| err).unwrap_or_else(|| SchemaFailure::at(path, format!("invalid input at `{path}`"))))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn validate_with_union_allowed(
-    value: &Value,
-    branch_parent: &Value,
-    branches: &[Value],
-    defs: &Map<String, Value>,
-    path: &str,
-    visited: &BTreeSet<String>,
-    depth: usize,
-    outer_parent: &Value,
-    outer_allowed: &BTreeSet<String>,
-) -> Result<(), SchemaFailure> {
-    let obj = value.as_object().expect("object validated before union");
-    if let Some(selected) = select_discriminated_branch(obj, branches, defs, path, visited) {
-        let branch = selected?;
-        let mut branch_visited = visited.clone();
-        let (_, branch_schema) = effective_node(branch, defs, &mut branch_visited);
-        let mut allowed = outer_allowed.clone();
-        validate_object_members(obj, branch_schema, defs, path, depth, &mut allowed)?;
-        check_unknown_fields(obj, &[outer_parent, branch_parent, branch_schema], &allowed, path)?;
-        return Ok(());
-    }
-    validate_with_union(value, branch_parent, branches, defs, path, visited, depth)
 }
 
 fn check_unknown_fields(
@@ -588,5 +606,43 @@ fn select_discriminated_branch<'a>(
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::error::ErrorDetailValue;
+    use serde_json::json;
+
+    #[test]
+    fn nested_three_level_automation_call_reports_real_inner_error() {
+        // automation.save -> Create -> action (type="call") -> tool="command", action="run",
+        // args missing required `command` field. Must report the missing inner field rather than
+        // misreporting `unknown field 'action'` from premature union closure.
+        let input = json!({
+            "name": "test",
+            "enabled": true,
+            "trigger": {"type": "manual"},
+            "action": {
+                "type": "call",
+                "tool": "command",
+                "action": "run",
+                "args": {}
+            }
+        });
+        let err = decode_tool_call("automation", "save", input).unwrap_err();
+        let reason = match err.details.as_ref().and_then(|d| d.get("reason")) {
+            Some(ErrorDetailValue::String(s)) => s.as_str(),
+            _ => "",
+        };
+        assert!(
+            !reason.contains("unknown field `action`"),
+            "unexpected bogus unknown-field error: {err:?}"
+        );
+        assert!(
+            reason.contains("command"),
+            "expected missing `command` field error, got: {err:?}"
+        );
     }
 }

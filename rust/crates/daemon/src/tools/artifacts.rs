@@ -67,8 +67,7 @@ fn expired(path: &Path) -> bool {
     fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .ok()
-        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-        .is_none_or(|age| age >= TTL)
+        .is_none_or(|modified| modified.checked_add(TTL).is_some_and(|expiry| expiry <= SystemTime::now()))
 }
 
 /// Removes expired artifacts, then the oldest until `incoming` more bytes fit the bounds.
@@ -78,6 +77,13 @@ fn prune(directory: &Path, incoming: u64) {
     };
     let mut kept = Vec::new();
     for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !is_artifact_name(name) {
+            continue;
+        }
         let path = entry.path();
         if expired(&path) {
             let _ = fs::remove_file(&path);

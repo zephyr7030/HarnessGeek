@@ -109,9 +109,9 @@ pub(crate) struct Tools {
     start_agent: Box<StartAgent>,
 }
 
-/// Starts an agent run with a prompt, for an automation's agent step.
+/// Starts an agent run with a prompt, for an automation's agent step, returning its session id.
 #[cfg(unix)]
-pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<(), ToolError> + Send + Sync;
+pub(crate) type StartAgent = dyn Fn(&str, &str) -> Result<crate::id::UuidV4, ToolError> + Send + Sync;
 
 #[cfg(unix)]
 impl Tools {

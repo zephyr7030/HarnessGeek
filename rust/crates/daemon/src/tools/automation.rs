@@ -578,6 +578,18 @@ impl Automations {
         state
     }
 
+    fn record_session_id(&self, execution_id: &str, session_id: crate::id::UuidV4) {
+        let mut store = lock(&self.store);
+        if let Some(execution) = store
+            .automation_executions
+            .iter_mut()
+            .find(|execution| execution.summary.execution_id.as_str() == execution_id)
+        {
+            execution.summary.session_id = Some(session_id);
+            self.record(&mut store);
+        }
+    }
+
     fn finished(&self, execution_id: &str, outcome: &Result<(), ToolError>) {
         let mut store = lock(&self.store);
         settle(&mut store, execution_id, outcome.clone(), &now(), false);
@@ -702,6 +714,7 @@ fn create(
             started_at: None,
             ended_at: None,
             error_code: None,
+            session_id: None,
         },
     });
     store.automations[index].active_execution_id = Some(execution_id.as_str().to_owned());
@@ -821,7 +834,8 @@ impl Run<'_> {
                 }
             }
             AutomationAction::Agent { agent, prompt } => {
-                (self.tools.start_agent)(agent, prompt)?;
+                let session_id = (self.tools.start_agent)(agent, prompt)?;
+                self.tools.automations.record_session_id(self.execution_id, session_id);
                 *result = facts(None, None);
                 self.checkpoint()
             }
@@ -1047,24 +1061,27 @@ fn facts(failure: Option<&ToolError>, exit_code: Option<i32>) -> BTreeMap<String
     facts
 }
 
-/// The interactions an element step performs on the first matching, enabled node of one
-/// observation at its centre; text then goes to the editor that press focused.
+/// The interactions an element step performs on the first matching, enabled, visible node of one
+/// observation at the centre of its visible area; text then goes to the editor that press focused.
 fn interactions(observation: &Value, input: &AutomationElementInput) -> Option<Vec<Value>> {
     if observation["interact"]["coordinate"] != true {
         return None;
     }
+    let width = i64::try_from(observation["display"]["width"].as_u64()?).ok().filter(|&w| w > 0)?;
+    let height = i64::try_from(observation["display"]["height"].as_u64()?).ok().filter(|&h| h > 0)?;
     let nodes: Vec<VisualNode> = serde_json::from_value(observation["nodes"].clone()).ok()?;
     let node = nodes.iter().find(|node| {
         node.enabled != Some(false)
-            && node.bounds.right > node.bounds.left
-            && node.bounds.bottom > node.bounds.top
+            && node.bounds.on_display(width, height)
             && matches(node, input.by, &input.value)
     })?;
-    let point = |low: i32, high: i32, size: &Value| {
-        u32::try_from(low + (high - low) / 2).unwrap_or(0).min(size.as_u64().unwrap_or(1).saturating_sub(1) as u32)
+    let point = |low: i32, high: i32, limit: i64| -> Option<u32> {
+        let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+        let (low, high) = (low.max(0), high.min(limit));
+        (low < high).then(|| u32::try_from(low + (high - low) / 2).unwrap_or(0))
     };
-    let x = point(node.bounds.left, node.bounds.right, &observation["display"]["width"]);
-    let y = point(node.bounds.top, node.bounds.bottom, &observation["display"]["height"]);
+    let x = point(node.bounds.left, node.bounds.right, width)?;
+    let y = point(node.bounds.top, node.bounds.bottom, height)?;
     let observation_id = &observation["observation_id"];
     Some(match input.operation {
         ElementOperation::Text => vec![
@@ -1412,6 +1429,7 @@ mod tests {
                 started_at: None,
                 ended_at: Some(format_instant(ended_at)),
                 error_code: None,
+                session_id: None,
             },
         }
     }

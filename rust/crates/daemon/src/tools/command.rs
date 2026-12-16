@@ -247,15 +247,21 @@ fn execute(
     let stderr = drain(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>), true);
     let mut status = BufReader::new(status_read);
     let mut started_line = String::new();
-    if status.read_line(&mut started_line).is_ok()
-        && let ["started", group, ticks] = started_line.split_whitespace().collect::<Vec<_>>()[..]
-        && let (Ok(group), Ok(ticks)) = (group.parse(), ticks.parse())
-    {
-        record_group(group, ticks);
+    let mut status_lines = String::new();
+    if status.read_line(&mut started_line).is_ok() {
+        let parts = started_line.split_whitespace().collect::<Vec<_>>();
+        if let ["started", group, ticks] = parts[..]
+            && let (Ok(group), Ok(ticks)) = (group.parse(), ticks.parse())
+        {
+            record_group(group, ticks);
+        } else if matches!(parts.first().copied(), Some("spawn_failed")) {
+            status_lines = started_line;
+        }
     }
     let verified_exit = reap(&mut child, input.timeout_ms, control, &tools.resetting);
-    let mut status_lines = String::new();
-    let _ = status.read_line(&mut status_lines);
+    if status_lines.is_empty() {
+        let _ = status.read_line(&mut status_lines);
+    }
     drop(lifetime_write);
     if let Some(writer) = writer {
         let _ = writer.join();
@@ -266,6 +272,9 @@ fn execute(
     let (stdout, stderr) = (joined(stdout)?, joined(stderr)?);
     let duration_ms = started.elapsed().as_millis() as u64;
     let (cause, code) = status_lines.trim().split_once(' ').unwrap_or_default();
+    if cause == "spawn_failed" {
+        return Err(ToolError::new(ErrorCode::ExecutionFailed, "cannot start the command"));
+    }
     if !verified_exit || cause.is_empty() {
         tools.unclean.store(true, Ordering::Release);
         return Err(ToolError::new(ErrorCode::IoError, "command process cleanup is unverified"));

@@ -52,6 +52,9 @@ pub(super) fn start(
     if !(1..=MAX_DURATION_MS).contains(&limits.max_duration_ms) {
         return Err(ToolError::invalid("network.capture start max_duration_ms is out of bounds"));
     }
+    if let Some(target) = persist_to.as_ref() {
+        super::filesystem::absolute(target)?;
+    }
     let base = tools.base.clone();
     let task_id = tools.tasks.start(MotherTool::Network, "capture", move |capture_id, control, _| {
         capture(&base, capture_id, &interface, filter.as_deref(), &limits, persist_to, control)

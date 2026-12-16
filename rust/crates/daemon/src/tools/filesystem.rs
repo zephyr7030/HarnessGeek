@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::{
         Mutex, PoisonError,
@@ -191,7 +191,22 @@ pub(super) fn read(tools: &Tools, input: FilesystemReadInput) -> Result<Value, T
         }
         (file, regular_size(&metadata))
     };
-    if file.seek(SeekFrom::Start(input.offset)).is_err() {
+    if input.offset > i64::MAX as u64 {
+        return Err(ToolError::invalid("filesystem.read offset is out of bounds"));
+    }
+    if input.offset > 0
+        && let Err(error) = file.seek(SeekFrom::Start(input.offset))
+    {
+        if error.raw_os_error() != Some(libc::ESPIPE) {
+            return Err(fs_error(error));
+        }
+        const MAX_STREAM_SKIP: u64 = 16 << 20;
+        if input.offset > MAX_STREAM_SKIP {
+            return Err(ToolError::new(
+                ErrorCode::ResourceLimit,
+                "filesystem.read offset exceeds non-seekable stream limit",
+            ));
+        }
         std::io::copy(&mut (&mut file).take(input.offset), &mut std::io::sink()).map_err(fs_error)?;
     }
     let inline_limit = match input.encoding {
@@ -246,12 +261,29 @@ pub(super) fn write(input: FilesystemWriteInput) -> Result<Value, ToolError> {
             (target, decode(&content, encoding)?, false, None)
         }
         FilesystemWriteInput::Edit { target, replacements } => {
+            const MAX_EDIT_BYTES: u64 = 16 << 20;
             let path = mutable(&target)?;
             // The version the edit was computed from; publication refuses any other.
-            let read = metadata_no_follow(&path)?.as_ref().map(version);
-            let original = fs::read_to_string(&path).map_err(fs_error)?;
+            let meta = metadata_no_follow(&path)?
+                .ok_or_else(|| ToolError::new(ErrorCode::NotFound, "filesystem edit target does not exist"))?;
+            if !meta.is_file() {
+                return Err(ToolError::invalid("filesystem edit target is not a regular file"));
+            }
+            let read = version(&meta);
+            let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&path).map_err(fs_error)?;
+            let opened_meta = file.metadata().map_err(fs_error)?;
+            if !opened_meta.is_file() || (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+                return Err(ToolError::new(ErrorCode::IoError, "filesystem edit target changed while opening"));
+            }
+            let mut raw = Vec::new();
+            file.take(MAX_EDIT_BYTES + 1).read_to_end(&mut raw).map_err(fs_error)?;
+            if raw.len() as u64 > MAX_EDIT_BYTES {
+                return Err(ToolError::new(ErrorCode::ResourceLimit, "filesystem edit target exceeds size limit"));
+            }
+            let original = String::from_utf8(raw)
+                .map_err(|_| ToolError::invalid("filesystem edit target is not valid UTF-8"))?;
             let edited = replace(&original, &replacements)?;
-            (target, edited.into_bytes(), false, read)
+            (target, edited.into_bytes(), false, Some(read))
         }
     };
     let path = mutable(&target)?;

@@ -304,9 +304,17 @@ impl Daemon {
                 update.apply_if_due(others_idle, self.pusher.frontend_visible());
             }
             wake_lock.set(!lifecycle.reasons.is_empty());
-            if last_lifecycle.as_ref() != Some(&lifecycle) {
-                eprintln!("{}", lifecycle.format_line(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)));
-                last_lifecycle = Some(lifecycle);
+            // Suppress frequent frontend_request <-> standby poll transitions from flooding
+            // daemon-stderr.log while keeping all meaningful lifecycle state/reason changes.
+            let logged = {
+                let reasons: Vec<&'static str> =
+                    lifecycle.reasons.iter().copied().filter(|&reason| reason != "frontend_request").collect();
+                let state = if reasons.is_empty() && lifecycle.state == "active" { "standby" } else { lifecycle.state };
+                LifecycleSnapshot { state, reasons, app_visible: lifecycle.app_visible }
+            };
+            if last_lifecycle.as_ref() != Some(&logged) {
+                eprintln!("{}", logged.format_line(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)));
+                last_lifecycle = Some(logged);
             }
             let now = boottime()?;
             if let Some(frontend) = idle.observe(now, revision, grace) {

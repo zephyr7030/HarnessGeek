@@ -184,7 +184,6 @@ fn start_agent(agent: std::sync::Weak<crate::agent::Agent>) -> Box<crate::tools:
             .upgrade()
             .ok_or_else(|| ToolError::new(ErrorCode::CapabilityUnavailable, "the agent host is unavailable"))?
             .start_automation(name, prompt)
-            .map(|_| ())
     })
 }
 

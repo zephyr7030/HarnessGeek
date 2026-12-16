@@ -96,13 +96,14 @@ pub fn system_prompt(
     }
     let _ = write!(
         prompt,
-        "\n\n# Environment\n- device: {}\n- Android: {}\n- system: {}\n- root: {}\n- HarnessGeek: {}, its data in {}\n- time zone: {}\n- model sees images: {}\n- this conversation's session id: {}",
+        "\n\n# Environment\n- device: {}\n- Android: {}\n- system: {}\n- root: {}\n- HarnessGeek: {}, its data in {}\n- agent: {}\n- time zone: {}\n- model sees images: {}\n- this conversation's session id: {}",
         facts.device,
         facts.android,
         facts.system,
         facts.root_manager,
         facts.harnessgeek_version,
         facts.data_dir,
+        agent.name,
         facts.timezone,
         if facts.vision { "yes" } else { "no" },
         facts.session_id,
