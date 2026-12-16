@@ -24,8 +24,12 @@ data class RootUiState(
     val daemon: DaemonStatus? = null,
     /** Executions a lost Runtime left running, which keep a new one from starting. */
 ) {
-    /** The conversation opens only over a connected daemon whose Runtime is started. */
-    val ready: Boolean get() = daemon?.started == true
+    /** The conversation opens only over a connected, matching, module-ready daemon whose Runtime is started. */
+    val ready: Boolean
+        get() = daemon != null &&
+            daemon.started &&
+            daemon.moduleReady &&
+            daemon.versionCode == BuildConfig.VERSION_CODE.toLong()
 
     /** The backend state the drawer shows (architecture.md §6). */
     val backend: BackendStatus
@@ -118,8 +122,15 @@ class RootViewModel(private val connection: DaemonConnection) : ViewModel() {
     private fun callUpdate(operation: String, key: String? = null, value: Boolean = false) {
         viewModelScope.launch {
             val payload = buildJsonObject { if (key != null) put(key, JsonPrimitive(value)) }
-            runCatching { connection.call(operation, payload) }.getOrNull()
-                ?.let { accept(UpdateStatus.parse(it)) }
+            try {
+                accept(UpdateStatus.parse(connection.call(operation, payload)))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableUpdate.update { current ->
+                    current?.copy(phase = "failed", error = failureText(failure))
+                }
+            }
         }
     }
 

@@ -20,7 +20,7 @@ data class MaintenanceState(val blocker: MaintenanceBlocker, val cleanupVerified
 object MaintenanceReplies {
     fun state(reply: String): MaintenanceState? = runCatching {
         val value = Json.parseToJsonElement(reply).jsonObject
-        require(value.keys == setOf("schema_version", "blocker", "cleanup") && value.version())
+        require("error" !in value && value.version())
         MaintenanceState(
             blocker = when (value.string("blocker")) {
                 "none" -> MaintenanceBlocker.None
@@ -35,12 +35,18 @@ object MaintenanceReplies {
         )
     }.getOrNull()
 
-    /** True exactly for the S-UI-017 `{schema_version:1,reset:true}` success reply. */
+    /** True for the S-UI-017 `{schema_version:1,reset:true}` success reply (forward-compatible with extra fields). */
     fun resetSucceeded(reply: String): Boolean = runCatching {
         val value = Json.parseToJsonElement(reply).jsonObject
-        value.keys == setOf("schema_version", "reset") && value.version() &&
+        "error" !in value && value.version() &&
             (value.getValue("reset") as JsonPrimitive).let { !it.isString && it.booleanOrNull == true }
     }.getOrDefault(false)
+
+    /** Extracts a daemon error code if a reply failed, or null. */
+    fun errorCode(reply: String): String? = runCatching {
+        val value = Json.parseToJsonElement(reply).jsonObject
+        (value["error"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    }.getOrNull()
 
     private fun JsonObject.version(): Boolean =
         (get("schema_version") as? JsonPrimitive)?.let { !it.isString && it.content == "1" } == true

@@ -110,7 +110,7 @@ data class Draft(val agent: String? = null, val model: String? = null)
 data class InputDraft(val text: String, val files: List<PendingAttachment>)
 
 /** A message of the user being edited in the input, to be sent in its place; [later] messages go with it. */
-data class Editing(val seq: Long, val text: String, val later: Int)
+data class Editing(val seq: Long, val text: String, val later: Int, val draft: String = text)
 
 /** One entry of a folder on the phone, as the daemon lists it for the file picker. */
 data class FolderEntry(val name: String, val folder: Boolean, val size: Long?, val modifiedMs: Long?)
@@ -277,6 +277,7 @@ class ChatViewModel internal constructor(
     private var snapshotJob: Job? = null
     private var historyJob: Job? = null
     private var sessionsReloadSeq = 0L
+    private var configReloadSeq = 0L
     private val taskWatchJobs = mutableMapOf<String, Job>()
 
     private class SnapshotLoad(val id: String, val view: Int) {
@@ -286,6 +287,11 @@ class ChatViewModel internal constructor(
     private var snapshotLoad: SnapshotLoad? = null
     private var chatVisible = false
     private var markReadSent: Pair<String, Long>? = null
+    /** What the user typed but did not send, per conversation (`null`: the new one). */
+    private val inputDrafts = mutableMapOf<String?, InputDraft>()
+    private var pendingIds = 0L
+    /** Sessions being compacted from the drawer: what to say when each ends, and from which reload on. */
+    private val compacting = mutableMapOf<String, Pair<String, Long>>()
 
     private var webResyncScheduled = false
 
@@ -296,7 +302,9 @@ class ChatViewModel internal constructor(
         webResyncScheduled = true
         scope.launch {
             webResyncScheduled = false
-            val bumped = mutableState.updateAndGet { it.copy(view = it.view + 1) }
+            // Cancel any in-flight snapshot load whose view is being bumped so loading cannot deadlock.
+            cancelHistory()
+            val bumped = mutableState.updateAndGet { it.copy(view = it.view + 1, loading = false) }
             buildWebSyncMessages(bumped).forEach { mutableWebEvents.emit(it) }
         }
     }
@@ -308,16 +316,15 @@ class ChatViewModel internal constructor(
                     streamReplay.clear()
                     stopTaskWatches()
                     markReadSent = null
+                    refreshImages()
                     val openId = state.value.sessionId
                     if (openId != null) {
-                        val bumped = mutableState.updateAndGet { it.copy(view = it.view + 1) }
-                        emitWeb(
-                            WebBridgeMessages.session(bumped.view, openId, bumped.session?.state ?: "idle", emptyList(), false),
-                        )
+                        // Keep the current WebView content visible while the fresh snapshot loads in parallel,
+                        // and start buffering live events immediately via snapshotLoad (no blank flash).
+                        mutableState.update { it.copy(view = it.view + 1) }
+                        loadSnapshot(openId)
                     }
-                    refreshImages()
-                    reloadAll()
-                    state.value.sessionId?.let(::loadSnapshot)
+                    scope.launch { reloadAll() }
                 }
             }
         }
@@ -447,11 +454,13 @@ class ChatViewModel internal constructor(
     }
 
     private suspend fun reloadAll() {
+        val requestSeq = ++configReloadSeq
         reloadSessions()
-        runCatching {
+        try {
             val providers = connection.call("providers.get")
             val agents = connection.call("agents.list")
             val settings = connection.call("settings.get")
+            if (requestSeq != configReloadSeq) return
             mutableState.update {
                 it.copy(
                     providers = parseProviders(providers),
@@ -460,19 +469,33 @@ class ChatViewModel internal constructor(
                     loaded = true,
                 )
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (requestSeq == configReloadSeq) report(failure)
         }
     }
 
     private suspend fun reloadSessions() {
         val requestSeq = ++sessionsReloadSeq
-        val reply = runCatching { connection.call("sessions.list") }.getOrNull() ?: return
+        val reply = try {
+            connection.call("sessions.list")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (requestSeq == sessionsReloadSeq) report(failure)
+            return
+        }
         if (requestSeq != sessionsReloadSeq) return
         val sessions = parseSessions(reply)
+        val liveIds = sessions.mapTo(HashSet()) { it.id }
+        inputDrafts.keys.removeAll { it != null && it !in liveIds }
         compacting.entries.filter { (id, entry) ->
-            requestSeq > entry.second && sessions.none { it.id == id && it.state == "running" }
+            requestSeq > entry.second && sessions.none { it.id == id && (it.state == "running" || it.state == "queued") }
         }.forEach { (id, entry) ->
             compacting.remove(id)
-            notice(entry.first.format(sessions.firstOrNull { it.id == id }?.title.orEmpty()))
+            val session = sessions.firstOrNull { it.id == id } ?: return@forEach
+            notice(entry.first.format(session.title.ifEmpty { id }))
         }
         val previous = state.value
         val next = mutableState.updateAndGet { current ->
@@ -493,7 +516,8 @@ class ChatViewModel internal constructor(
                     summaryDialogText = null,
                 )
             } else {
-                current.copy(sessions = sessions)
+                val updated = current.copy(sessions = sessions)
+                if (updated.editing != null && !updated.canEditMessage) updated.copy(editing = null) else updated
             }
         }
         if (next.view != previous.view) {
@@ -511,7 +535,7 @@ class ChatViewModel internal constructor(
         if (id == state.value.sessionId) return
         streamReplay.clear()
         stopTaskWatches()
-        val next = mutableState.updateAndGet {
+        mutableState.update {
             it.copy(
                 sessionId = id,
                 timeline = Timeline(),
@@ -525,7 +549,8 @@ class ChatViewModel internal constructor(
                 summaryDialogText = null,
             )
         }
-        emitWeb(WebBridgeMessages.session(next.view, id, next.session?.state ?: "idle", emptyList(), false))
+        // Do not emit an empty session frame before loadSnapshot; native loading covers the fetch
+        // and the single real session frame avoids full-page entry animation replay.
         loadSnapshot(id)
     }
 
@@ -598,9 +623,6 @@ class ChatViewModel internal constructor(
         )
     }
 
-    /** What the user typed but did not send, per conversation (`null`: the new one). */
-    private val inputDrafts = mutableMapOf<String?, InputDraft>()
-
     fun takeInputDraft(id: String?): InputDraft = inputDrafts.remove(id) ?: InputDraft("", emptyList())
 
     fun keepInputDraft(id: String?, draft: InputDraft) {
@@ -630,8 +652,11 @@ class ChatViewModel internal constructor(
             reply.onSuccess { snapshot ->
                 val rawArray = (snapshot["records"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 val records = rawArray.mapNotNull(Records::parse)
-                // Messages sent from here before the snapshot stay until their records arrive.
-                var timeline = Timeline(pending = state.value.timeline.pending)
+                // Messages sent from here before the snapshot stay until their records arrive,
+                // unless the session is already settled and no longer running/waiting/sending.
+                val current = state.value
+                val keepPending = current.running || current.waiting || current.sending
+                var timeline = Timeline(pending = if (keepPending) current.timeline.pending else emptyList())
                 records.forEach { timeline = timeline.withRecord(it) }
                 timeline = timeline.copy(lastSeq = snapshot.long("seq") ?: timeline.lastSeq)
                 val keptSeqs = timeline.records.mapTo(HashSet()) { it.seq }
@@ -768,8 +793,6 @@ class ChatViewModel internal constructor(
         }
     }
 
-    private var pendingIds = 0L
-
     /** Uploads one attachment in chunks small enough for a link frame; returns its name. */
     private suspend fun upload(id: String, file: PreparedAttachment): String {
         val upload = connection.call("attachments.begin", buildJsonObject { put("id", id); put("name", file.name); put("image", file.image) })
@@ -793,13 +816,26 @@ class ChatViewModel internal constructor(
             .text("name") ?: upload
     }
 
+    /** Updates the in-progress edited message draft so configuration changes never discard edits. */
+    fun updateEditDraft(text: String) {
+        mutableState.update { current ->
+            val active = current.editing ?: return@update current
+            if (active.draft == text) current else current.copy(editing = active.copy(draft = text))
+        }
+    }
+
     /** Replaces the user message at [seq] and everything after it with [text]; [done] tells whether the daemon took it. */
     fun edit(seq: Long, text: String, done: (Boolean) -> Unit = {}) {
         val current = state.value
-        if (!current.canEditMessage) return done(false)
+        if (!current.canEditMessage || current.sending) return done(false)
+        val conversationKey = current.conversationKey
+        val view = current.view
+        mutableState.update { it.copy(sendingKey = conversationKey) }
         sessionCall("chat.edit", { ok ->
-            if (ok) scrollToBottom(current.view)
-            done(ok)
+            mutableState.update { if (it.sendingKey == conversationKey) it.copy(sendingKey = null) else it }
+            if (ok) scrollToBottom(view)
+            val stillSameEdit = state.value.conversationKey == conversationKey && state.value.editing?.seq == seq
+            done(ok && stillSameEdit)
         }) {
             put("seq", seq)
             put("text", text)
@@ -816,9 +852,19 @@ class ChatViewModel internal constructor(
     }
 
     /** Runs the turn of the reply at [seq] again, with [model] when one is chosen. */
-    fun regenerate(seq: Long, model: String?) = sessionCall("chat.regenerate") {
-        put("seq", seq)
-        model?.let { put("model", it) }
+    fun regenerate(seq: Long, model: String?) {
+        val current = state.value
+        if (current.running || current.sending) return
+        val conversationKey = current.conversationKey
+        val view = current.view
+        mutableState.update { it.copy(sendingKey = conversationKey) }
+        sessionCall("chat.regenerate", { ok ->
+            mutableState.update { if (it.sendingKey == conversationKey) it.copy(sendingKey = null) else it }
+            if (ok) scrollToBottom(view)
+        }) {
+            put("seq", seq)
+            model?.let { put("model", it) }
+        }
     }
 
     fun describe(uri: android.net.Uri, image: Boolean): PendingAttachment = attachments.describe(uri, image)
@@ -845,8 +891,13 @@ class ChatViewModel internal constructor(
 
     /** Answers the question [callId]; the daemon refuses it once another question is the open one. */
     fun answer(text: String, callId: String?, done: (Boolean) -> Unit = {}) {
-        val view = state.value.view
+        val current = state.value
+        if (current.sending) return done(false)
+        val conversationKey = current.conversationKey
+        val view = current.view
+        mutableState.update { it.copy(sendingKey = conversationKey) }
         sessionCall("chat.answer", { ok ->
+            mutableState.update { if (it.sendingKey == conversationKey) it.copy(sendingKey = null) else it }
             if (ok) scrollToBottom(view)
             done(ok)
         }) {
@@ -1028,9 +1079,6 @@ class ChatViewModel internal constructor(
     fun rename(id: String, title: String, done: (Boolean) -> Unit) =
         call("sessions.rename", buildJsonObject { put("id", id); put("title", title) }, done)
 
-    /** Sessions being compacted from the drawer: what to say when each ends, and from which reload on. */
-    private val compacting = mutableMapOf<String, Pair<String, Long>>()
-
     /**
      * Compacts [id]; says [started] once the daemon takes it and [done] (with the title) when the
      * session stops running. A failure is said by the daemon's error event instead.
@@ -1043,7 +1091,10 @@ class ChatViewModel internal constructor(
         }
     }
 
-    fun delete(id: String) = call("sessions.delete", idPayload(id))
+    fun delete(id: String) {
+        inputDrafts.remove(id)
+        call("sessions.delete", idPayload(id))
+    }
 
     fun chooseModel(reference: String) = configure(Draft(model = reference)) { put("model", reference) }
 
@@ -1071,10 +1122,12 @@ class ChatViewModel internal constructor(
      */
     suspend fun record(seq: Long): Result<Record?> {
         val id = state.value.sessionId ?: return Result.success(null)
-        return runCatching {
-            connection.call("session.record", buildJsonObject { put("id", id); put("seq", seq) })
-        }.map(Records::parse)
+        return record(id, seq)
     }
+
+    suspend fun record(sessionId: String, seq: Long): Result<Record?> = runCatching {
+        connection.call("session.record", buildJsonObject { put("id", sessionId); put("seq", seq) })
+    }.map(Records::parse)
 
     private fun sessionCall(operation: String, done: (Boolean) -> Unit = {}, fields: JsonObjectBuilder.() -> Unit = {}) {
         val id = state.value.sessionId ?: return done(false)

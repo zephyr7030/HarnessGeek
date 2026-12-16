@@ -518,7 +518,7 @@ App → 页面
 | `answer_other` | `generation`、`call_id` | 聚焦底部输入框回答 |
 | `retry` | `generation` | 出错后重试 |
 | `copy` | `text` | 写剪贴板（页面不直接用剪贴板接口） |
-| `navigation_swipe` | `generation`、`direction`（`left`、`right`）、`phase`（`drag`、`release`、`cancel`）、`distance_px`（越过触摸阈值后起算的 CSS 像素，非负） | 正文上已识别的横向导航手势，交给 App 的抽屉和整页横滑；触摸起点落在可横向滚动的元素（宽表、代码块、公式）上时由页面自己滚动，不发出 |
+| `navigation_swipe` | `generation`、`direction`（`left`、`right`）、`phase`（`drag`、`release`、`cancel`）、`distance_px`（越过触摸阈值后起算的 CSS 像素，非负） | 正文上已识别的横向导航手势，交给 App 的抽屉和整页横滑；触摸起点落在可横向滚动的元素（宽表、代码块、公式）上时，若该方向仍有剩余可滚动空间则由页面自己滚动，已滚至边缘时透传给宿主（所有者，2026-12-16） |
 | `open_link` | `url` | 系统浏览器打开 |
 | `open_diff` | `generation`、`seq` | 打开 diff 页 |
 | `open_summary` | `generation`、`seq` | 查看摘要 |

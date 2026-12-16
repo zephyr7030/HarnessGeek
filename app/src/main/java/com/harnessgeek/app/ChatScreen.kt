@@ -7,9 +7,15 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.layout.imePadding
 import android.provider.Settings
 import android.database.ContentObserver
@@ -47,6 +53,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.runtime.Stable
@@ -263,14 +270,14 @@ fun ChatRoute(
     updatePending: Boolean,
     openSettings: () -> Unit,
     openProviders: () -> Unit,
-    openDiff: (List<Long>) -> Unit,
+    openDiff: (String, List<Long>) -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val alreadyNew = stringResource(R.string.chat_already_new)
     val compactStarted = stringResource(R.string.chat_compact_started)
     val compactDone = stringResource(R.string.chat_compact_done)
     val snackbar = remember { SnackbarHostState() }
-    var modelSheet by remember(state.view) { mutableStateOf(false) }
+    var modelSheet by remember(state.conversationKey) { mutableStateOf(false) }
     LaunchedEffect(viewModel) { viewModel.messages.collect { snackbar.showSnackbar(it) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= PERMANENT_DRAWER_WIDTH
@@ -354,16 +361,23 @@ private fun ChatPage(
     openMenu: (() -> Unit)?,
     onDrawerSwipe: (ChatSwipe) -> Unit,
     openProviders: () -> Unit,
-    openDiff: (List<Long>) -> Unit,
+    openDiff: (String, List<Long>) -> Unit,
 ) {
     var renaming by remember(state.conversationKey) { mutableStateOf(false) }
     var naming by remember(state.conversationKey) { mutableStateOf(false) }
     var answerFocus by remember(state.conversationKey) { mutableIntStateOf(0) }
-    var consumedFocusTick by remember(viewModel) { mutableIntStateOf(0) }
+    var consumedFocusTick by rememberSaveable { mutableIntStateOf(0) }
+    var webRenderError by remember { mutableStateOf<String?>(null) }
+    var webReloadAction by remember { mutableStateOf<() -> Unit>({}) }
     val untitled = stringResource(R.string.chat_untitled)
     val context = LocalContext.current
     val shareTitle = stringResource(R.string.chat_export)
     val keyboard = rememberKeyboardLift()
+    // Clear any posted session notification once the user views that conversation in foreground
+    // so setOnlyAlertOnce(true) will not silence subsequent alerts from the same conversation.
+    LaunchedEffect(state.sessionId) {
+        state.sessionId?.let { SessionNotifications.cancel(context, it) }
+    }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
@@ -378,9 +392,13 @@ private fun ChatPage(
                     val send = Intent(Intent.ACTION_SEND)
                         .setType("text/markdown")
                         .putExtra(Intent.EXTRA_TEXT, effect.markdown)
-                    context.startActivity(Intent.createChooser(send, shareTitle))
+                    runCatching {
+                        context.startActivity(Intent.createChooser(send, shareTitle))
+                    }.onFailure { failure ->
+                        viewModel.notice(failureText(failure))
+                    }
                 }
-                is ChatEffect.OpenDiff -> openDiff(effect.seqs)
+                is ChatEffect.OpenDiff -> state.sessionId?.let { openDiff(it, effect.seqs) }
                 is ChatEffect.AnswerOther -> answerFocus++
             }
         }
@@ -388,6 +406,7 @@ private fun ChatPage(
     var inputBandPx by remember { mutableIntStateOf(0) }
     Box(Modifier.fillMaxSize()) {
     Scaffold(
+        modifier = Modifier.semantics { if (modelSheet) hideFromAccessibility() },
         topBar = {
             TopAppBar(
                 expandedHeight = if (renaming) 80.dp else 64.dp,
@@ -456,6 +475,10 @@ private fun ChatPage(
         val shown = remember { Animatable(1f) }
         var lastConversationKey by remember { mutableIntStateOf(state.conversationKey) }
         var slid by remember { mutableStateOf(false) }
+        LaunchedEffect(state.view, modelSheet) {
+            settlingSwipe?.cancel()
+            offset = 0f
+        }
         LaunchedEffect(state.conversationKey) {
             val changed = state.conversationKey != lastConversationKey
             lastConversationKey = state.conversationKey
@@ -484,23 +507,24 @@ private fun ChatPage(
                 settlingSwipe = scope.launch {
                     val changed = swipe.phase == ChatSwipePhase.Release && swipe.completes(threshold, fling) &&
                         viewModel.newChat(alreadyNew) {
-                            // SpringSpec preserves the finger's release speed; TweenSpec would drop it to zero.
-                            animate(offset, -width, -swipe.velocity, Motion.settle()) { value, _ ->
+                            // SpringSpec preserves the finger's release speed; 1px threshold prevents a slow tail hitch.
+                            animate(offset, -width, -swipe.velocity, Motion.settle(visibilityThreshold = 1f)) { value, _ ->
                                 offset = value
                             }
                             slid = true
                         }
                     if (!changed) {
                         val reboundVelocity = if (state.emptyNewChat) (-swipe.velocity).coerceAtLeast(0f) else -swipe.velocity
-                        animate(offset, 0f, reboundVelocity, Motion.settle()) { value, _ -> offset = value }
+                        animate(offset, 0f, reboundVelocity, Motion.settle(visibilityThreshold = 1f)) { value, _ -> offset = value }
                     }
                 }
             }
         })
         val timeline = state.timeline
         val showEmpty = timeline.records.isEmpty() && timeline.pending.isEmpty() && !state.loading && !state.running
+        Box(Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).clipToBounds()) {
         Layout(
-            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).clipToBounds(),
+            modifier = Modifier.fillMaxSize(),
             content = {
                 Box(
                     Modifier
@@ -536,8 +560,12 @@ private fun ChatPage(
                         viewModel = viewModel,
                         bottomInsetCssPx = readWebBottomInsetCssPx,
                         topInsetCssPx = readWebTopInsetCssPx,
-                        visible = !showEmpty,
+                        visible = !showEmpty && !(state.loading && timeline.records.isEmpty() && timeline.pending.isEmpty()),
                         onNavigationSwipe = handleSwipe,
+                        onRenderErrorChange = { message, reload ->
+                            webRenderError = message
+                            webReloadAction = reload
+                        },
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             translationX = offset
                             translationY = -keyboard.px(this).toFloat()
@@ -594,7 +622,7 @@ private fun ChatPage(
             val band = input.measure(constraints.copy(minHeight = 0))
             if (inputBandPx != band.height) inputBandPx = band.height
             val restBand = if (growth.restCapsulePx > 0) {
-                (growth.restCapsulePx + 16.dp.roundToPx() + navBars.getBottom(this)).coerceAtMost(band.height)
+                (growth.restCapsulePx + (INPUT_BOX_VERTICAL_PADDING * 2).roundToPx() + navBars.getBottom(this)).coerceAtMost(band.height)
             } else {
                 band.height
             }
@@ -607,6 +635,42 @@ private fun ChatPage(
                 content.placeWithLayer(0, 0) { translationY = -grown.toFloat() }
                 band.place(0, constraints.maxHeight - band.height)
             }
+        }
+        // Rendered above the translating Layout so keyboard or composer growth never pushes it off-screen.
+        webRenderError?.let { message ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = MaterialTheme.shapes.medium,
+                tonalElevation = 2.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        message,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { webReloadAction() },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.chat_web_reload))
+                    }
+                }
+            }
+        }
         }
     }
     InWindowModelSheet(
@@ -628,6 +692,7 @@ private fun ChatPage(
     state.regeneratingSeq?.let { targetSeq ->
         val sheetState = rememberModalBottomSheetState()
         val sheetScope = rememberCoroutineScope()
+        var picked by remember(targetSeq) { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = viewModel::dismissRegenerate,
             sheetState = sheetState,
@@ -637,7 +702,7 @@ private fun ChatPage(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
-            val later = remember(targetSeq, state.view) { viewModel.turnsAfter(targetSeq) }
+            val later = remember(targetSeq, state.timeline.records.size, state.view) { viewModel.turnsAfter(targetSeq) }
             if (later > 0) {
                 Text(
                     pluralStringResource(R.plurals.chat_regenerate_removes, later, later),
@@ -648,6 +713,8 @@ private fun ChatPage(
             }
             LazyColumn(Modifier.navigationBarsPadding()) {
                 modelChoices(state.providers, state.recentModels, state.modelRef) { reference ->
+                    if (picked) return@modelChoices
+                    picked = true
                     viewModel.regenerate(targetSeq, reference.takeIf { it != state.modelRef })
                     sheetScope.launch { sheetState.hide() }.invokeOnCompletion { viewModel.dismissRegenerate() }
                 }
@@ -710,7 +777,7 @@ private fun InputArea(
     val saved = remember { viewModel.takeInputDraft(state.sessionId) }
     val input = rememberTextFieldState(saved.text)
     val text = input.text
-    var sheet by remember { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     // A sheet opened while typing takes the keyboard for a moment; it comes back when the sheet goes.
     var refocus by remember { mutableStateOf(false) }
     val files = remember { mutableStateListOf<PendingAttachment>().apply { addAll(saved.files) } }
@@ -724,28 +791,41 @@ private fun InputArea(
     val focusedNow by rememberUpdatedState(focused)
     DisposableEffect(Unit) {
         onDispose {
-            val kept = if (editingNow != null) beforeEdit else input.text.toString()
-            viewModel.keepInputDraft(conversation, InputDraft(kept, files.toList()))
+            if (editingNow != null) {
+                viewModel.updateEditDraft(input.text.toString())
+                viewModel.keepInputDraft(conversation, InputDraft(beforeEdit, files.toList()))
+            } else {
+                viewModel.keepInputDraft(conversation, InputDraft(input.text.toString(), files.toList()))
+            }
         }
     }
     LaunchedEffect(editing?.seq) {
         if (editing != null) {
             if (!wasEditing) beforeEdit = input.text.toString()
             wasEditing = true
-            input.setTextAndPlaceCursorAtEnd(editing.text)
+            input.setTextAndPlaceCursorAtEnd(editing.draft)
             focus.requestFocus()
         } else {
             wasEditing = false
         }
     }
+    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(sheet) {
         if (sheet == null && refocus) {
             refocus = false
             focus.requestFocus()
+            keyboard?.show()
         }
     }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let { files += viewModel.describe(it, image = true) }
+        if (uri != null && files.none { it.uri == uri }) {
+            files += viewModel.describe(uri, image = true)
+        }
+        if (refocus) {
+            refocus = false
+            focus.requestFocus()
+            keyboard?.show()
+        }
     }
     // The keyboard put away by the system (back, a swipe) takes the focus with it as it starts to
     // leave, so the input goes back to rest with the keyboard, not after it.
@@ -766,7 +846,6 @@ private fun InputArea(
     val noModelTexts = noModelTexts()
     val noModelReason = state.noModelReason
     val waiting = state.waiting
-    val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(answerFocus) {
         if (answerFocus > 0) {
             focus.requestFocus()
@@ -799,7 +878,10 @@ private fun InputArea(
         refocus = focused
         sheet = name
     }
-    val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null && !waiting)) && !state.sending
+    val canSend = (text.isNotBlank() || (files.isNotEmpty() && editing == null && !waiting)) &&
+        !state.sending &&
+        (editing == null || state.canEditMessage)
+    val noVisionNotice = stringResource(R.string.chat_no_vision)
     val submit = {
         val message = text.toString().trim()
         when {
@@ -812,6 +894,8 @@ private fun InputArea(
             }
             // With no model a new message cannot start; send leads to where one is added, and the draft stays.
             noModel != null && !state.running -> openProviders()
+            // Do not silently send queued images after switching to a text-only model.
+            state.model?.vision == false && files.any { it.image } -> viewModel.notice(noVisionNotice)
             else -> {
                 val sent = files.toList()
                 // Only what was sent is cleared: text typed or files added meanwhile stay.
@@ -907,7 +991,10 @@ private fun InputArea(
                     AttachButton(
                         enabled = !waiting && editing == null,
                         vision = state.model?.vision == true,
-                        pickImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        pickImage = {
+                            refocus = focused
+                            pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         pickFile = { openSheet("files") },
                     )
                 },
@@ -931,7 +1018,7 @@ private fun InputArea(
                                     state.modelRef?.substringAfter('/'),
                                 ).joinToString(" · ").ifEmpty { stringResource(R.string.chat_model) },
                                 trailing = Icons.Outlined.ExpandMore,
-                                enabled = !waiting,
+                                enabled = !waiting && !state.sending,
                                 // With no model to choose, a sheet would open empty: say why instead.
                                 onClick = { if (state.hasModel) openModelSheet() else noModelReason?.let { viewModel.notice(noModelTexts(it)) } },
                             )
@@ -947,7 +1034,7 @@ private fun InputArea(
                         } else {
                             RoundButton(
                                 Icons.Filled.ArrowUpward,
-                                stringResource(if (state.running && editing == null) R.string.chat_interject else R.string.chat_send),
+                                stringResource(if (state.running && !waiting && editing == null) R.string.chat_interject else R.string.chat_send),
                                 enabled = canSend,
                                 filled = true,
                                 onClick = submit,
@@ -959,7 +1046,11 @@ private fun InputArea(
         }
     }
     if (sheet == "files") {
-        FilePicker(viewModel, close = { sheet = null }) { paths ->
+        FilePicker(
+            viewModel = viewModel,
+            close = { sheet = null },
+            attachedPaths = files.mapNotNullTo(HashSet()) { it.path },
+        ) { paths ->
             paths.filter { path -> files.none { it.path == path } }.forEach { path ->
                 files += PendingAttachment(uri = null, name = path.substringAfterLast('/'), image = false, path = path)
             }
@@ -988,7 +1079,12 @@ private fun InWindowModelSheet(
     var dismissVelocity by remember { mutableFloatStateOf(0f) }
     var sheetHeight by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
-    val fling = with(LocalDensity.current) { Motion.FlingVelocity.toPx() }
+    val density = LocalDensity.current
+    val fling = with(density) { Motion.FlingVelocity.toPx() }
+    val dragThreshold = with(density) { 56.dp.toPx() }
+    val statusTopDp = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
+    val dismissLabel = stringResource(R.string.action_cancel)
+    val sheetPaneTitle = stringResource(R.string.chat_model)
     LaunchedEffect(visible) {
         if (visible) {
             dismissVelocity = 0f
@@ -997,7 +1093,7 @@ private fun InWindowModelSheet(
             val velocity = dismissVelocity
             dismissVelocity = 0f
             if (velocity != 0f) {
-                reveal.animateTo(0f, Motion.settle(), initialVelocity = velocity)
+                reveal.animateTo(0f, Motion.settleFraction(), initialVelocity = velocity)
             } else {
                 reveal.animateTo(0f, Motion.exit(Motion.MEDIUM))
             }
@@ -1006,25 +1102,78 @@ private fun InWindowModelSheet(
     }
     if (!mounted) return
     BackHandler(enabled = visible, onBack = onDismiss)
-    Box(Modifier.fillMaxSize().pointerInput(visible) {
-        if (!visible) return@pointerInput
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            // List scrolling has priority. A drag the list did not take must cancel modal taps.
-            awaitChatDragStart(down)?.change?.consume()
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(visible, sheetHeight, fling, dragThreshold) {
+                if (!visible) return@pointerInput
+                // Stationary root coordinates prevent translationY feedback oscillation while dragging.
+                // Child LazyColumn runs first on Main pass; unconsumed downward drags pull the sheet down.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
+                    if (drag.horizontalOverSlop != null) {
+                        drag.change.consume()
+                        return@awaitEachGesture
+                    }
+                    val vertical = drag.change.position.y - down.position.y
+                    val visibleBottom = size.height - keyboard.hiddenTop
+                    val sheetTop = visibleBottom - sheetHeight
+                    if (sheetHeight <= 0 || down.position.y < sheetTop || vertical <= 0f) {
+                        drag.change.consume()
+                        return@awaitEachGesture
+                    }
+                    drag.change.consume()
+                    val origin = reveal.value
+                    var displacement = vertical
+                    scope.launch {
+                        reveal.snapTo((origin - displacement / sheetHeight.toFloat()).coerceIn(0f, 1f))
+                    }
+                    val tracker = VelocityTracker()
+                    tracker.addPosition(down.uptimeMillis, down.position)
+                    tracker.addPosition(drag.change.uptimeMillis, drag.change.position)
+                    val finished = verticalDrag(drag.change.id) { change ->
+                        tracker.addPosition(change.uptimeMillis, change.position)
+                        displacement += change.positionChange().y
+                        change.consume()
+                        scope.launch {
+                            reveal.snapTo((origin - displacement / sheetHeight.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                    val vy = if (finished) tracker.calculateVelocity().y else 0f
+                    val revealVelocity = -vy / sheetHeight.toFloat()
+                    if (finished && (vy >= fling || displacement >= dragThreshold || reveal.value < 2f / 3f)) {
+                        dismissVelocity = revealVelocity
+                        onDismiss()
+                    } else {
+                        scope.launch {
+                            reveal.animateTo(1f, Motion.settleFraction(), initialVelocity = revealVelocity)
+                        }
+                    }
+                }
+            },
+    ) {
+        val keyboardDp = with(density) { keyboard.hiddenTop.toDp() }
+        val maxListHeight = (maxHeight - statusTopDp - keyboardDp - 96.dp).coerceIn(140.dp, 360.dp)
+        val scrimClick = if (visible) {
+            Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = dismissLabel,
+                    onClick = onDismiss,
+                )
+                .semantics { contentDescription = dismissLabel }
+        } else {
+            Modifier
         }
-    }) {
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = reveal.value }
                 .background(Color.Black.copy(alpha = 0.32f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = visible,
-                    onClick = onDismiss,
-                ),
+                .then(scrimClick),
         )
         Surface(
             modifier = Modifier
@@ -1034,42 +1183,17 @@ private fun InWindowModelSheet(
                 .graphicsLayer {
                     translationY = (1f - reveal.value) * size.height - keyboard.px(this).toFloat()
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
+                .pointerInput(Unit) { detectTapGestures {} }
+                .semantics {
+                    paneTitle = sheetPaneTitle
+                    dismiss { onDismiss(); true }
+                },
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 1.dp,
         ) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-                // The handle pulls the sheet down; let go far or fast enough and it closes.
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            state = rememberDraggableState { delta ->
-                                if (sheetHeight > 0) {
-                                    scope.launch {
-                                        reveal.snapTo((reveal.value - delta / sheetHeight.toFloat()).coerceIn(0f, 1f))
-                                    }
-                                }
-                            },
-                            orientation = Orientation.Vertical,
-                            enabled = visible,
-                            onDragStopped = { velocity ->
-                                val revealVelocity = if (sheetHeight > 0) -velocity / sheetHeight.toFloat() else 0f
-                                if (velocity >= fling || reveal.value < 2f / 3f) {
-                                    dismissVelocity = revealVelocity
-                                    onDismiss()
-                                } else {
-                                    scope.launch { reveal.animateTo(1f, Motion.settle(), initialVelocity = revealVelocity) }
-                                }
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     BottomSheetDefaults.DragHandle()
                 }
                 val recent = state.recentModels
@@ -1077,7 +1201,7 @@ private fun InWindowModelSheet(
                     viewModel.chooseModel(reference)
                     onDismiss()
                 }
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                LazyColumn(Modifier.heightIn(max = maxListHeight)) {
                     if (state.agents.size > 1 || (state.sessionId != null && state.agent == null && state.agents.isNotEmpty())) {
                         item { SheetHeader(stringResource(R.string.chat_agent)) }
                         item {
@@ -1332,9 +1456,11 @@ private class KeyboardLift(
     private val navigation: WindowInsets,
     initial: Float,
     private val jumpThresholdPx: Float,
+    initialVisible: Boolean,
 ) {
     val eased = Animatable(initial)
     var sawSystemAnimation = false
+    var imeVisible by mutableStateOf(initialVisible)
 
     /**
      * The conversation's top that the lift hides, for the page to clear: raised as soon as a
@@ -1343,9 +1469,13 @@ private class KeyboardLift(
      */
     var hiddenTop by mutableIntStateOf(initial.roundToInt())
 
-    fun raw(density: Density): Int = (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+    fun raw(density: Density): Int =
+        if (!imeVisible && !animating(density)) 0
+        else (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
 
-    fun targetRaw(density: Density): Int = (target.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+    fun targetRaw(density: Density): Int =
+        if (!imeVisible && !animating(density)) 0
+        else (target.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
 
     fun animating(density: Density): Boolean = target.getBottom(density) != ime.getBottom(density)
 
@@ -1364,13 +1494,25 @@ private class KeyboardLift(
 @OptIn(ExperimentalLayoutApi::class)
 private fun rememberKeyboardLift(): KeyboardLift {
     val density = LocalDensity.current
+    val view = LocalView.current
+    val orientation = LocalConfiguration.current.orientation
     val ime = WindowInsets.ime
     val animationTarget = WindowInsets.imeAnimationTarget
     val navigation = WindowInsets.navigationBars
+    val imeVisible = WindowInsets.isImeVisible
     val jumpThresholdPx = with(density) { KEYBOARD_JUMP_THRESHOLD.toPx() }
     val lift = remember(ime, animationTarget, navigation, density, jumpThresholdPx) {
-        val now = Snapshot.withoutReadObservation { (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0) }
-        KeyboardLift(ime, animationTarget, navigation, now.toFloat(), jumpThresholdPx)
+        val now = Snapshot.withoutReadObservation {
+            if (!imeVisible) 0 else (ime.getBottom(density) - navigation.getBottom(density)).coerceAtLeast(0)
+        }
+        KeyboardLift(ime, animationTarget, navigation, now.toFloat(), jumpThresholdPx, imeVisible)
+    }
+    lift.imeVisible = imeVisible
+    // Re-sync WindowInsets on orientation changes so stale IME insets from landscape never linger.
+    LaunchedEffect(orientation) {
+        view.requestApplyInsets()
+        delay(120)
+        view.requestApplyInsets()
     }
     val instant = animationsOff()
     LaunchedEffect(lift, density, instant, jumpThresholdPx) {
@@ -1411,11 +1553,17 @@ private fun rememberKeyboardLift(): KeyboardLift {
                         lift.eased.snapTo(raw.toFloat())
                         lift.hiddenTop = raw
                     }
+                    else -> {
+                        // Minor height adjustment (e.g. suggestion strip toggle) while fallback ease is running.
+                        lift.hiddenTop = max(lift.hiddenTop, raw)
+                    }
                 }
             }
     }
     return lift
 }
+
+private val INPUT_BOX_VERTICAL_PADDING = 8.dp
 
 /** Moves the content up with the keyboard without laying it out again. */
 private fun Modifier.liftedBy(lift: KeyboardLift): Modifier = graphicsLayer { translationY = -lift.px(this).toFloat() }
@@ -1431,7 +1579,7 @@ private fun Modifier.keyboardPadding(lift: KeyboardLift): Modifier = layout { me
 @Composable
 private fun InputBox(modifier: Modifier = Modifier, inset: Boolean = true, content: @Composable () -> Unit) {
     Box(
-        (if (inset) Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth() else Modifier)
+        (if (inset) Modifier.padding(horizontal = 12.dp, vertical = INPUT_BOX_VERTICAL_PADDING).fillMaxWidth() else Modifier)
             .inputFrame()
             .then(modifier),
     ) { content() }
@@ -1480,7 +1628,7 @@ private fun Pill(
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leading?.let { Icon(it, null, Modifier.size(16.dp).padding(end = 2.dp), tint = content) }
+        leading?.let { Icon(it, null, Modifier.padding(end = 2.dp).size(16.dp), tint = content) }
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
@@ -1514,7 +1662,7 @@ private fun RoundButton(
             .size(InputButtonSize)
             .clip(CircleShape)
             .controlFill(background, filled && enabled, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, description, Modifier.size(20.dp), tint = tint) }
 }
@@ -1540,6 +1688,13 @@ private fun Drawer(
     var renaming by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SessionSummary?>(null) }
+    // Clear transient drawer states on hide so a hidden drawer never leaks an active BackHandler.
+    LaunchedEffect(visible) {
+        if (!visible) {
+            renaming = null
+            revealed = null
+        }
+    }
     val (automated, manual) = remember(sessions) { ChatViewModel.partitionSessions(sessions) }
     val groups = remember(manual) { groupByDay(manual) }
     val anyBreathing = remember(sessions) { sessions.any { it.state in BreathingStates } }
@@ -1831,6 +1986,7 @@ private fun SwipeSessionRow(
                 .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
                 .clickable(onClick = open)
                 .semantics {
+                    this.selected = selected
                     customActions = buildList {
                         add(CustomAccessibilityAction(renameLabel) { rename(); true })
                         if (canCompact) add(CustomAccessibilityAction(compactLabel) { compact(); true })
@@ -1858,8 +2014,8 @@ private fun groupByDay(sessions: List<SessionSummary>): List<Pair<Int, List<Sess
     val today = LocalDate.now(zone)
     return sessions.groupBy { session ->
         val day = Instant.ofEpochMilli(session.updatedMs).atZone(zone).toLocalDate()
-        when (ChronoUnit.DAYS.between(day, today)) {
-            0L -> R.string.group_today
+        when (val days = ChronoUnit.DAYS.between(day, today)) {
+            in Long.MIN_VALUE..0L -> R.string.group_today
             1L -> R.string.group_yesterday
             in 2L..6L -> R.string.group_week
             else -> R.string.group_earlier

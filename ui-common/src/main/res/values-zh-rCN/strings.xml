@@ -1,19 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="about_abi">ABI</string>
-    <string name="about_android_support">支持 Android 13-17</string>
-    <string name="about_licenses">开源许可</string>
-    <string name="settings_support">支持开发者</string>
-    <string name="about_repository">代码仓库</string>
     <string name="about_third_party_notices">第三方声明</string>
+    <string name="action_back">返回</string>
     <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
     <string name="action_confirm">确认</string>
     <string name="action_copy">复制</string>
     <string name="action_export_diagnostics">导出诊断信息</string>
+    <string name="diagnostics_exported">已导出诊断信息</string>
     <string name="action_retry">重试</string>
     <string name="action_save">保存</string>
     <string name="data_reset_runtime_data">重置后台数据</string>
-    <string name="dialog_reset_runtime_body">将停止所有正在运行的任务，清空任务历史、自动化和后台缓存。</string>
+    <string name="dialog_reset_runtime_body">将停止所有正在运行的后台任务，清空任务记录、自动化和运行缓存。对话记录和服务商配置会保留。</string>
     <string name="dialog_reset_runtime_title">重置后台数据？</string>
     <string name="licenses_empty">暂无第三方许可</string>
     <string name="licenses_title">开源许可</string>
@@ -26,7 +24,6 @@
     <string name="reason_runtime_unavailable">运行时不可用。</string>
     <string name="reason_store_unavailable">运行时数据不可用。</string>
     <string name="reason_user_consent_required">请先开始屏幕捕获以允许此请求。</string>
-    <string name="settings_about">关于</string>
     <string name="state_error">错误</string>
     <string name="state_loading">加载中</string>
     <string name="reason_backend_not_connected">root 后端没有运行。请在 root 管理器中确认 HarnessGeek 模块已启用，然后重启手机。</string>

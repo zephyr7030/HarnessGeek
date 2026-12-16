@@ -18,17 +18,22 @@ internal class SkillImporter(
     private val connection: DaemonConnection,
     private val reader: AttachmentReader,
 ) {
-    suspend fun install(uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun install(uri: Uri): String? = withContext(Dispatchers.IO) {
         val prepared = reader.read(reader.describe(uri, image = false))
         val ticket = connection.call("skills.import.begin").text("id")
             ?: throw IOException("The skill upload id is missing")
         try {
             val bytes = ByteArrayInputStream(prepared.bytes)
-            if (prepared.name.endsWith(".zip", ignoreCase = true)) {
+            val isZip = prepared.name.endsWith(".zip", ignoreCase = true) || hasZipMagic(prepared.bytes)
+            if (isZip) {
                 ZipInputStream(bytes).use { archive ->
                     var entry = archive.nextEntry
                     while (entry != null) {
-                        if (!entry.isDirectory) upload(ticket, entry.name, archive)
+                        if (!entry.isDirectory) {
+                            normalizeArchivePath(entry.name)?.let { normalized ->
+                                upload(ticket, normalized, archive)
+                            }
+                        }
                         archive.closeEntry()
                         entry = archive.nextEntry
                     }
@@ -36,7 +41,7 @@ internal class SkillImporter(
             } else {
                 upload(ticket, "SKILL.md", bytes)
             }
-            connection.call("skills.import.finish", buildJsonObject { put("id", ticket) })
+            connection.call("skills.import.finish", buildJsonObject { put("id", ticket) }).text("name")
         } catch (failure: Exception) {
             withContext(NonCancellable) {
                 try {
@@ -49,6 +54,21 @@ internal class SkillImporter(
             }
             throw failure
         }
+    }
+
+    private fun hasZipMagic(bytes: ByteArray): Boolean =
+        bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() &&
+            bytes[2] == 0x03.toByte() &&
+            bytes[3] == 0x04.toByte()
+
+    private fun normalizeArchivePath(raw: String): String? {
+        val clean = raw.replace('\\', '/').trimStart('/').removePrefix("./")
+        val segments = clean.split('/').filter { it.isNotEmpty() && it != "." }
+        if (segments.isEmpty()) return null
+        if (segments.first() == "__MACOSX" || segments.last() == ".DS_Store") return null
+        return segments.joinToString("/")
     }
 
     private suspend fun upload(ticket: String, path: String, input: InputStream) {

@@ -55,13 +55,19 @@ internal class ChatDrawerState(private val scope: CoroutineScope) {
         private set
     var showing by mutableStateOf(false)
         private set
+    /** True while the drawer is open, opening, or being dragged; false the instant a close starts. */
+    var interactive by mutableStateOf(false)
+        private set
     private var animation: Job? = null
     private var pageDragging = false
 
     fun dragTo(fraction: Float) {
         animation?.cancel()
         reveal = fraction.coerceIn(0f, 1f)
-        if (reveal > 0f) showing = true
+        if (reveal > 0f) {
+            showing = true
+            interactive = true
+        }
     }
 
     /** Opens or closes from where the drawer is, carrying on from [velocity] (reveal per second). */
@@ -69,17 +75,20 @@ internal class ChatDrawerState(private val scope: CoroutineScope) {
         animation?.cancel()
         pageDragging = false
         if (open) showing = true
+        interactive = open
         return scope.launch {
             val target = if (open) 1f else 0f
             if (reveal != target) {
                 val spec = when {
-                    velocity != 0f -> Motion.settle()
+                    velocity != 0f -> Motion.settleFraction()
                     open -> Motion.enter<Float>(Motion.MEDIUM)
                     else -> Motion.exit<Float>(Motion.MEDIUM)
                 }
                 animate(reveal, target, velocity, spec) { value, _ -> reveal = value }
             }
+            reveal = target
             showing = open
+            interactive = open
         }.also { animation = it }
     }
 
@@ -104,6 +113,7 @@ internal class ChatDrawerState(private val scope: CoroutineScope) {
         pageDragging = false
         reveal = 0f
         showing = false
+        interactive = false
     }
 }
 
@@ -122,29 +132,20 @@ internal fun ChatDrawerHost(
     val sheetFocus = remember { FocusRequester() }
     val closeDescription = stringResource(R.string.chat_close_history)
     val paneDescription = stringResource(R.string.chat_history)
-    LaunchedEffect(state.showing) {
-        if (state.showing) {
+    LaunchedEffect(state.interactive) {
+        if (state.interactive) {
             focusManager.clearFocus(force = true)
             sheetFocus.requestFocus()
-        } else {
-            focusManager.clearFocus(force = true)
         }
     }
-    PredictiveBackHandler(enabled = state.showing) { events ->
-        val initialReveal = state.reveal
-        try {
-            events.collect { state.dragTo(initialReveal * (1f - it.progress)) }
-            state.settle(false)
-        } catch (cancelled: CancellationException) {
-            state.settle(true)
-            throw cancelled
-        }
-    }
+    // Placed on the stationary outer Box (never on the translating ModalDrawerSheet) so
+    // change.position / VelocityTracker stay in fixed window coordinates without feedback oscillation.
+    // Child SwipeSessionRow runs first on PointerEventPass.Main and consumes left swipes when revealed.
     val closeSwipe = Modifier.pointerInput(state, widthPx, threshold, fling) {
         if (widthPx <= 0f) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (!state.showing) return@awaitEachGesture
+            if (!state.interactive) return@awaitEachGesture
             val drag = awaitChatDragStart(down) ?: return@awaitEachGesture
             var displacement = drag.horizontalOverSlop ?: return@awaitEachGesture
             if (displacement >= 0f) return@awaitEachGesture
@@ -166,22 +167,32 @@ internal fun ChatDrawerHost(
             state.settle(!finished || !close.completes(threshold, fling), -close.velocity / widthPx)
         }
     }
-    Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = AbsoluteAlignment.TopLeft) {
+    Box(
+        Modifier.fillMaxSize().clipToBounds().then(closeSwipe),
+        contentAlignment = AbsoluteAlignment.TopLeft,
+    ) {
         Box(Modifier.fillMaxSize().semantics {
-            if (state.showing) hideFromAccessibility()
+            if (state.interactive) hideFromAccessibility()
         }) { content() }
         if (state.showing) {
-            Box(
-                Modifier.matchParentSize()
-                    .graphicsLayer { alpha = state.reveal }
-                    .background(DrawerDefaults.scrimColor)
-                    .then(closeSwipe)
+            // Once a close animation begins (interactive == false), stop blocking touches on the
+            // chat page underneath so users can interact immediately without waiting for the tail.
+            val scrimInteraction = if (state.interactive) {
+                Modifier
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
                     ) { state.settle(false) }
-                    .semantics { contentDescription = closeDescription },
+                    .semantics { contentDescription = closeDescription }
+            } else {
+                Modifier
+            }
+            Box(
+                Modifier.matchParentSize()
+                    .graphicsLayer { alpha = state.reveal }
+                    .background(DrawerDefaults.scrimColor)
+                    .then(scrimInteraction),
             )
         }
         // Composed while closed too, so a swipe shows the list on its first frame; the caller's
@@ -191,7 +202,6 @@ internal fun ChatDrawerHost(
                 .graphicsLayer { translationX = (state.reveal - 1f) * widthPx }
                 .width(width)
                 .fillMaxHeight()
-                .then(closeSwipe)
                 .focusRequester(sheetFocus)
                 .focusable(enabled = state.showing)
                 .semantics {
@@ -203,5 +213,16 @@ internal fun ChatDrawerHost(
                     }
                 },
         ) { drawer() }
+    }
+    // Registered after content() so an open drawer always takes Back priority over in-page editors.
+    PredictiveBackHandler(enabled = state.interactive) { events ->
+        val initialReveal = state.reveal
+        try {
+            events.collect { state.dragTo(initialReveal * (1f - it.progress)) }
+            state.settle(false)
+        } catch (cancelled: CancellationException) {
+            if (state.interactive) state.settle(true)
+            throw cancelled
+        }
     }
 }

@@ -1,6 +1,17 @@
 package com.harnessgeek.app
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.key
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -76,9 +88,12 @@ import android.content.Intent
 import java.io.IOException
 import android.net.Uri
 import androidx.annotation.StringRes
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.harnessgeek.ui.product.about.ProductInfo
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
@@ -107,8 +122,15 @@ data class SettingsState(
     val providers: List<ProviderInfo> = emptyList(),
     val agents: List<AgentInfo> = emptyList(),
     val skills: List<SkillInfo> = emptyList(),
+    val agentProblems: List<String> = emptyList(),
+    val skillProblems: List<String> = emptyList(),
     /** `storage.usage`: bytes and files of each kind HarnessGeek keeps. */
     val storage: JsonObject? = null,
+    val storageError: String? = null,
+    val clearingStorage: String? = null,
+    val loaded: Boolean = false,
+    val loading: Boolean = false,
+    val loadError: String? = null,
 ) {
     val defaultThinkingEnabled: Boolean get() = defaults?.bool("model_thinking_enabled") ?: true
 }
@@ -132,10 +154,30 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
     private val mutableMessages = Channel<String>(Channel.BUFFERED)
     val messages: Flow<String> = mutableMessages.receiveAsFlow()
 
+    /**
+     * Settings and providers are each written whole, so writes go one at a time, each computed
+     * from what the one before it saved: two quick changes cannot overwrite each other.
+     */
+    private val writes = Mutex()
+
+    init {
+        viewModelScope.launch {
+            connection.generation.collect { generation ->
+                if (generation > 0L) load()
+            }
+        }
+    }
+
+    fun ensureLoaded() {
+        val current = state.value
+        if (!current.loaded && !current.loading) load()
+    }
+
     fun load() {
         viewModelScope.launch {
             writes.withLock {
-                attempt {
+                mutableState.update { it.copy(loading = true, loadError = null) }
+                try {
                     val settings = connection.call("settings.get")
                     val providers = connection.call("providers.get")
                     val agents = connection.call("agents.list")
@@ -146,8 +188,21 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                         providers = ChatViewModel.parseProviders(providers),
                         agents = ChatViewModel.parseAgents(agents),
                         skills = parseSkills(skills),
+                        agentProblems = parseProblems(agents),
+                        skillProblems = parseProblems(skills),
                         storage = state.value.storage,
+                        storageError = state.value.storageError,
+                        loaded = true,
+                        loading = false,
+                        loadError = null,
                     )
+                } catch (cancelled: CancellationException) {
+                    mutableState.update { it.copy(loading = false) }
+                    throw cancelled
+                } catch (failure: Exception) {
+                    val message = failureText(failure)
+                    mutableState.update { it.copy(loading = false, loadError = message) }
+                    mutableMessages.trySend(message)
                 }
             }
         }
@@ -193,15 +248,16 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         }
     }
 
-    internal fun importSkill(reader: AttachmentReader, uri: Uri) {
+    internal fun importSkill(reader: AttachmentReader, uri: Uri, importedMessage: (String) -> String = { it }) {
         if (importingSkill) return
         importingSkill = true
         viewModelScope.launch {
             try {
                 writes.withLock {
                     attempt {
-                        SkillImporter(connection, reader).install(uri)
+                        val name = SkillImporter(connection, reader).install(uri)
                         reloadCatalog()
+                        name?.takeIf(String::isNotBlank)?.let { mutableMessages.trySend(importedMessage(it)) }
                     }
                 }
             } finally {
@@ -211,10 +267,27 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
     }
 
     private suspend fun reloadCatalog() {
-        val agents = ChatViewModel.parseAgents(connection.call("agents.list"))
-        val skills = parseSkills(connection.call("skills.list"))
-        mutableState.update { it.copy(agents = agents, skills = skills) }
+        val agentsReply = connection.call("agents.list")
+        val skillsReply = connection.call("skills.list")
+        val agents = ChatViewModel.parseAgents(agentsReply)
+        val skills = parseSkills(skillsReply)
+        mutableState.update {
+            it.copy(
+                agents = agents,
+                skills = skills,
+                agentProblems = parseProblems(agentsReply),
+                skillProblems = parseProblems(skillsReply),
+            )
+        }
     }
+
+    private fun parseProblems(reply: JsonObject): List<String> =
+        (reply["problems"] as? JsonArray).orEmpty().mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val path = obj.text("path")
+            val message = obj.text("message") ?: obj.text("error")
+            listOfNotNull(path, message).joinToString(": ").ifEmpty { null }
+        }
 
     private fun parseSkills(reply: JsonObject): List<SkillInfo> =
         (reply["skills"] as? JsonArray).orEmpty().mapNotNull { element ->
@@ -229,21 +302,34 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
 
     fun loadStorage() {
         viewModelScope.launch {
-            attempt {
+            mutableState.update { it.copy(storageError = null) }
+            try {
                 val usage = connection.call("storage.usage")
-                mutableState.update { it.copy(storage = usage) }
+                mutableState.update { it.copy(storage = usage, storageError = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                val message = failureText(failure)
+                mutableState.update { it.copy(storageError = message) }
+                mutableMessages.trySend(message)
             }
         }
     }
 
     /** Clears one kind; [report] gets the bytes removed and the running conversations skipped. */
     fun clearStorage(kind: String, report: (Long, Int) -> String) {
+        if (state.value.clearingStorage != null) return
+        mutableState.update { it.copy(clearingStorage = kind) }
         viewModelScope.launch {
-            attempt {
-                val result = connection.call("storage.clear", buildJsonObject { put("kind", kind) })
-                val removed = result.obj("removed")?.long("bytes") ?: 0
-                mutableMessages.trySend(report(removed, result.long("skipped_running")?.toInt() ?: 0))
-                mutableState.update { it.copy(storage = connection.call("storage.usage")) }
+            try {
+                attempt {
+                    val result = connection.call("storage.clear", buildJsonObject { put("kind", kind) })
+                    val removed = result.obj("removed")?.long("bytes") ?: 0
+                    mutableMessages.trySend(report(removed, result.long("skipped_running")?.toInt() ?: 0))
+                    mutableState.update { it.copy(storage = connection.call("storage.usage"), storageError = null) }
+                }
+            } finally {
+                mutableState.update { it.copy(clearingStorage = null) }
             }
         }
     }
@@ -295,25 +381,25 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
         }
     }
 
-    /**
-     * Settings and providers are each written whole, so writes go one at a time, each computed
-     * from what the one before it saved: two quick changes cannot overwrite each other.
-     */
-    private val writes = Mutex()
-
     /** Writes the whole settings object with [changes] applied; `null` clears a field. */
-    fun saveSettings(changes: Map<String, JsonElement>, done: () -> Unit = {}) = updateSettings({ changes }, done)
+    fun saveSettings(changes: Map<String, JsonElement>, done: (Boolean) -> Unit = {}) = updateSettings({ changes }, done)
 
-    private fun updateSettings(change: (JsonObject) -> Map<String, JsonElement>, done: () -> Unit) {
+    private fun updateSettings(change: (JsonObject) -> Map<String, JsonElement>, done: (Boolean) -> Unit) {
         viewModelScope.launch {
             writes.withLock {
-                val current = state.value.settings ?: return@withLock
+                val current = state.value.settings
+                if (current == null) {
+                    done(false)
+                    return@withLock
+                }
                 val next = JsonObject(current + change(current))
+                var ok = false
                 attempt {
                     connection.call("settings.set", buildJsonObject { put("settings", next) })
                     mutableState.update { it.copy(settings = next) }
-                    done()
+                    ok = true
                 }
+                done(ok)
             }
         }
     }
@@ -323,22 +409,35 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
             val disabled = current.strings("disabled_skills").toMutableSet()
             if (enabled) disabled -= name else disabled += name
             mapOf("disabled_skills" to buildJsonArray { disabled.sorted().forEach { add(JsonPrimitive(it)) } })
-        }) {
-            mutableState.update { state -> state.copy(skills = state.skills.map { if (it.name == name) it.copy(enabled = enabled) else it }) }
+        }) { saved ->
+            if (saved) {
+                mutableState.update { state -> state.copy(skills = state.skills.map { if (it.name == name) it.copy(enabled = enabled) else it }) }
+            }
         }
     }
 
-    /** Replaces provider [index] (or appends at -1, or removes when [draft] is null) and saves all. */
-    fun saveProvider(index: Int, draft: ProviderDraft?, done: () -> Unit) = viewModelScope.launch {
+    /** Replaces provider [originalName] (or appends when null, or removes when [draft] is null) and saves all. */
+    fun saveProvider(originalName: String?, draft: ProviderDraft?, done: (Boolean) -> Unit) = viewModelScope.launch {
         writes.withLock {
-            val current = state.value.providers
-            val drafts = current.map { ProviderDraft(it.name, it.name, it.protocol, it.baseUrl, "", it.apiKeySet, it.models) }.toMutableList()
-            when {
-                draft == null -> drafts.removeAt(index)
-                index < 0 -> drafts += draft
-                else -> drafts[index] = draft
+            if (!state.value.loaded) {
+                mutableMessages.trySend(state.value.loadError ?: "Settings not loaded")
+                done(false)
+                return@withLock
             }
+            var ok = false
             attempt {
+                val current = state.value.providers
+                val drafts = current.map { ProviderDraft(it.name, it.name, it.protocol, it.baseUrl, "", it.apiKeySet, it.models) }.toMutableList()
+                val existingIndex = originalName?.let { target -> drafts.indexOfFirst { it.original == target } } ?: -1
+                when {
+                    draft == null -> {
+                        if (existingIndex < 0) throw IllegalStateException("Provider not found")
+                        drafts.removeAt(existingIndex)
+                    }
+                    originalName == null -> drafts += draft
+                    existingIndex >= 0 -> drafts[existingIndex] = draft
+                    else -> throw IllegalStateException("Provider not found")
+                }
                 connection.call(
                     "providers.set",
                     buildJsonObject {
@@ -378,9 +477,25 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
                         )
                     },
                 )
-                mutableState.update { it.copy(providers = ChatViewModel.parseProviders(connection.call("providers.get"))) }
-                done()
+                ok = true
+                // Refresh both providers and settings because providers.set may repair default_model.
+                try {
+                    val reloadedProviders = ChatViewModel.parseProviders(connection.call("providers.get"))
+                    val reloadedSettings = connection.call("settings.get")
+                    mutableState.update {
+                        it.copy(
+                            providers = reloadedProviders,
+                            settings = reloadedSettings["settings"] as? JsonObject ?: it.settings,
+                            defaults = reloadedSettings["defaults"] as? JsonObject ?: it.defaults,
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Save succeeded; next load will reconcile if refresh failed transiently.
+                }
             }
+            done(ok)
         }
     }
 
@@ -397,7 +512,7 @@ class SettingsViewModel(private val connection: DaemonConnection) : ViewModel() 
 
 /** The pages under settings (ui.md §4). */
 enum class SettingsPage {
-    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, About, Licenses,
+    Providers, DefaultModel, SummaryModel, Agents, Skills, Context, Run, Storage, Licenses,
 }
 
 /**
@@ -466,6 +581,8 @@ private fun Entry(title: String, supporting: String? = null, onClick: () -> Unit
     )
 }
 
+private val STORAGE_KINDS = listOf("screenshots", "attachments", "conversations", "runtime_cache")
+
 @Composable
 fun SettingsHome(
     viewModel: SettingsViewModel,
@@ -475,54 +592,134 @@ fun SettingsHome(
     checkUpdate: () -> Unit,
     open: (SettingsPage) -> Unit,
     back: () -> Unit,
+    maintenanceActions: @Composable () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.load() }
+    LaunchedEffect(Unit) {
+        viewModel.load()
+        viewModel.loadStorage()
+    }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
     val context = LocalContext.current
     val browse = { url: String ->
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
     val notSet = stringResource(R.string.settings_not_set)
     val userSkillsEnabled = state.skills.count { !it.builtin && it.enabled }
-    val skillsSummary = if (userSkillsEnabled > 0) {
-        stringResource(R.string.settings_skills_count, userSkillsEnabled)
-    } else {
-        stringResource(R.string.settings_system_skills)
+    val skillsSummary = when {
+        !state.loaded -> null
+        userSkillsEnabled > 0 -> stringResource(R.string.settings_skills_count, userSkillsEnabled)
+        state.skills.any { it.builtin } -> stringResource(R.string.settings_skills_builtin_only)
+        else -> stringResource(R.string.settings_skills_none)
+    }
+    val systemNotificationsOn = remember(context, resumeTick) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
+            (manager?.areNotificationsEnabled() != false) &&
+            manager?.getNotificationChannel(SessionNotifications.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+    val notificationsChecked = systemNotificationsOn && (state.settings?.bool("notifications") ?: true)
+    val openNotificationSettings = {
+        runCatching {
+            context.startActivity(
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName),
+            )
+        }
+    }
+    val storageTotalBytes = state.storage?.let { usage ->
+        STORAGE_KINDS.sumOf { usage.obj(it)?.long("bytes") ?: 0L }
+    }
+    val storageSummary = when {
+        storageTotalBytes != null -> stringResource(R.string.settings_storage_used, Formatter.formatShortFileSize(context, storageTotalBytes))
+        state.storageError != null -> stringResource(R.string.settings_storage_error)
+        else -> stringResource(R.string.settings_storage_calculating)
+    }
+    val repositoryUrl = remember { ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO) }
+    val packageInfo = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0) }
+    val versionCode = packageInfo.longVersionCode
+    val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifEmpty { "unknown" }
+    val versionDetail = stringResource(R.string.settings_version_detail, versionName, versionCode, abi)
+    val copyVersion: () -> Unit = {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val text = "HarnessGeek $versionName ($versionCode) · Android ${Build.VERSION.RELEASE} · $abi"
+        clipboard?.setPrimaryClip(ClipData.newPlainText("version", text))
     }
     Page(stringResource(R.string.settings_title), back, viewModel) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Group(R.string.settings_group_models, divider = false)
-            Entry(stringResource(R.string.settings_providers), state.providers.joinToString { it.name }.ifEmpty { notSet }) { open(SettingsPage.Providers) }
-            Entry(stringResource(R.string.settings_default_model), state.settings?.text("default_model") ?: stringResource(R.string.settings_default_model_unset)) {
+            Entry(stringResource(R.string.settings_providers), state.providers.joinToString(" · ") { it.name }.ifEmpty { notSet }) {
+                open(SettingsPage.Providers)
+            }
+            Entry(
+                stringResource(R.string.settings_default_model),
+                state.settings?.text("default_model") ?: stringResource(R.string.settings_default_model_unset),
+            ) {
                 open(SettingsPage.DefaultModel)
             }
             // No summary model entry: summaries use the conversation's own model (owner, 2026-12-02).
             // The SummaryModel page stays for when it returns.
+
             Group(R.string.settings_group_agents)
-            Entry(stringResource(R.string.settings_agents), state.agents.joinToString { it.name }) { open(SettingsPage.Agents) }
+            Entry(stringResource(R.string.settings_agents), state.agents.joinToString(" · ") { it.name }.ifEmpty { null }) {
+                open(SettingsPage.Agents)
+            }
             Entry(stringResource(R.string.settings_skills), skillsSummary) { open(SettingsPage.Skills) }
-            Group(R.string.settings_group_context)
-            Entry(stringResource(R.string.settings_context)) { open(SettingsPage.Context) }
-            Group(R.string.settings_group_run)
-            Entry(stringResource(R.string.settings_run)) { open(SettingsPage.Run) }
+
+            Group(R.string.settings_group_behavior)
+            Entry(stringResource(R.string.settings_context), stringResource(R.string.settings_context_summary)) {
+                open(SettingsPage.Context)
+            }
+            Entry(stringResource(R.string.settings_run), stringResource(R.string.settings_run_summary)) {
+                open(SettingsPage.Run)
+            }
             ListItem(
                 headlineContent = { Text(stringResource(R.string.settings_notifications)) },
+                supportingContent = {
+                    if (!systemNotificationsOn) {
+                        Text(stringResource(R.string.settings_notifications_disabled_system), color = MaterialTheme.colorScheme.error)
+                    } else {
+                        Text(stringResource(R.string.settings_notifications_summary))
+                    }
+                },
                 trailingContent = {
                     Switch(
-                        checked = state.settings?.bool("notifications") ?: true,
+                        checked = notificationsChecked,
+                        enabled = state.settings != null && systemNotificationsOn,
+                        onCheckedChange = null,
+                    )
+                },
+                modifier = if (!systemNotificationsOn) {
+                    Modifier.clickable { openNotificationSettings() }
+                } else {
+                    Modifier.toggleable(
+                        value = notificationsChecked,
                         enabled = state.settings != null,
-                        onCheckedChange = { viewModel.saveSettings(mapOf("notifications" to JsonPrimitive(it))) },
+                        role = Role.Switch,
+                        onValueChange = { viewModel.saveSettings(mapOf("notifications" to JsonPrimitive(it))) },
                     )
                 },
             )
+
+            Group(R.string.settings_group_data)
+            Entry(stringResource(R.string.settings_storage), storageSummary) { open(SettingsPage.Storage) }
+            maintenanceActions()
+
             Group(R.string.settings_group_about)
-            Entry(stringResource(R.string.settings_version), versionName) { open(SettingsPage.About) }
             if (update?.supported == true) UpdateEntry(update, installUpdate, checkUpdate, browse)
-            Entry(stringResource(R.string.settings_licenses)) { open(SettingsPage.Licenses) }
-            Entry(stringResource(R.string.settings_homepage), "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}") {
-                browse("https://github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}")
+            Entry(stringResource(R.string.settings_licenses), stringResource(R.string.settings_licenses_summary)) {
+                open(SettingsPage.Licenses)
             }
-            Entry(stringResource(R.string.settings_support), stringResource(R.string.settings_support_detail)) { browse("https://ko-fi.com/zephyr7030") }
+            if (repositoryUrl != null) {
+                Entry(stringResource(R.string.settings_homepage), "github.com/${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}") {
+                    browse(repositoryUrl)
+                }
+            }
+            Entry(stringResource(R.string.settings_support), stringResource(R.string.settings_support_detail)) {
+                browse("https://ko-fi.com/zephyr7030")
+            }
+            Entry(stringResource(R.string.settings_version), versionDetail, onClick = copyVersion)
             Spacer(Modifier.padding(16.dp))
         }
     }
@@ -589,21 +786,38 @@ private fun UpdateEntry(update: UpdateStatus, install: (now: Boolean) -> Unit, c
 }
 
 @Composable
-fun ProvidersPage(viewModel: SettingsViewModel, edit: (Int) -> Unit, back: () -> Unit) {
+fun ProvidersPage(viewModel: SettingsViewModel, edit: (String?) -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
     Page(
         stringResource(R.string.settings_providers),
         back,
         viewModel,
-        actions = { IconButton(onClick = { edit(-1) }) { Icon(Icons.Outlined.Add, stringResource(R.string.settings_provider_add)) } },
+        actions = {
+            IconButton(onClick = { edit(null) }, enabled = state.loaded) {
+                Icon(Icons.Outlined.Add, stringResource(R.string.settings_provider_add))
+            }
+        },
     ) {
-        if (state.providers.isEmpty()) {
-            Text(stringResource(R.string.settings_providers_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        LazyColumn {
-            items(state.providers.size) { index ->
-                val provider = state.providers[index]
-                Entry(provider.name, providerStatusSummary(provider)) { edit(index) }
+        when {
+            !state.loaded && state.loadError != null -> {
+                Text(state.loadError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+                TextButton(onClick = viewModel::load, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.settings_retry))
+                }
+            }
+            !state.loaded -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+            state.providers.isEmpty() -> {
+                Text(stringResource(R.string.settings_providers_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> {
+                LazyColumn {
+                    items(state.providers, key = { it.name }, contentType = { "provider" }) { provider ->
+                        Entry(provider.name, providerStatusSummary(provider)) { edit(provider.name) }
+                    }
+                }
             }
         }
     }
@@ -629,7 +843,7 @@ internal data class ProviderUrlAnalysis(
     val recognizedVendor: String?,
 )
 
-private val GEMINI_METHOD_SUFFIX = Regex("""/models/[^/:]+:(?:streamGenerateContent|generateContent)$""")
+private val GEMINI_METHOD_SUFFIX = Regex("""/models/[^/:?]+:(?:streamGenerateContent|generateContent)(?:\?.*)?$""")
 
 /**
  * Strips pasted API endpoint suffixes (like `/chat/completions`, `/v1/messages`, `:generateContent`)
@@ -771,41 +985,55 @@ private fun ProtocolCards(
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
+fun ProviderEditor(viewModel: SettingsViewModel, originalName: String?, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    LaunchedEffect(state.settings == null) {
-        if (state.settings == null) viewModel.load()
-    }
-    if (index >= 0 && state.settings == null) {
-        Page(stringResource(R.string.settings_providers), back, viewModel) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
+    if (!state.loaded) {
+        Page(originalName ?: stringResource(R.string.settings_provider_add), back, viewModel) {
+            if (state.loadError != null) {
+                Text(state.loadError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+                TextButton(onClick = viewModel::load, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.settings_retry))
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
         }
         return
     }
-    val existing = state.providers.getOrNull(index)
+    val existing = originalName?.let { target -> state.providers.firstOrNull { it.name == target } }
+    if (originalName != null && existing == null) {
+        Page(originalName, back, viewModel) {
+            Text(stringResource(R.string.settings_providers_empty), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+        }
+        return
+    }
     val isNew = existing == null
-    var step by remember { mutableIntStateOf(if (isNew) 1 else 0) }
-    var selectedPreset by remember { mutableStateOf<String?>(null) }
-    var name by remember { mutableStateOf(existing?.name.orEmpty()) }
-    var protocol by remember { mutableStateOf(existing?.protocol ?: "openai") }
-    var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
-    var apiKey by remember { mutableStateOf("") }
-    var recognizedVendor by remember { mutableStateOf<String?>(null) }
-    val models = remember { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
-    var deleting by remember { mutableStateOf(false) }
-    var lookup by remember { mutableStateOf<ModelLookup?>(null) }
-    var fetchFailure by remember { mutableStateOf<Pair<String?, String?>?>(null) }
-    var offered by remember { mutableStateOf<List<ModelSpec>?>(null) }
+    var step by remember(originalName) { mutableIntStateOf(if (isNew) 1 else 0) }
+    var selectedPreset by remember(originalName) { mutableStateOf<String?>(null) }
+    var name by remember(originalName) { mutableStateOf(existing?.name.orEmpty()) }
+    var protocol by remember(originalName) { mutableStateOf(existing?.protocol ?: "openai") }
+    var baseUrl by remember(originalName) { mutableStateOf(existing?.baseUrl.orEmpty()) }
+    var apiKey by remember(originalName) { mutableStateOf("") }
+    var recognizedVendor by remember(originalName) { mutableStateOf<String?>(null) }
+    val models = remember(originalName) { mutableStateListOf<ModelSpec>().apply { addAll(existing?.models.orEmpty()) } }
+    var deleting by remember(originalName) { mutableStateOf(false) }
+    var saving by remember(originalName) { mutableStateOf(false) }
+    var lookup by remember(originalName) { mutableStateOf<ModelLookup?>(null) }
+    var fetchFailure by remember(originalName) { mutableStateOf<Pair<String?, String?>?>(null) }
+    var offered by remember(originalName) { mutableStateOf<List<ModelSpec>?>(null) }
 
     val effectiveName = name.trim().ifEmpty {
         if (isNew) selectedPreset ?: protocolLabel(protocol) else ""
     }
     val needsKey = existing == null || !existing.apiKeySet
-    val addressValid = baseUrl.startsWith("https://") || baseUrl.startsWith("http://")
+    val addressValid = runCatching { URI(baseUrl.trim()) }.getOrNull()?.let { uri ->
+        (uri.scheme == "https" || uri.scheme == "http") && !uri.host.isNullOrBlank()
+    } == true
     val duplicate = state.providers.any { it.name == effectiveName && it.name != existing?.name }
     val credentialsValid = effectiveName.isNotBlank() && '/' !in effectiveName && !duplicate && addressValid && (!needsKey || apiKey.isNotEmpty())
     val modelsValid = models.all { it.name.isNotBlank() && !it.limitsConflict } && models.map { it.name }.toSet().size == models.size
-    val valid = credentialsValid && modelsValid
+    val valid = credentialsValid && modelsValid && !saving
 
     fun switchProtocol(next: String, clearRecognition: Boolean) {
         protocol = next
@@ -853,11 +1081,16 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
     }
 
     val saveProvider: () -> Unit = {
-        viewModel.saveProvider(
-            index,
-            ProviderDraft(existing?.name, effectiveName, protocol, baseUrl.trim(), apiKey, existing?.apiKeySet ?: false, models.toList()),
-            back,
-        )
+        if (!saving) {
+            saving = true
+            viewModel.saveProvider(
+                existing?.name,
+                ProviderDraft(existing?.name, effectiveName, protocol, baseUrl.trim(), apiKey, existing?.apiKeySet ?: false, models.toList()),
+            ) { saved ->
+                saving = false
+                if (saved) back()
+            }
+        }
     }
 
     Page(
@@ -865,7 +1098,11 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
         navigateBack,
         viewModel,
         actions = {
-            if (existing != null) IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
+            if (existing != null) {
+                IconButton(enabled = !saving, onClick = { deleting = true }) {
+                    Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete))
+                }
+            }
             if (!isNew || step == 2) {
                 TextButton(enabled = valid, onClick = saveProvider) { Text(stringResource(R.string.action_save)) }
             }
@@ -918,16 +1155,21 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                     }
                     EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
                     if (duplicate) {
-                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else if ('/' in effectiveName) {
+                        Text(stringResource(R.string.provider_name_slash_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    EditableValue(
-                        stringResource(R.string.provider_api_key),
-                        apiKey,
-                        { apiKey = it.trim() },
-                        display = if (apiKey.isNotEmpty()) "••••••••" else "",
-                        supporting = stringResource(if (apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
-                        keyboardType = KeyboardType.Password,
-                    )
+                    key(selectedPreset) {
+                        EditableValue(
+                            stringResource(R.string.provider_api_key),
+                            apiKey,
+                            { apiKey = it.trim() },
+                            display = if (apiKey.isNotEmpty()) "••••••••" else "",
+                            supporting = if (apiKey.isEmpty()) stringResource(R.string.provider_api_key_required) else null,
+                            keyboardType = KeyboardType.Password,
+                            initialOpen = apiKey.isEmpty(),
+                        )
+                    }
                 } else {
                     Text(
                         stringResource(R.string.provider_manual_entry),
@@ -950,7 +1192,9 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                         valid = { true },
                     )
                     if (duplicate) {
-                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    } else if ('/' in effectiveName) {
+                        Text(stringResource(R.string.provider_name_slash_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     EditableValue(
                         stringResource(R.string.provider_base_url),
@@ -973,12 +1217,15 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                         keyboardType = KeyboardType.Uri,
                         valid = { it.trim().startsWith("https://") || it.trim().startsWith("http://") },
                     )
+                    if (baseUrl.isNotBlank() && !addressValid) {
+                        Text(stringResource(R.string.provider_base_url_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                     EditableValue(
                         stringResource(R.string.provider_api_key),
                         apiKey,
                         { apiKey = it.trim() },
                         display = if (apiKey.isNotEmpty()) "••••••••" else "",
-                        supporting = stringResource(if (apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
+                        supporting = if (apiKey.isEmpty()) stringResource(R.string.provider_api_key_required) else null,
                         keyboardType = KeyboardType.Password,
                     )
                 }
@@ -1028,27 +1275,37 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         } else {
+                            val searchState = rememberTextFieldState()
+                            val query = searchState.text.toString().trim()
+                            val filtered = remember(list, query) {
+                                if (query.isEmpty()) list else list.filter { it.name.contains(query, ignoreCase = true) }
+                            }
+                            if (list.size > 8) {
+                                Box(Modifier.fillMaxWidth().inputFrame().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    InputField(searchState, stringResource(R.string.provider_search_models))
+                                }
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     stringResource(R.string.provider_models_found, list.size),
                                     style = MaterialTheme.typography.titleSmall,
                                     modifier = Modifier.weight(1f),
                                 )
-                                val allChosen = list.all { candidate -> models.any { it.name == candidate.name } }
-                                TextButton(onClick = {
+                                val allChosen = filtered.isNotEmpty() && filtered.all { candidate -> models.any { it.name == candidate.name } }
+                                TextButton(enabled = filtered.isNotEmpty(), onClick = {
                                     if (allChosen) {
-                                        val offeredNames = list.mapTo(HashSet()) { it.name }
+                                        val offeredNames = filtered.mapTo(HashSet()) { it.name }
                                         models.removeAll { it.name in offeredNames }
                                     } else {
                                         val presentNames = models.mapTo(HashSet()) { it.name }
-                                        list.filterNot { it.name in presentNames }.forEach { models += it }
+                                        filtered.filterNot { it.name in presentNames }.forEach { models += it }
                                     }
                                 }) {
                                     Text(stringResource(if (allChosen) R.string.provider_clear_selection else R.string.provider_select_all))
                                 }
                             }
                             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
-                                items(list, key = { it.name }) { candidate ->
+                                items(filtered, key = { it.name }, contentType = { "offered" }) { candidate ->
                                     val checked = models.any { it.name == candidate.name }
                                     val toggle: () -> Unit = {
                                         if (checked) models.removeAll { it.name == candidate.name }
@@ -1058,7 +1315,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                                         headlineContent = { Text(candidate.name) },
                                         supportingContent = {
                                             val limits = if (candidate.limitsValid) {
-                                                stringResource(R.string.provider_model_limits, candidate.contextWindow / 1000, candidate.maxOutput / 1000)
+                                                formatModelLimits(candidate)
                                             } else {
                                                 stringResource(R.string.model_limits_pending)
                                             }
@@ -1082,13 +1339,26 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                         Text(stringResource(R.string.provider_model_add))
                     }
                 }
+                if (!modelsValid) {
+                    Text(stringResource(R.string.provider_models_invalid_hint), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 models.forEachIndexed { position, model ->
-                    ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+                    key(model.name.ifEmpty { "blank-$position" }) {
+                        ModelEditor(
+                            model = model,
+                            protocol = protocol,
+                            defaultExpanded = models.size <= 3 || model.name.isBlank() || !model.limitsValid,
+                            change = { models[position] = it },
+                            remove = { models.removeAt(position) },
+                        )
+                    }
                 }
             } else {
                 EditableValue(stringResource(R.string.provider_name), name, { name = it.trim() })
                 if (duplicate) {
-                    Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.provider_duplicate_name), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                } else if ('/' in effectiveName) {
+                    Text(stringResource(R.string.provider_name_slash_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 ProtocolCards(selected = protocol) { switchProtocol(it, clearRecognition = true) }
                 EditableValue(
@@ -1106,6 +1376,9 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                     keyboardType = KeyboardType.Uri,
                     valid = { it.trim().startsWith("https://") || it.trim().startsWith("http://") },
                 )
+                if (baseUrl.isNotBlank() && !addressValid) {
+                    Text(stringResource(R.string.provider_base_url_invalid), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 EditableValue(
                     stringResource(R.string.provider_api_key),
                     apiKey,
@@ -1116,6 +1389,7 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                     display = if (apiKey.isNotEmpty() || !needsKey) "••••••••" else "",
                     supporting = stringResource(if (needsKey && apiKey.isEmpty()) R.string.provider_api_key_required else R.string.provider_api_key_kept),
                     keyboardType = KeyboardType.Password,
+                    valid = { !needsKey || it.isNotBlank() },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.provider_models), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
@@ -1134,14 +1408,32 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                if (offered != null && offered.orEmpty().isEmpty()) {
+                    Text(
+                        stringResource(R.string.provider_models_empty),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (!modelsValid) {
+                    Text(stringResource(R.string.provider_models_invalid_hint), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
                 models.forEachIndexed { position, model ->
-                    ModelEditor(model, protocol, change = { models[position] = it }, remove = { models.removeAt(position) })
+                    key(model.name.ifEmpty { "blank-$position" }) {
+                        ModelEditor(
+                            model = model,
+                            protocol = protocol,
+                            defaultExpanded = models.size <= 3 || model.name.isBlank() || !model.limitsValid,
+                            change = { models[position] = it },
+                            remove = { models.removeAt(position) },
+                        )
+                    }
                 }
             }
         }
     }
     if (!isNew) {
-        offered?.let { list ->
+        offered?.takeIf { it.isNotEmpty() }?.let { list ->
             ModelPicker(
                 offered = list,
                 present = models.map { it.name }.toSet(),
@@ -1159,9 +1451,13 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
             title = { Text(stringResource(R.string.provider_delete_title)) },
             text = { Text(existing.name) },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !saving, onClick = {
                     deleting = false
-                    viewModel.saveProvider(index, null, back)
+                    saving = true
+                    viewModel.saveProvider(existing.name, null) { saved ->
+                        saving = false
+                        if (saved) back()
+                    }
                 }) { Text(stringResource(R.string.chat_delete)) }
             },
             dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.action_cancel)) } },
@@ -1177,6 +1473,11 @@ fun ProviderEditor(viewModel: SettingsViewModel, index: Int, back: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ModelPicker(offered: List<ModelSpec>, present: Set<String>, close: () -> Unit, add: (List<ModelSpec>) -> Unit) {
     val chosen = remember { mutableStateListOf<String>() }
+    val searchState = rememberTextFieldState()
+    val query = searchState.text.toString().trim()
+    val filtered = remember(offered, query) {
+        if (query.isEmpty()) offered else offered.filter { it.name.contains(query, ignoreCase = true) }
+    }
     ModalBottomSheet(onDismissRequest = close) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1188,15 +1489,20 @@ private fun ModelPicker(offered: List<ModelSpec>, present: Set<String>, close: (
                 Text(stringResource(R.string.provider_models_add_chosen, chosen.size))
             }
         }
+        if (offered.size > 8) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).inputFrame().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                InputField(searchState, stringResource(R.string.provider_search_models))
+            }
+        }
         LazyColumn(Modifier.navigationBarsPadding()) {
-            items(offered, key = { it.name }) { model ->
+            items(filtered, key = { it.name }, contentType = { "picker-model" }) { model ->
                 val added = model.name in present
                 val checked = added || model.name in chosen
                 ListItem(
                     headlineContent = { Text(model.name) },
                     supportingContent = {
                         val limits = if (model.limitsValid) {
-                            stringResource(R.string.provider_model_limits, model.contextWindow / 1000, model.maxOutput / 1000)
+                            formatModelLimits(model)
                         } else {
                             stringResource(R.string.provider_model_limits_unknown)
                         }
@@ -1214,68 +1520,122 @@ private fun ModelPicker(offered: List<ModelSpec>, present: Set<String>, close: (
     }
 }
 
+private fun formatTokenCount(tokens: Long): String =
+    if (tokens >= 1000L) "${tokens / 1000}K" else "$tokens"
+
+@Composable
+private fun formatModelLimits(model: ModelSpec): String =
+    "${formatTokenCount(model.contextWindow)} / ${formatTokenCount(model.maxOutput)}"
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun ModelEditor(model: ModelSpec, protocol: String, change: (ModelSpec) -> Unit, remove: () -> Unit) {
+private fun ModelEditor(
+    model: ModelSpec,
+    protocol: String,
+    defaultExpanded: Boolean = true,
+    change: (ModelSpec) -> Unit,
+    remove: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(defaultExpanded) }
     var styles by remember { mutableStateOf(false) }
     OutlinedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                EditableValue(stringResource(R.string.model_name), model.name, { change(model.copy(name = it.trim())) }, Modifier.weight(1f))
-                IconButton(onClick = remove) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.model_vision), modifier = Modifier.weight(1f))
-                Switch(model.vision, { change(model.copy(vision = it)) })
-            }
-            ExposedDropdownMenuBox(expanded = styles, onExpandedChange = { styles = it }) {
-                ListItem(
-                    headlineContent = { Text(stringResource(R.string.model_thinking)) },
-                    supportingContent = { Text(thinkingLabel(model.thinking)) },
-                    trailingContent = { ExposedDropdownMenuDefaults.TrailingIcon(styles) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                )
-                ExposedDropdownMenu(expanded = styles, onDismissRequest = { styles = false }) {
-                    THINKING_STYLES.getValue(protocol).forEach { style ->
-                        DropdownMenuItem(text = { Text(thinkingLabel(style)) }, onClick = {
-                            styles = false
-                            change(model.copy(thinking = style))
-                        })
+            if (!expanded) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { expanded = true },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(model.name.ifBlank { stringResource(R.string.model_name) }, style = MaterialTheme.typography.titleSmall)
+                        val summary = listOfNotNull(
+                            if (model.limitsValid) formatModelLimits(model) else stringResource(R.string.model_limits_pending),
+                            thinkingLabel(model.thinking).takeIf { model.thinking != "none" },
+                        ).joinToString(" · ")
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (model.limitsConflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = remove) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
+                    Icon(Icons.Outlined.ExpandMore, contentDescription = null)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    EditableValue(stringResource(R.string.model_name), model.name, { change(model.copy(name = it.trim())) }, Modifier.weight(1f))
+                    IconButton(onClick = remove) { Icon(Icons.Outlined.Delete, stringResource(R.string.chat_delete)) }
+                    if (model.name.isNotBlank() && model.limitsValid) {
+                        IconButton(onClick = { expanded = false }) { Icon(Icons.Outlined.ExpandLess, contentDescription = null) }
                     }
                 }
-            }
-            if (model.thinking != "none") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.chat_thinking_switch), modifier = Modifier.weight(1f))
-                    Switch(model.thinkingEnabled, { change(model.copy(thinkingEnabled = it)) })
+                    Text(stringResource(R.string.model_vision), modifier = Modifier.weight(1f))
+                    Switch(model.vision, { change(model.copy(vision = it)) })
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumberField(stringResource(R.string.model_context_window), model.contextWindow, Modifier.weight(1f)) { change(model.copy(contextWindow = it)) }
-                NumberField(stringResource(R.string.model_max_output), model.maxOutput, Modifier.weight(1f)) { change(model.copy(maxOutput = it)) }
-            }
-            // The daemon refuses limits like these; saying which model keeps the user from hunting for it.
-            if (!model.limitsValid) {
-                Text(
-                    stringResource(if (model.limitsConflict) R.string.model_limits_invalid else R.string.model_limits_pending),
-                    color = if (model.limitsConflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                ExposedDropdownMenuBox(expanded = styles, onExpandedChange = { styles = it }) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.model_thinking)) },
+                        supportingContent = { Text(thinkingLabel(model.thinking)) },
+                        trailingContent = { ExposedDropdownMenuDefaults.TrailingIcon(styles) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                    )
+                    ExposedDropdownMenu(expanded = styles, onDismissRequest = { styles = false }) {
+                        THINKING_STYLES.getValue(protocol).forEach { style ->
+                            DropdownMenuItem(text = { Text(thinkingLabel(style)) }, onClick = {
+                                styles = false
+                                change(model.copy(thinking = style))
+                            })
+                        }
+                    }
+                }
+                if (model.thinking != "none") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.chat_thinking_switch), modifier = Modifier.weight(1f))
+                        Switch(model.thinkingEnabled, { change(model.copy(thinkingEnabled = it)) })
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NumberField(
+                        stringResource(R.string.model_context_window),
+                        model.contextWindow.toString(),
+                        Modifier.weight(1f),
+                    ) { raw -> change(model.copy(contextWindow = raw.toLongOrNull() ?: 0L)) }
+                    NumberField(
+                        stringResource(R.string.model_max_output),
+                        model.maxOutput.toString(),
+                        Modifier.weight(1f),
+                    ) { raw -> change(model.copy(maxOutput = raw.toLongOrNull() ?: 0L)) }
+                }
+                // The daemon refuses limits like these; saying which model keeps the user from hunting for it.
+                if (!model.limitsValid) {
+                    Text(
+                        stringResource(if (model.limitsConflict) R.string.model_limits_invalid else R.string.model_limits_pending),
+                        color = if (model.limitsConflict) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun NumberField(label: String, value: Long, modifier: Modifier = Modifier, supporting: String? = null, change: (Long) -> Unit) {
+private fun NumberField(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+    maxValue: Long = Long.MAX_VALUE,
+    change: (String) -> Unit,
+) {
     EditableValue(
         label,
-        value.toString(),
-        { change(it.toLong()) },
+        value,
+        change,
         modifier,
         supporting,
         keyboardType = KeyboardType.Number,
-        valid = { it.all(Char::isDigit) && it.toLongOrNull() != null },
+        valid = { raw -> raw.isNotEmpty() && raw.all(Char::isDigit) && raw.toLongOrNull()?.let { it in 0L..maxValue } == true },
     )
 }
 
@@ -1283,20 +1643,43 @@ private fun NumberField(label: String, value: Long, modifier: Modifier = Modifie
 @Composable
 fun ModelChoicePage(viewModel: SettingsViewModel, field: String, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
+    var saving by remember { mutableStateOf(false) }
     val current = state.settings?.text(field)
     val title = stringResource(if (field == "default_model") R.string.settings_default_model else R.string.settings_summary_model)
     val unset = stringResource(if (field == "default_model") R.string.settings_default_model_unset else R.string.settings_summary_model_unset)
+    fun pick(value: JsonElement) {
+        if (saving) return
+        saving = true
+        viewModel.saveSettings(mapOf(field to value)) { saved ->
+            saving = false
+            if (saved) back()
+        }
+    }
     Page(title, back, viewModel) {
+        if (!state.loaded) {
+            if (state.loadError != null) {
+                Text(state.loadError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+                TextButton(onClick = viewModel::load, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.settings_retry))
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+            return@Page
+        }
         LazyColumn {
             item {
-                ModelChoiceRow(unset, null, current == null) { viewModel.saveSettings(mapOf(field to JsonNull), back) }
+                ModelChoiceRow(unset, null, current == null) { pick(JsonNull) }
             }
             modelChoices(state.providers, emptyList(), current) { reference ->
-                viewModel.saveSettings(mapOf(field to JsonPrimitive(reference)), back)
+                pick(JsonPrimitive(reference))
             }
         }
     }
 }
+
+private val U32_SETTINGS = setOf("keep_tool_results", "screenshot_retention_days")
 
 /** A page of number settings, each showing its default (ui.md §4). */
 @Composable
@@ -1304,10 +1687,24 @@ fun NumbersPage(
     viewModel: SettingsViewModel,
     page: SettingsPage,
     back: () -> Unit,
-    runActions: @Composable () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val settings = state.settings ?: return Page(stringResource(R.string.settings_title), back, viewModel) {}
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
+    val title = stringResource(if (page == SettingsPage.Context) R.string.settings_context else R.string.settings_run)
+    val settings = state.settings
+    if (settings == null) {
+        Page(title, back, viewModel) {
+            if (state.loadError != null) {
+                Text(state.loadError!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
+                TextButton(onClick = viewModel::load, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.settings_retry))
+                }
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            }
+        }
+        return
+    }
     val fields = when (page) {
         SettingsPage.Context -> listOf(
             "clear_trigger_tokens" to R.string.settings_clear_trigger,
@@ -1321,79 +1718,112 @@ fun NumbersPage(
             "screenshot_retention_days" to R.string.settings_screenshot_retention,
         )
     }
-    val values = remember(settings) { mutableStateListOf(*fields.map { settings.long(it.first) ?: 0 }.toTypedArray()) }
-    val leave = rememberLeaveGuard(fields.indices.any { values[it] != (settings.long(fields[it].first) ?: 0) }, back)
+    val initialValues = remember(page) { fields.map { (settings.long(it.first) ?: 0L).toString() } }
+    val values = remember(page) { mutableStateListOf(*initialValues.toTypedArray()) }
+    var saving by remember(page) { mutableStateOf(false) }
+    val parsed = fields.indices.map { index ->
+        val raw = values[index]
+        val max = if (fields[index].first in U32_SETTINGS) UInt.MAX_VALUE.toLong() else Long.MAX_VALUE
+        if (raw.isNotEmpty() && raw.all(Char::isDigit)) raw.toLongOrNull()?.takeIf { it in 0L..max } else null
+    }
+    val allValid = parsed.all { it != null }
+    val dirty = fields.indices.any { parsed[it] != (settings.long(fields[it].first) ?: 0L) || values[it] != (settings.long(fields[it].first) ?: 0L).toString() }
+    val leave = rememberLeaveGuard(dirty, back)
     Page(
-        stringResource(if (page == SettingsPage.Context) R.string.settings_context else R.string.settings_run),
+        title,
         leave,
         viewModel,
         actions = {
-            TextButton(onClick = {
-                viewModel.saveSettings(fields.mapIndexed { index, (key, _) -> key to JsonPrimitive(values[index]) }.toMap(), back)
-            }) { Text(stringResource(R.string.action_save)) }
+            TextButton(
+                enabled = dirty && allValid && !saving,
+                onClick = {
+                    if (saving) return@TextButton
+                    saving = true
+                    viewModel.saveSettings(
+                        fields.mapIndexed { index, (key, _) -> key to JsonPrimitive(parsed[index]!!) }.toMap(),
+                    ) { saved ->
+                        saving = false
+                        if (saved) back()
+                    }
+                },
+            ) { Text(stringResource(R.string.action_save)) }
         },
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             fields.forEachIndexed { index, (key, label) ->
+                val max = if (key in U32_SETTINGS) UInt.MAX_VALUE.toLong() else Long.MAX_VALUE
                 NumberField(
                     stringResource(label),
                     values[index],
                     Modifier.fillMaxWidth(),
                     supporting = state.defaults?.long(key)?.let { stringResource(R.string.settings_default_value, it) },
+                    maxValue = max,
                 ) { values[index] = it }
-            }
-            if (page == SettingsPage.Run) {
-                StorageSection(viewModel, state.storage)
-                runActions()
             }
         }
     }
 }
 
-/** What HarnessGeek keeps on the phone, each kind with its size and a way to clear it. */
+/** Dedicated storage breakdown and cleanup page (ui.md §4), separate from parameter forms. */
 @Composable
-private fun StorageSection(viewModel: SettingsViewModel, usage: JsonObject?) {
+fun StoragePage(viewModel: SettingsViewModel, back: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.loadStorage() }
+    val usage = state.storage
     val context = LocalContext.current
     val size = { bytes: Long -> Formatter.formatShortFileSize(context, bytes) }
     var confirming by remember { mutableStateOf<Pair<String, String>?>(null) }
-    Text(
-        stringResource(R.string.storage_title),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 16.dp),
-    )
-    listOf(
-        "screenshots" to R.string.storage_screenshots,
-        "attachments" to R.string.storage_attachments,
-        "conversations" to R.string.storage_conversations,
-        "runtime_cache" to R.string.storage_runtime_cache,
-    ).forEach { (kind, label) ->
-        val entry = usage?.obj(kind)
-        val bytes = entry?.long("bytes") ?: 0
-        val files = entry?.long("files")?.toInt() ?: 0
-        val name = stringResource(label)
-        ListItem(
-            headlineContent = { Text(name) },
-            supportingContent = {
+    Page(stringResource(R.string.settings_storage), back, viewModel) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            if (usage == null && state.storageError != null) {
                 Text(
-                    when {
-                        entry == null -> "…"
-                        kind == "conversations" -> stringResource(R.string.storage_conversation_count, size(bytes), files)
-                        kind == "runtime_cache" -> stringResource(R.string.storage_runtime_cache_note, size(bytes))
-                        else -> stringResource(R.string.storage_file_count, size(bytes), files)
-                    },
+                    state.storageError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
-            },
-            trailingContent = {
-                // The Runtime's cache expires by itself; its files may belong to a running task.
-                if (kind != "runtime_cache") {
-                    TextButton(onClick = { confirming = kind to name }, enabled = files > 0) {
-                        Text(stringResource(R.string.storage_clear))
-                    }
+                TextButton(onClick = viewModel::loadStorage, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.settings_retry))
                 }
-            },
-        )
+            } else {
+                listOf(
+                    "screenshots" to R.string.storage_screenshots,
+                    "attachments" to R.string.storage_attachments,
+                    "conversations" to R.string.storage_conversations,
+                    "runtime_cache" to R.string.storage_runtime_cache,
+                ).forEach { (kind, label) ->
+                    val entry = usage?.obj(kind)
+                    val bytes = entry?.long("bytes") ?: 0
+                    val files = entry?.long("files")?.toInt() ?: 0
+                    val name = stringResource(label)
+                    ListItem(
+                        headlineContent = { Text(name) },
+                        supportingContent = {
+                            Text(
+                                when {
+                                    entry == null -> "…"
+                                    kind == "conversations" -> stringResource(R.string.storage_conversation_count, size(bytes), files)
+                                    kind == "runtime_cache" -> stringResource(R.string.storage_runtime_cache_note, size(bytes))
+                                    else -> stringResource(R.string.storage_file_count, size(bytes), files)
+                                },
+                            )
+                        },
+                        trailingContent = {
+                            // The Runtime's cache expires by itself; its files may belong to a running task.
+                            if (kind != "runtime_cache") {
+                                TextButton(
+                                    onClick = { confirming = kind to name },
+                                    enabled = files > 0 && state.clearingStorage == null,
+                                ) {
+                                    Text(stringResource(R.string.storage_clear))
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.padding(16.dp))
+        }
     }
     val cleared = stringResource(R.string.storage_cleared)
     val clearedSkipping = stringResource(R.string.storage_cleared_skipping)

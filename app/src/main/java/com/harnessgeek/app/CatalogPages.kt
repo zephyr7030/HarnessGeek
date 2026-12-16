@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +107,7 @@ internal class CatalogDocumentViewModel(
 @Composable
 internal fun AgentsPage(viewModel: SettingsViewModel, edit: (String?) -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
     val builtin = stringResource(R.string.settings_builtin)
     var delete by remember { mutableStateOf<String?>(null) }
     Page(stringResource(R.string.settings_agents), back, viewModel, actions = {
@@ -113,6 +116,11 @@ internal fun AgentsPage(viewModel: SettingsViewModel, edit: (String?) -> Unit, b
         }
     }) {
         LazyColumn {
+            if (state.agentProblems.isNotEmpty()) {
+                item(key = "__agent_problems__", contentType = "problems") {
+                    CatalogProblemsNotice(state.agentProblems)
+                }
+            }
             items(state.agents, key = { it.name }, contentType = { "agent" }) { agent ->
                 val description = listOfNotNull(
                     builtin.takeIf { agent.builtin }, agent.description.takeIf(String::isNotEmpty), agent.model,
@@ -137,10 +145,12 @@ internal fun AgentsPage(viewModel: SettingsViewModel, edit: (String?) -> Unit, b
 @Composable
 internal fun SkillsPage(viewModel: SettingsViewModel, open: (String) -> Unit, back: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { viewModel.ensureLoaded() }
     val context = LocalContext.current
     val reader = remember(context) { AttachmentReader(context.contentResolver) }
+    val importedFormat = stringResource(R.string.settings_skill_imported)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.importSkill(reader, uri)
+        if (uri != null) viewModel.importSkill(reader, uri) { name -> importedFormat.format(name) }
     }
     val user = stringResource(R.string.settings_user_skill)
     val hasBuiltins = state.skills.any { it.builtin }
@@ -159,6 +169,11 @@ internal fun SkillsPage(viewModel: SettingsViewModel, open: (String) -> Unit, ba
             Text(stringResource(R.string.settings_skills_empty), modifier = Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyColumn {
+            if (state.skillProblems.isNotEmpty()) {
+                item(key = "__skill_problems__", contentType = "problems") {
+                    CatalogProblemsNotice(state.skillProblems)
+                }
+            }
             if (hasBuiltins) {
                 item(key = "__system_skills__", contentType = "system-skill") {
                     val disabled = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -174,19 +189,40 @@ internal fun SkillsPage(viewModel: SettingsViewModel, open: (String) -> Unit, ba
                     headlineContent = { Text(skill.name) },
                     supportingContent = { Text(listOf(user, skill.description).filter(String::isNotEmpty).joinToString(" · ")) },
                     trailingContent = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             CatalogDeleteButton(skill.name) { delete = skill.name }
                             Switch(skill.enabled, { viewModel.setSkill(skill.name, it) })
                         }
                     },
                     modifier = Modifier.clickable { open(skill.name) },
                 )
+                HorizontalDivider()
             }
         }
     }
     delete?.let { name ->
         CatalogDeleteDialog(name, close = { delete = null }) { viewModel.deleteCatalogEntry(name, skill = true) }
     }
+}
+
+@Composable
+private fun CatalogProblemsNotice(problems: List<String>) {
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Text(
+            stringResource(R.string.settings_catalog_problems),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.error,
+        )
+        problems.forEach { problem ->
+            Text(
+                problem,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable

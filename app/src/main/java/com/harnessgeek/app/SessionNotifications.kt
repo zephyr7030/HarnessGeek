@@ -65,9 +65,11 @@ internal class SessionNotifications(private val context: Context) {
         val openSession = PendingIntent.getActivity(
             context, 0, SessionNotificationLink.intent(context, sessionId), PendingIntent.FLAG_IMMUTABLE,
         )
+        val title = (payload["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.ifEmpty { null }
+            ?: context.getString(R.string.app_name)
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(context.getString(R.string.app_name))
+            .setContentTitle(title)
             .setContentText(context.getString(message))
             .setContentIntent(openSession)
             .setAutoCancel(true)
@@ -78,9 +80,13 @@ internal class SessionNotifications(private val context: Context) {
         return buildJsonObject { put("posted", true) }
     }
 
-    private companion object {
+    companion object {
         const val CHANNEL = "conversations"
-        const val SESSION_NOTICE_ID = 1
+        private const val SESSION_NOTICE_ID = 1
+
+        fun cancel(context: Context, sessionId: String) {
+            context.getSystemService(NotificationManager::class.java)?.cancel(sessionId, SESSION_NOTICE_ID)
+        }
     }
 }
 

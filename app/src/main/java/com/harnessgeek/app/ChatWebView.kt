@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -160,6 +161,7 @@ internal fun ChatWebView(
     topInsetCssPx: () -> Float,
     visible: Boolean,
     onNavigationSwipe: (ChatSwipe) -> Unit,
+    onRenderErrorChange: (String?, () -> Unit) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -179,6 +181,17 @@ internal fun ChatWebView(
 
     var reloadToken by remember { mutableIntStateOf(0) }
     var renderError by remember { mutableStateOf<String?>(null) }
+    var lastSilentReloadMs by remember { mutableStateOf(0L) }
+    val reportRenderError by rememberUpdatedState(onRenderErrorChange)
+    val reloadWeb = remember {
+        {
+            renderError = null
+            reloadToken += 1
+        }
+    }
+    LaunchedEffect(renderError) {
+        reportRenderError(renderError, reloadWeb)
+    }
 
     val bridge = remember(reloadToken) { WebChatBridgeSession() }
     val errorDefault = stringResource(R.string.chat_web_error)
@@ -325,7 +338,16 @@ internal fun ChatWebView(
                                 webViewRef.value = null
                                 runCatching { (view.parent as? ViewGroup)?.removeView(view) }
                                 runCatching { view.destroy() }
-                                renderError = errorDefault
+                                val now = SystemClock.elapsedRealtime()
+                                // Android routinely reclaims background renderer processes (didCrash == false);
+                                // silently recreate once instead of flashing a crash banner.
+                                if (!detail.didCrash() && now - lastSilentReloadMs > 10_000L) {
+                                    lastSilentReloadMs = now
+                                    renderError = null
+                                    reloadToken += 1
+                                } else {
+                                    renderError = errorDefault
+                                }
                                 return true
                             }
                         }
@@ -394,44 +416,6 @@ internal fun ChatWebView(
                     if (webView.isVisible != visible) showPage(webView, visible)
                 },
             )
-        }
-
-        renderError?.let { message ->
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = MaterialTheme.shapes.medium,
-                tonalElevation = 2.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        message,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = {
-                            renderError = null
-                            reloadToken += 1
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.chat_web_reload))
-                    }
-                }
-            }
         }
     }
 }

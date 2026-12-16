@@ -36,8 +36,22 @@ internal object Motion {
     /** A change in place. */
     fun <T> standard(millis: Int): TweenSpec<T> = tween(millis, easing = Standard)
 
-    /** What a finger let go finishes with, carrying on from the finger's speed. */
-    fun <T> settle(): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+    /** What a finger let go finishes with in pixels, carrying on from the finger's speed. */
+    fun settle(visibilityThreshold: Float = 0.5f): SpringSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+        visibilityThreshold = visibilityThreshold,
+    )
+
+    /**
+     * Same spring for normalized 0..1 fractions: StiffnessMedium finishes in ~180-210ms instead of
+     * a 600ms invisible tail, while 0.002f (~2px on a 960px drawer) avoids any visible end snap.
+     */
+    fun settleFraction(visibilityThreshold: Float = 0.002f): SpringSpec<Float> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium,
+        visibilityThreshold = visibilityThreshold,
+    )
 
     /** A release at least this fast (per second) decides a swipe by its direction alone, as Material's drawer does. */
     val FlingVelocity = 400.dp

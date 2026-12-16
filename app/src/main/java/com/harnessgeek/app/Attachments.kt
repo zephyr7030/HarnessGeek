@@ -25,9 +25,14 @@ class PreparedAttachment(val name: String, val bytes: ByteArray, val image: Bool
  */
 class AttachmentReader(private val resolver: ContentResolver) : AttachmentSource {
     override fun describe(uri: Uri, image: Boolean): PendingAttachment {
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+        val queried = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        val name = queried?.trim()?.ifEmpty { null }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.ifEmpty { null }
+            ?: "file"
         return PendingAttachment(uri, name, image)
     }
 
@@ -56,12 +61,16 @@ class AttachmentReader(private val resolver: ContentResolver) : AttachmentSource
 
     private fun image(attachment: PendingAttachment, type: String): PreparedAttachment {
         val bitmap = decodeScaledBitmap(ImageDecoder.createSource(resolver, checkNotNull(attachment.uri)), IMAGE_EDGE)
-        val png = type == "image/png"
-        val output = ByteArrayOutputStream()
-        bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
-        bitmap.recycle()
-        val base = attachment.name.substringBeforeLast('.')
-        return PreparedAttachment("$base.${if (png) "png" else "jpg"}", output.toByteArray(), image = true)
+        try {
+            val png = type == "image/png" || bitmap.hasAlpha()
+            val output = ByteArrayOutputStream()
+            val encoded = bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
+            if (!encoded) throw IOException("${attachment.name}: failed to encode image")
+            val base = attachment.name.substringBeforeLast('.')
+            return PreparedAttachment("$base.${if (png) "png" else "jpg"}", output.toByteArray(), image = true)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     companion object {

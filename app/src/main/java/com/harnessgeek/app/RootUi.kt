@@ -22,13 +22,12 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import androidx.compose.ui.res.stringResource
 import com.harnessgeek.ui.maintenance.DiagnosticsExportAction
 import com.harnessgeek.ui.maintenance.MaintenanceRecoveryRoute
 import com.harnessgeek.ui.maintenance.MaintenanceViewModel
 import com.harnessgeek.ui.maintenance.rememberDiagnosticsExport
 import com.harnessgeek.ui.maintenance.RuntimeResetAction
-import com.harnessgeek.ui.product.about.ProductInfo
-import com.harnessgeek.ui.settings.AboutRoute
 import com.harnessgeek.ui.settings.LicensesRoute
 import com.harnessgeek.ui.theme.HarnessGeekTheme
 import androidx.navigationevent.NavigationEvent
@@ -38,10 +37,10 @@ import kotlinx.serialization.Serializable
 @Serializable data object Chat : NavKey
 @Serializable data object Settings : NavKey
 @Serializable data class SettingsSub(val page: SettingsPage) : NavKey
-@Serializable data class ProviderEdit(val index: Int) : NavKey
+@Serializable data class ProviderEdit(val name: String? = null) : NavKey
 @Serializable data class AgentDefinitionEdit(val name: String?) : NavKey
 @Serializable data class SkillDefinition(val name: String) : NavKey
-@Serializable data class Diff(val seqs: List<Long>) : NavKey
+@Serializable data class Diff(val sessionId: String, val seqs: List<Long>) : NavKey
 @Serializable data object MaintenanceRecovery : NavKey
 
 /**
@@ -87,15 +86,21 @@ fun RootUi(
         // Every way back (button, system back, predictive back) comes here; changes made in
         // settings reach the conversation page when it shows again.
         val back: () -> Unit = {
-            backStack.removeLastOrNull()
-            if (backStack.lastOrNull() == Chat) chat.refresh()
+            if (backStack.size > 1) {
+                backStack.removeLastOrNull()
+                if (backStack.lastOrNull() == Chat) chat.refresh()
+            }
         }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { root.recheck() }
         // MaintenanceRecovery is the bootstrap root exactly while a maintenance blocker exists.
         LaunchedEffect(state.maintenance?.recoveryRequired) {
-            if (state.maintenance?.recoveryRequired == true && backStack.lastOrNull() != MaintenanceRecovery) {
+            val required = state.maintenance?.recoveryRequired
+            if (required == true && backStack.lastOrNull() != MaintenanceRecovery) {
                 backStack.clear()
                 backStack.add(MaintenanceRecovery)
+            } else if (required == false && backStack.lastOrNull() == MaintenanceRecovery) {
+                backStack.clear()
+                backStack.add(Chat)
             }
         }
         LaunchedEffect(requestedSession, state.ready, state.maintenance?.recoveryRequired) {
@@ -128,7 +133,8 @@ fun RootUi(
                             state = state,
                             recheck = root::recheck,
                             export = rememberDiagnosticsExport(maintenance),
-                            exportFailed = exporting.failed,
+                            exportError = exporting.exportError,
+                            exported = exporting.exported,
                         )
                         return@entry
                     }
@@ -154,10 +160,11 @@ fun RootUi(
                             backStack.add(Settings)
                             backStack.add(SettingsSub(SettingsPage.Providers))
                         },
-                        openDiff = { seqs -> backStack.add(Diff(seqs)) },
+                        openDiff = { sessionId, seqs -> backStack.add(Diff(sessionId, seqs)) },
                     )
                 }
                 entry<Settings> {
+                    val maintenance = viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }
                     SettingsHome(
                         settings,
                         graph.versionName,
@@ -166,7 +173,17 @@ fun RootUi(
                         checkUpdate = root::checkUpdate,
                         open = { backStack.add(SettingsSub(it)) },
                         back = back,
-                    )
+                    ) {
+                        DiagnosticsExportAction(
+                            maintenance,
+                            defaultSupporting = stringResource(R.string.settings_export_diagnostics_summary),
+                        )
+                        RuntimeResetAction(
+                            maintenance,
+                            onReset = settings::loadStorage,
+                            supporting = stringResource(R.string.settings_reset_backend_summary),
+                        )
+                    }
                 }
                 entry<SettingsSub> { key ->
                     when (key.page) {
@@ -176,27 +193,19 @@ fun RootUi(
                         SettingsPage.Agents -> AgentsPage(settings, edit = { backStack.add(AgentDefinitionEdit(it)) }, back = back)
                         SettingsPage.Skills -> SkillsPage(settings, open = { backStack.add(SkillDefinition(it)) }, back = back)
                         SettingsPage.Context -> NumbersPage(settings, key.page, back)
-                        SettingsPage.Run -> NumbersPage(settings, key.page, back) {
-                            val maintenance = viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }
-                            RuntimeResetAction(maintenance, onReset = settings::loadStorage)
-                            DiagnosticsExportAction(maintenance)
-                        }
-                        SettingsPage.About -> AboutRoute(
-                            repositoryUrl = ProductInfo.repositoryUrl(BuildConfig.GITHUB_OWNER, BuildConfig.GITHUB_REPO),
-                            openLicenses = { backStack.add(SettingsSub(SettingsPage.Licenses)) },
-                            back = back,
-                        )
+                        SettingsPage.Run -> NumbersPage(settings, key.page, back)
+                        SettingsPage.Storage -> StoragePage(settings, back)
                         SettingsPage.Licenses -> LicensesRoute(graph.licenses, notices = { graph.thirdPartyNotices }, back = back)
                     }
                 }
-                entry<ProviderEdit> { key -> ProviderEditor(settings, key.index, back) }
+                entry<ProviderEdit> { key -> ProviderEditor(settings, key.name, back) }
                 entry<AgentDefinitionEdit> { key ->
                     CatalogDocumentPage(viewModel { CatalogDocumentViewModel(settings, key.name, skill = false) }, settings, back)
                 }
                 entry<SkillDefinition> { key ->
                     CatalogDocumentPage(viewModel { CatalogDocumentViewModel(settings, key.name, skill = true) }, settings, back)
                 }
-                entry<Diff> { key -> DiffPage(chat, key.seqs, back) }
+                entry<Diff> { key -> DiffPage(chat, key.sessionId, key.seqs, back) }
                 entry<MaintenanceRecovery> {
                     MaintenanceRecoveryRoute(viewModel { MaintenanceViewModel(graph.connection, graph.diagnosticsExporter) }) {
                         // Successful recovery re-evaluates the main page instead of creating a second stack.

@@ -91,6 +91,7 @@ class DaemonConnection(
     private val linkStateLock = Any()
     private val links = MutableStateFlow<Link?>(null)
     private val activityVisible = MutableStateFlow(false)
+    private val wakeSignal = MutableStateFlow(0L)
     private var startedActivities = 0
 
     private val mutableEvents = MutableSharedFlow<LinkEvent>(
@@ -119,7 +120,7 @@ class DaemonConnection(
         val server = LocalServerSocket(socketName)
         Thread({ acceptLoop(server) }, "harnessgeek-daemon-link").start()
         scope.launch {
-            combine(links, activityVisible) { connection, visible -> connection to visible }
+            combine(links, activityVisible, wakeSignal) { connection, visible, _ -> connection to visible }
                 .collectLatest { (connection, visible) ->
                     if (connection != null) reportVisibility(connection, visible)
                     else if (visible) awaitDaemon()
@@ -142,7 +143,13 @@ class DaemonConnection(
     private fun notConnected() = LinkRefusal("NOT_CONNECTED", resources.getString(R.string.link_not_connected))
 
     override fun recheck() {
-        if (activityVisible.value) scope.launch { refresh() }
+        if (!activityVisible.value) return
+        if (links.value != null) {
+            scope.launch { refresh() }
+        } else {
+            mutableState.value = ClientState.Connecting
+            wakeSignal.value = wakeSignal.value + 1L
+        }
     }
 
     override suspend fun submit(envelope: ByteArray): ByteArray =
@@ -398,8 +405,12 @@ class DaemonConnection(
         }.getOrNull()
         synchronized(linkStateLock) {
             if (links.value === connection) {
-                mutableDaemon.value = status?.let(::daemonStatus)
-                mutableState.value = resolveContextRefresh(reply)
+                // Keep the last valid DaemonStatus on transient status failures (e.g. RESOURCE_LIMIT);
+                // true disconnects already clear mutableDaemon in readLoop's finally block.
+                status?.let(::daemonStatus)?.let { mutableDaemon.value = it }
+                if (reply != null || mutableState.value !is ClientState.Available) {
+                    mutableState.value = resolveContextRefresh(reply)
+                }
             }
         }
     }

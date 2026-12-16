@@ -2,9 +2,11 @@ package com.harnessgeek.ui.diagnostics
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import com.harnessgeek.ui.client.RuntimeConnection
 import com.harnessgeek.ui.product.diagnostics.DiagnosticsExport
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -19,21 +21,46 @@ class DiagnosticsExporter(
     private val productVersions: JsonObject,
     private val releaseIdentifiers: JsonObject,
 ) {
-    suspend fun liveSnapshot(): String? =
-        withTimeoutOrNull(LIVE_DEADLINE_MILLIS) { runCatching { client.diagnosticsSnapshot() }.getOrNull() }
+    suspend fun liveSnapshot(): String? = withTimeoutOrNull(LIVE_DEADLINE_MILLIS) {
+        try {
+            client.diagnosticsSnapshot()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun fileName(): String = DiagnosticsExport.fileName(Instant.now())
 
-    /** Builds a fresh export and writes it to the user-selected document; false leaves no claimed export. */
-    suspend fun write(uri: Uri, resolver: ContentResolver): Boolean {
-        val encoded = runCatching {
+    /** Builds a fresh export and writes it to the user-selected document; cleans up 0-byte files on failure. */
+    suspend fun writeResult(uri: Uri, resolver: ContentResolver): Result<Unit> {
+        val encoded = try {
             DiagnosticsExport.build(Instant.now(), productVersions, liveSnapshot(), releaseIdentifiers)
-        }.getOrNull() ?: return false
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(encoded.encodeToByteArray()) }
-            }.isSuccess
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            cleanupEmptyDocument(uri, resolver)
+            return Result.failure(failure)
         }
+        return withContext(Dispatchers.IO) {
+            try {
+                checkNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(encoded.encodeToByteArray()) }
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                cleanupEmptyDocument(uri, resolver)
+                Result.failure(failure)
+            }
+        }
+    }
+
+    /** Backwards-compatible boolean wrapper. */
+    suspend fun write(uri: Uri, resolver: ContentResolver): Boolean = writeResult(uri, resolver).isSuccess
+
+    private fun cleanupEmptyDocument(uri: Uri, resolver: ContentResolver) {
+        runCatching { DocumentsContract.deleteDocument(resolver, uri) }
     }
 
     private companion object {

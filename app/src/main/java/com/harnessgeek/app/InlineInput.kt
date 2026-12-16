@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,6 +72,7 @@ internal fun InputField(
     keyboardType: KeyboardType = KeyboardType.Text,
     readOnly: Boolean = false,
     monospace: Boolean = false,
+    revealPassword: Boolean = false,
     imeAction: ImeAction = ImeAction.Unspecified,
     onDone: (() -> Unit)? = null,
 ) {
@@ -83,14 +87,14 @@ internal fun InputField(
         }
         BasicTextField(
             state = state,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (lineLimits is TextFieldLineLimits.SingleLine) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
             textStyle = style,
             cursorBrush = SolidColor(colors.primary),
             lineLimits = lineLimits,
             readOnly = readOnly,
             keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
             onKeyboardAction = onDone?.let { action -> { action() } },
-            outputTransformation = if (keyboardType == KeyboardType.Password) {
+            outputTransformation = if (keyboardType == KeyboardType.Password && !revealPassword) {
                 OutputTransformation { replace(0, length, "\u2022".repeat(length)) }
             } else null,
         )
@@ -112,8 +116,9 @@ internal fun InlineEditor(
     val field = rememberTextFieldState(initial)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    var revealPassword by remember { mutableStateOf(false) }
     // Back ends the edit here instead of leaving the page underneath.
-    BackHandler(onBack = cancel)
+    BackHandler(enabled = enabled, onBack = cancel)
     LaunchedEffect(Unit) {
         focus.requestFocus()
         keyboard?.show()
@@ -134,9 +139,18 @@ internal fun InlineEditor(
                     Modifier.focusRequester(focus),
                     keyboardType = keyboardType,
                     readOnly = !enabled,
+                    revealPassword = revealPassword,
                     imeAction = ImeAction.Done,
                     onDone = { if (enabled && valid(value)) save(value) },
                 )
+            }
+            if (keyboardType == KeyboardType.Password) {
+                IconButton(onClick = { revealPassword = !revealPassword }, enabled = enabled) {
+                    Icon(
+                        if (revealPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                        stringResource(if (revealPassword) R.string.action_hide_password else R.string.action_show_password),
+                    )
+                }
             }
             IconButton(onClick = cancel, enabled = enabled) {
                 Icon(Icons.Outlined.Close, stringResource(R.string.action_cancel))
@@ -158,8 +172,9 @@ internal fun EditableValue(
     display: String = value,
     keyboardType: KeyboardType = KeyboardType.Text,
     valid: (String) -> Boolean = { it.isNotBlank() },
+    initialOpen: Boolean = false,
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(initialOpen) { mutableStateOf(initialOpen) }
     var beforeOpen by remember { mutableStateOf(value) }
     Box(modifier) {
         if (open) {
@@ -177,8 +192,8 @@ internal fun EditableValue(
                 keyboardType = keyboardType,
                 valid = valid,
                 onValueChange = { next ->
-                    // Sync form drafts live so tapping the page-level Save/Next never discards edits.
-                    if (valid(next)) change(next)
+                    // Always sync raw draft so clearing a field never leaves a stale single-char prefix.
+                    change(next)
                 },
             )
         } else {

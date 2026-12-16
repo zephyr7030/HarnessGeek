@@ -20,7 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.harnessgeek.ui.R
@@ -62,10 +64,12 @@ fun RefreshIndicator(tag: String) {
 
 /** S-UI-014: a query failure with no projection; Retry exists exactly when the same read can repeat. */
 @Composable
-fun RouteError(tag: String, retry: (() -> Unit)?) {
+fun RouteError(tag: String, retry: (() -> Unit)?, reason: String? = null) {
+    val errorColor = MaterialTheme.colorScheme.error
     ListItem(
-        headlineContent = { Text(stringResource(R.string.state_error)) },
-        leadingContent = { Icon(painterResource(R.drawable.ic_status_error), contentDescription = null) },
+        headlineContent = { Text(stringResource(R.string.state_error), color = errorColor) },
+        supportingContent = reason?.takeIf(String::isNotBlank)?.let { { Text(it, color = errorColor) } },
+        leadingContent = { Icon(painterResource(R.drawable.ic_status_error), contentDescription = null, tint = errorColor) },
         trailingContent = retry?.let { action ->
             {
                 TextButton(onClick = action, modifier = Modifier.testTag("$tag:retry")) {
@@ -73,7 +77,7 @@ fun RouteError(tag: String, retry: (() -> Unit)?) {
                 }
             }
         },
-        modifier = Modifier.testTag("$tag:error"),
+        modifier = Modifier.testTag("$tag:error").semantics { liveRegion = LiveRegionMode.Polite },
     )
 }
 

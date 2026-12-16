@@ -10,9 +10,10 @@ object ProductInfo {
     const val NOTICES_ASSET = "THIRD_PARTY_NOTICES.txt"
     private const val HEADER = "kind\tname\tversion\tlicense\tsource"
     private const val BUILD_TOOL = "build-tool"
+    private const val TEST_ONLY = "test"
     private const val UNCONFIGURED = "UNCONFIGURED"
 
-    /** Every packaged row, excluding build-only tools, sorted case-insensitively by name. */
+    /** Every packaged row, excluding build-only and test-only dependencies, sorted case-insensitively by name. */
     fun licenses(inventory: String): List<LicenseEntry> {
         val lines = inventory.lines().filter(String::isNotEmpty)
         require(lines.firstOrNull() == HEADER) { "unexpected third-party inventory header" }
@@ -22,7 +23,7 @@ object ProductInfo {
                 require(fields.size == 5 && fields.none(String::isBlank)) { "malformed third-party row" }
                 fields
             }
-            .filter { fields -> fields[0] != BUILD_TOOL }
+            .filter { fields -> fields[0] != BUILD_TOOL && fields[0] != TEST_ONLY }
             .map { fields -> LicenseEntry(name = fields[1], version = fields[2], license = fields[3]) }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, LicenseEntry::name))
     }
